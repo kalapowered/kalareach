@@ -45,7 +45,7 @@ use kr_wire::{Does, Failure, Got, PaletteCommand, PickChoice, Spot, When, Why};
 pub enum Front {
     /// Boxed, because it keeps far more than the others.
     Shell(Box<Shell>),
-    Screen(Screen),
+    Screen(Box<Screen>),
     Claude(Claude),
     Codex(Codex),
     OpenCode(OpenCode),
@@ -253,7 +253,7 @@ pub fn from_screen(program: &Program, full_screen: bool) -> Option<Front> {
         || apps::known(program).is_some()
         || system::is_pager(&program.name)
         || reads_itself(program);
-    shows.then(|| Front::Screen(Screen::new(program.pid, &program.name)))
+    shows.then(|| Front::Screen(Box::new(Screen::new(program.pid, &program.name))))
 }
 
 /// A shell or a file transfer on another computer, or a plain shell as somebody else or in a

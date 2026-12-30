@@ -147,52 +147,68 @@ pub fn top_in_view(rows: &[String]) -> bool {
 /// Pages that the person opened at the desk to read: the transcript and the changes.
 const READING: [&str; 2] = ["T R A N S C R I P T", "D I F F"];
 
-/// Whether Codex's box for a message is on the screen, so that words typed now go into it.
-/// Its update offer, whether to trust the folder, a sign-in and its lists hide the cursor, or
-/// have no box, and may answer to Enter.
-pub fn takes_words(rows: &[String], cursor_shown: bool) -> bool {
+/// Whether Codex's box for a message is on the screen, so that words typed now go into it. Its
+/// update offer, whether to trust the folder, a sign-in and its lists hide the cursor, or have no
+/// box, and may answer to Enter. `cursor` is the row of the cursor, where it shows.
+pub fn takes_words(rows: &[String], cursor: Option<usize>) -> bool {
     // A box that asks for a name or a goal says how to leave it.
     let dialog = |row: &String| row.contains("esc back") || row.contains("esc normal mode");
-    cursor_shown
-        && the_box(rows).is_some_and(|at| !rows[at + 1..].iter().any(dialog))
-        && !rows.iter().any(|row| row.contains(API_KEY))
+    let Some(cursor) = cursor else { return false };
+    // What is written in the box may say anything: only what stands above and below it counts.
+    the_box(rows, Some(cursor)).is_some_and(|at| {
+        let below = rows.iter().skip(cursor.max(at) + 1);
+        !below.clone().any(dialog) && !rows[..at].iter().chain(below).any(|r| r.contains(API_KEY))
+    })
+}
+
+/// Whether nothing stands in front of the cursor in Codex's box. Words typed now are then all
+/// that comes before it, and can be taken back.
+pub fn box_starts_here(rows: &[String], cursor: (usize, usize)) -> bool {
+    // The mark and a space stand before the first letter.
+    // Without the cursor's help a numbered line is no box: an empty one never starts so.
+    cursor.1 == 2 && the_box(rows, None) == Some(cursor.0)
 }
 
 /// Whether a turn runs: Codex then says how to stop it, offers to queue what is typed, or spins in
 /// the window's title. An approval can appear at any moment of it.
-pub fn works(rows: &[String], title: Option<&str>) -> bool {
+pub fn works(rows: &[String], cursor: Option<usize>, title: Option<&str>) -> bool {
     let spins = |title: &str| {
         let spinner = |c| ('\u{2801}'..='\u{28ff}').contains(&c);
         title.contains("Action Required") || title.chars().any(spinner)
     };
+    // The offer to queue stands below the box, whose words may say the same.
+    let below = cursor.map_or(0, |at| at + 1);
     title.is_some_and(spins)
-        || rows.iter().any(|row| {
-            row.starts_with(['•', '◦']) && row.contains(" to interrupt)")
-                || row.contains("to queue message")
-        })
+        || rows.iter().any(|row| row.starts_with(['•', '◦']) && row.contains(" to interrupt)"))
+        || rows.iter().skip(below).any(|row| row.contains("to queue message"))
 }
 
 /// Whether Codex's box holds these words and nothing before them, so that Enter sends them and
 /// nothing else. A long paste shows as "[Pasted Content 1234 chars]", a picture as "[Image #1]".
-pub fn box_holds(rows: &[String], words: &str) -> bool {
-    // Codex wraps the words as it likes, and draws its sparkles in empty places.
+/// A box that is too low for the words shows their end, with an arrow for what is above.
+pub fn box_holds(rows: &[String], cursor: usize, words: &str) -> bool {
+    // Codex wraps the words as it likes, and draws its sparkles in empty places. It leaves out what
+    // takes no room, and terminals differ over emoji: of what isn't ASCII, letters and digits count.
     let bare = |text: &str| -> String {
-        let drawn = |c: char| c.is_whitespace() || ('\u{2800}'..='\u{28ff}').contains(&c);
-        text.chars().filter(|&c| !drawn(c)).collect()
+        let counts =
+            |c: char| if c.is_ascii() { c.is_ascii_graphic() } else { c.is_alphanumeric() };
+        text.chars().filter(|&c| counts(c)).collect()
     };
     // After "!" the box is marked with that instead, which is then the first letter held.
     let marks: &[char] = if words.starts_with('!') { &['!'] } else { &['›', '»'] };
-    let Some(at) = rows.iter().rposition(|row| row.starts_with(marks)) else { return false };
+    // The cursor stands on the last row of what was typed.
+    let Some(typed) = rows.get(..=cursor) else { return false };
+    let Some(at) = typed.iter().rposition(|row| row.starts_with(marks)) else { return false };
     let words = bare(words);
-    let mut held = bare(rows[at].trim_start_matches(['›', '»']));
-    let mut under = rows[at + 1..].iter();
-    loop {
-        if reads(&held, &words) {
-            return true;
-        }
-        let Some(row) = under.next() else { return false };
-        held.push_str(&bare(row));
+    let first = typed[at].trim_start_matches(['›', '»']).trim_end();
+    let under: String = typed[at + 1..].iter().map(|row| bare(row)).collect();
+    if reads(&(bare(first) + &under), &words) {
+        return true;
     }
+    let Some(seen) = first.strip_suffix('↑') else { return false };
+    let held = bare(seen) + &under;
+    // Whatever stands for the part that isn't seen, the rest is the end of the words.
+    !held.is_empty() && reads(&format!("[PastedContent]{held}"), &words)
 }
 
 /// Whether the words read as what is held, where each of Codex's placeholders stands for any part
@@ -219,22 +235,29 @@ fn reads(held: &str, words: &str) -> bool {
 /// "? for shortcuts" under it, and can put its offer to update or its question about the folder in
 /// its place seconds later, where the Enter of a message that is on its way would answer. A Codex
 /// that is up has its model and folder, or more hints, under the box.
-pub fn is_up(rows: &[String], cursor_shown: bool) -> bool {
-    takes_words(rows, cursor_shown)
-        && the_box(rows).is_some_and(|at| {
+pub fn is_up(rows: &[String], cursor: Option<usize>) -> bool {
+    takes_words(rows, cursor)
+        && the_box(rows, cursor).is_some_and(|at| {
             let under = &rows[at + 1..];
             // Somebody pressed Enter in the box of its start, which says so with such a dot too.
             under.iter().any(|row| row.contains(" · ") && !row.contains("Waiting for startup"))
         })
 }
 
-/// The row of the box: it starts with Codex's mark, which is another one at Ultra effort. A
-/// menu's chosen line has a number after it.
-fn the_box(rows: &[String]) -> Option<usize> {
-    rows.iter().rposition(|row| {
-        let Some(rest) = row.strip_prefix(['›', '»']) else { return false };
+/// The row of the box: it starts with Codex's mark. A menu's chosen line has a number after it, and
+/// hides the cursor, so a numbered line with the cursor on it or in the rows right under it is the
+/// start of a list in a message.
+fn the_box(rows: &[String], cursor: Option<usize>) -> Option<usize> {
+    let goes_on = |row: &String| row.trim().is_empty() || row.starts_with("  ");
+    let holds_cursor = |at: usize| {
+        cursor.is_some_and(|cursor| {
+            rows.get(at + 1..=cursor).is_some_and(|under| under.iter().all(goes_on))
+        })
+    };
+    (0..rows.len()).rev().find(|&at| {
+        let Some(rest) = rows[at].strip_prefix(['›', '»']) else { return false };
         let numbered = rest.trim_start().split_once('.');
-        !numbered.is_some_and(|(number, _)| number.parse::<u8>().is_ok())
+        !numbered.is_some_and(|(number, _)| number.parse::<u8>().is_ok()) || holds_cursor(at)
     })
 }
 
@@ -307,16 +330,23 @@ mod tests {
 
     #[test]
     fn knows_when_a_turn_runs() {
-        assert!(works(&rows("• Working (3s • esc to interrupt)\n\n› "), None));
-        assert!(works(&rows("› and\n  tab to queue message"), None));
-        assert!(works(&rows("› "), Some("⠹ work")));
-        assert!(works(&rows("› "), Some("[ ! ] Action Required | work")));
-        assert!(!works(&rows("• Done. Press esc to leave.\n\n› "), Some("work")));
+        assert!(works(&rows("• Working (3s • esc to interrupt)\n\n› "), Some(2), None));
+        assert!(works(&rows("› and\n  tab to queue message"), Some(0), None));
+        assert!(works(&rows("› "), Some(0), Some("⠹ work")));
+        assert!(works(&rows("› "), Some(0), Some("[ ! ] Action Required | work")));
+        assert!(!works(&rows("• Done. Press esc to leave.\n\n› "), Some(2), Some("work")));
+        // Words in the box that say the same.
+        assert!(!works(&rows("› how do I get\n  to queue message\n  gpt-6"), Some(1), None));
     }
 
     #[test]
     fn presses_enter_only_on_its_own_words() {
-        let holds = |screen: &str, words: &str| box_holds(&rows(screen), words);
+        // The cursor stands where the box's last row is: right above the empty row, or the end.
+        let holds = |screen: &str, words: &str| {
+            let screen = rows(screen);
+            let below = screen.iter().position(String::is_empty).unwrap_or(screen.len());
+            box_holds(&screen, below - 1, words)
+        };
         let words = "fix the test\nand say why";
         assert!(holds("› fix the test\n  and say why\n\n  gpt-6 · ~/work", words));
         assert!(holds("» fix the   ⠈ test\n  and say\n  why ⢀", words));
@@ -329,33 +359,65 @@ mod tests {
         assert!(holds("› see [Image #1] please", "see /tmp/shot.png please"));
         assert!(!holds("› see [Image #1] please", "see /tmp/shot.png now"));
         assert!(holds("! ls", "!ls"));
+        assert!(holds(
+            "› thanks ❤ 👨‍ done 漢 字 zerowidth",
+            "thanks ❤️ 👨‍👩‍👧 done 漢字 zero\u{200b}width"
+        ));
+        assert!(!holds("› thanks 漢", "thanks 字"));
+        // A box that is too low shows the end of the words, and an arrow.
+        let plan = "1. one\n2. two\n3. three\n4. four";
+        assert!(holds("› 3. three          ↑\n  4. four", plan));
+        assert!(holds("›                   ↑\n  4. four", plan));
+        assert!(!holds("› 3. three          ↑\n  4. four\n  an old draft", plan));
+        assert!(!holds("› 3. three\n  4. four", plan));
+        assert!(!holds("›                   ↑", plan));
+    }
+
+    #[test]
+    fn finds_its_box_when_a_message_is_a_list() {
+        let typed = rows("› 1. one\n  2. two\n\n  gpt-6 · ~/work");
+        assert!(takes_words(&typed, Some(1)));
+        assert!(!takes_words(&typed, None));
+        // A menu's chosen line, with the cursor somewhere above it.
+        assert!(!takes_words(&rows("  Search: \n\n› 1. one\n  2. two"), Some(0)));
+        assert!(box_starts_here(&rows("› Ask Codex to do anything"), (0, 2)));
+        assert!(box_starts_here(&rows("• Done.\n\n» "), (2, 2)));
+        assert!(!box_starts_here(&rows("› half a line"), (0, 13)));
+        assert!(!box_starts_here(&rows("› a line\n  "), (1, 2)));
     }
 
     #[test]
     fn takes_words_only_at_its_box() {
         let composer = rows("• Done.\n\n› Ask Codex to do anything\n\n  gpt-6 · ~/work");
-        assert!(takes_words(&composer, true));
+        assert!(takes_words(&composer, Some(2)));
         // A dialog below the conversation hides the cursor.
-        assert!(!takes_words(&composer, false));
-        for dialog in [
+        assert!(!takes_words(&composer, None));
+        for menu in [
             "  Update available · 1 → 2\n› 1. Update now (runs `npm install`)\n  2. Skip",
             "> You are in /tmp\n\n› 1. Yes, continue\n  2. No, quit",
+        ] {
+            // Codex hides the cursor under its menus.
+            assert!(!takes_words(&rows(menu), None), "{menu}");
+        }
+        for dialog in [
             "  Paste or type your API key\n› sk-",
             "  Name thread\n› Type a name\n  enter save · esc back",
             "ready> codex\n",
             "Starting Codex ...",
         ] {
-            assert!(!takes_words(&rows(dialog), true), "{dialog}");
+            let screen = rows(dialog);
+            let cursor = screen.iter().position(|row| row.starts_with('›')).unwrap_or(0);
+            assert!(!takes_words(&screen, Some(cursor)), "{dialog}");
         }
-        assert!(is_up(&composer, true));
+        assert!(is_up(&composer, Some(2)));
         // The box of its start, and then the same with a menu that has a middle dot.
         assert!(!is_up(
             &rows("  >_ OpenAI Codex\n› Ask Codex to do anything\n  ? for shortcuts"),
-            true
+            Some(1)
         ));
-        assert!(!is_up(&rows("› 1. Update now\n  2. Skip\n  enter continue · esc skip"), false));
-        assert!(!is_up(&rows("› fix it\n  Waiting for startup · esc cancel"), true));
-        assert!(is_up(&rows("» Ask Codex to do anything\n  gpt-6 · ~/work"), true));
+        assert!(!is_up(&rows("› 1. Update now\n  2. Skip\n  enter continue · esc skip"), None));
+        assert!(!is_up(&rows("› fix it\n  Waiting for startup · esc cancel"), Some(0)));
+        assert!(is_up(&rows("» Ask Codex to do anything\n  gpt-6 · ~/work"), Some(0)));
         assert!(!offers_to_update(&rows("› 1. Update now\n  2. Another conversation")));
         let offer = "  Update available\n› 1. Update now\n  2. Skip\n  3. Skip until next version";
         assert!(offers_to_update(&rows(offer)));

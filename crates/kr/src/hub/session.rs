@@ -1532,7 +1532,11 @@ impl Task {
                         cx.to = Some(program);
                         screen.enter(&cx, &self.view, &words).await
                     }
-                    _ => agents::no(Why::NotNow, "Not sent: Codex isn't in front any more."),
+                    _ => Some(agents::no(Why::NotNow, "Not sent: Codex isn't in front any more.")),
+                };
+                let Some(got) = got else {
+                    cx.enter_later(agents::screen::BEFORE_ENTER, program, words, done);
+                    return;
                 };
                 if let Got::No { failure } = &got {
                     cx.say_on_screen(&failure.text);

@@ -22,7 +22,9 @@ use std::time::Duration;
 use tokio::time::sleep;
 
 /// How long after typed words their Enter follows.
-const BEFORE_ENTER: Duration = Duration::from_millis(200);
+pub const BEFORE_ENTER: Duration = Duration::from_millis(200);
+/// How often a Codex that is slow to show the words is looked at again, two seconds in all.
+const LOOKS: u8 = 10;
 /// A `<pause>` in a button's keys: enough for tmux, which takes keys a millisecond apart for a paste.
 const PAUSE: Duration = Duration::from_millis(30);
 /// How long "Save and open" has to get there: the phone gives up after five seconds.
@@ -35,6 +37,8 @@ enum CodexNow {
     Asks,
     Updates,
     Works,
+    /// Something is typed in its box.
+    Holds,
     Rests,
 }
 
@@ -47,12 +51,25 @@ impl CodexNow {
                  again.",
             ),
             CodexNow::Works => Some("Codex is working. Send this when it is done."),
+            CodexNow::Holds => Some(
+                "Something is typed in Codex's box on the computer. Send or clear it there, then \
+                 send this again.",
+            ),
             CodexNow::Updates => {
                 Some("Codex is updating itself. Start it again when it says it is done.")
             }
             CodexNow::Rests => None,
         }
     }
+}
+
+/// Words that were typed into a Codex that runs without us.
+enum Ours {
+    /// Their Enter is still to come. With what the desk had typed by then, and how often the box
+    /// is looked at before it is given up.
+    Entering { desk: u64, looks: u8 },
+    /// Not sent while its box was away: they are taken out when it is back.
+    Left(String),
 }
 
 pub struct Screen {
@@ -75,11 +92,10 @@ pub struct Screen {
     paste: bool,
     /// A shell with our marks runs inside it, so the commands show and not the screen.
     shell: bool,
-    /// For a Codex that runs without us: its start is over, what it did when last looked at, and
-    /// whether words wait for their Enter.
+    /// For a Codex that runs without us: its start is over, and what it did when last looked at.
     codex_up: bool,
     codex: CodexNow,
-    entering: bool,
+    ours: Option<Box<Ours>>,
 }
 
 impl Screen {
@@ -99,7 +115,7 @@ impl Screen {
             shell: false,
             codex_up: false,
             codex: CodexNow::Asks,
-            entering: false,
+            ours: None,
         }
     }
 
@@ -160,8 +176,12 @@ impl Screen {
         self.app_cursor = view.app_cursor();
         self.paste = view.bracketed_paste();
         if self.is_codex() {
-            self.codex_up |= codex::menus::is_up(&view.text_rows(), view.cursor_shown());
-            self.codex = self.codex_at(view);
+            self.codex_up |= codex::menus::is_up(&view.text_rows(), cursor_row(view));
+            self.codex = match self.codex_at(view) {
+                CodexNow::Rests if !box_starts_here(view) => CodexNow::Holds,
+                now => now,
+            };
+            self.take_back_leftover(cx, view);
         }
         let screen = match nano::read(view) {
             Some(read) => {
@@ -359,7 +379,7 @@ impl Screen {
     /// Words for a Codex that runs without us. They are typed only while it rests, so that no
     /// approval can come before their Enter, and Enter follows once its box still holds just them.
     pub async fn say_to_codex(&mut self, cx: &Cx, text: &str, files: &[String], done: Done) {
-        let why = if self.entering {
+        let why = if matches!(self.ours.as_deref(), Some(Ours::Entering { .. })) {
             Some("Your last message is on its way. Send this in a moment.")
         } else {
             self.codex.why_not()
@@ -369,26 +389,76 @@ impl Screen {
             let _ = done.send(agents::no(Why::NotNow, why));
             return;
         }
-        let words = self.words(text, files, true);
+        // An empty line at the end would be typed for nothing, and its Enter sends without it.
+        let words = self.words(text, files, true).trim_end().to_owned();
+        let desk = cx.desk().typed;
         let got = agents::type_in(cx, &typed(&words, self.paste)).await;
         if got != Got::Done {
             let _ = done.send(got);
             return;
         }
-        self.entering = true;
+        self.ours = Some(Box::new(Ours::Entering { desk, looks: LOOKS }));
         cx.enter_later(BEFORE_ENTER, self.pid, words, done);
     }
 
-    /// The Enter after `say_to_codex`, if Codex still rests and shows just those words.
-    pub async fn enter(&mut self, cx: &Cx, view: &View, words: &str) -> Got {
-        self.entering = false;
-        let rows = view.text_rows();
-        if self.codex_at(view) != CodexNow::Rests || !codex::menus::box_holds(&rows, words) {
-            let why = "Not sent: Codex showed something else before Enter. Your words may be in \
-                       its box on the computer. Look there.";
-            return agents::no(Why::NotNow, why);
+    /// The Enter after `say_to_codex`, if Codex still rests and shows just those words. None while
+    /// it is still to show them: look again. Words that aren't sent are taken out of its box, as
+    /// the next message would be typed behind them.
+    pub async fn enter(&mut self, cx: &Cx, view: &View, words: &str) -> Option<Got> {
+        let Some(&mut Ours::Entering { desk, ref mut looks }) = self.ours.as_deref_mut() else {
+            return Some(agents::not_now());
+        };
+        let untouched = desk == cx.desk().typed;
+        *looks -= 1;
+        let again = untouched && *looks > 0;
+        let now = self.codex_at(view);
+        let holds = |at| codex::menus::box_holds(&view.text_rows(), at, words);
+        // Whatever else stands in the box, typed at the computer or not, is no longer these words.
+        let there = now == CodexNow::Rests && cursor_row(view).is_some_and(holds);
+        if !there && again {
+            return None;
         }
-        agents::type_in(cx, b"\r").await
+        self.ours = None;
+        if there {
+            return Some(agents::type_in(cx, b"\r").await);
+        }
+        // What somebody typed meanwhile can't be told from ours.
+        if !untouched {
+            let why = "Not sent: something was typed at the computer just then. Your words may be \
+                       in Codex's box there.";
+            return Some(agents::no(Why::NotNow, why));
+        }
+        match now {
+            // A key now would answer whatever stands in the box's place.
+            CodexNow::Asks => self.ours = Some(Box::new(Ours::Left(words.to_owned()))),
+            CodexNow::Updates => {}
+            _ => {
+                let got = agents::type_in(cx, &erase(words)).await;
+                if got != Got::Done {
+                    return Some(got);
+                }
+            }
+        }
+        let why = "Not sent: Codex showed something else before Enter. Send it again.";
+        Some(agents::no(Why::NotNow, why))
+    }
+
+    fn take_back_leftover(&mut self, cx: &Cx, view: &View) {
+        let Some(Ours::Left(words)) = self.ours.as_deref() else { return };
+        let rows = view.text_rows();
+        let holds = |at| {
+            codex::menus::takes_words(&rows, Some(at)) && codex::menus::box_holds(&rows, at, words)
+        };
+        if !cursor_row(view).is_some_and(holds) {
+            return;
+        }
+        let (cx, pid, keys) = (cx.clone(), self.pid, erase(words));
+        self.ours = None;
+        tokio::spawn(async move {
+            if let Got::No { failure } = agents::type_to(&cx, pid, &keys).await {
+                tracing::warn!("codex box: {}", failure.text);
+            }
+        });
     }
 
     /// Before its box is there, or while it works, Enter may answer what a person has to.
@@ -396,9 +466,9 @@ impl Screen {
         let rows = view.text_rows();
         if codex::menus::updating(&rows) {
             CodexNow::Updates
-        } else if !self.codex_up || !codex::menus::takes_words(&rows, view.cursor_shown()) {
+        } else if !self.codex_up || !codex::menus::takes_words(&rows, cursor_row(view)) {
             CodexNow::Asks
-        } else if codex::menus::works(&rows, view.title()) {
+        } else if codex::menus::works(&rows, cursor_row(view), view.title()) {
             CodexNow::Works
         } else {
             CodexNow::Rests
@@ -652,6 +722,24 @@ fn leave_first(plugin: &Plugin, all: &mut [PaletteCommand]) {
 
 /// How a path is written for the account's shell: what reads it may be that shell, started by nano
 /// or inside a tmux.
+/// The row of the cursor, where it shows.
+fn cursor_row(view: &View) -> Option<usize> {
+    view.cursor_shown().then(|| view.cursor().0.into())
+}
+
+/// Whether nothing stands before the cursor in Codex's box.
+fn box_starts_here(view: &View) -> bool {
+    let (row, column) = view.cursor();
+    view.cursor_shown()
+        && codex::menus::box_starts_here(&view.text_rows(), (row.into(), column.into()))
+}
+
+/// Ctrl+U, Codex's key to delete back to the start of a line, for each line that was typed and each
+/// break between them. It takes only what stands before the cursor, and nothing where nothing does.
+fn erase(words: &str) -> Vec<u8> {
+    vec![0x15; 2 * words.split(['\n', '\r']).count()]
+}
+
 fn login_quoter() -> fn(&str) -> String {
     let shell = system::login_shell();
     quoter(&shell.file_name().unwrap_or_default().to_string_lossy())
