@@ -34,13 +34,9 @@ struct ItemView: View {
             ThoughtLine(text: text)
         case .ran(let title, let detail, let state, let output, let more, let exit, let took, let folder, let icon):
             if session?.kind == .shell {
-                if title.hasPrefix("cd "), output.isEmpty, state == .good {
-                    FolderDivider(folder: String(title.dropFirst(3)))
-                } else {
-                    CommandBlockItem(
-                        title: title, state: state, output: output, more: more, exit: exit, took: took,
-                        folder: folder.map { Words.folder($0, home: home) }, at: item.at, item: item.id, store: store)
-                }
+                CommandBlockItem(
+                    title: title, state: state, output: output, more: more, exit: exit, took: took,
+                    folder: folder.map { Words.folder($0, home: home) }, at: item.at, item: item.id, store: store)
             } else {
                 ToolLine(
                     title: title, detail: detail, state: state, asked: asked, output: output, more: more,
@@ -597,24 +593,6 @@ private struct CommandBlockItem: View {
         if let exit { return "Failed (\(exit))" }
         return "Failed"
     }
-}
-
-/// A change of folder is a thin divider, not a block.
-private struct FolderDivider: View {
-    let folder: String
-
-    var body: some View {
-        HStack(spacing: Space.xs) {
-            line
-            Text(folder).font(Type.monoSmall).foregroundStyle(.inkThird).lineLimit(1).truncationMode(.head)
-                .layoutPriority(1)
-            line
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Folder changed to \(folder)")
-    }
-
-    private var line: some View { Rectangle().fill(Color.lineSoft).frame(height: 0.66) }
 }
 
 /// Output as it was printed: monospace, colours kept, scrolling sideways instead of wrapping.
