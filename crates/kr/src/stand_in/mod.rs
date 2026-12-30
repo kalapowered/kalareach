@@ -84,7 +84,10 @@ fn asked_as<'a>(
 ) -> Option<(&'a str, Vec<OsString>)> {
     // Windows and macOS find the shim however the word is capitalised.
     let stem = Path::new(first).file_stem().unwrap_or_default();
-    let shim = crate::plugins::stand_ins().iter().any(|shim| stem.eq_ignore_ascii_case(shim));
+    // Under its own name it isn't one, and a hook or a new window needn't read the plugin files.
+    let own = stem.eq_ignore_ascii_case("kr");
+    let shim =
+        !own && crate::plugins::stand_ins().iter().any(|shim| stem.eq_ignore_ascii_case(shim));
     // `kr codex`, but not `opencode codex`, where it is a folder.
     let word = if shim { stem.to_owned() } else { args.next()? };
     let name = names.find(|name| match shim {
