@@ -240,10 +240,13 @@ impl Shell {
         assert!(ran.is_ok(), "{command}: {ran:?} with {}", self.screen());
     }
 
-    /// What the phone shows of the program, for a wait that fails.
+    /// What the phone shows of the program and of the session, for a wait that fails.
     fn screen(&self) -> String {
         let screen = self.phone.screen.lock().unwrap().clone();
-        format!("{:?}", screen.map(|screen| (screen.title, screen.status, screen.rows)))
+        let screen = screen.map(|screen| (screen.title, screen.status, screen.rows));
+        let items = self.items();
+        let last = &items[items.len().saturating_sub(3)..];
+        format!("{screen:?}\nthe session: {:?}\nthe last items: {last:?}", self.now())
     }
 
     fn press(&self, key: &str) {
