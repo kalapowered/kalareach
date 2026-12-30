@@ -91,8 +91,8 @@ enum Ansi {
     }
 
     private struct Style {
-        var fore: Color?
-        var back: Color?
+        var fore: Shade?
+        var back: Shade?
         var bold = false
         var dim = false
         var italic = false
@@ -121,14 +121,13 @@ enum Ansi {
                 case 90...97: fore = Ansi.colour(code - 90 + 8)
                 case 100...107: back = Ansi.colour(code - 100 + 8)
                 case 38, 48:
-                    var colour: Color?
+                    var colour: Shade?
                     if i + 2 < codes.count, codes[i + 1] == 5 {
                         colour = Ansi.colour(codes[i + 2])
                         i += 2
                     } else if i + 4 < codes.count, codes[i + 1] == 2 {
-                        colour = Color(
-                            red: Double(codes[i + 2]) / 255, green: Double(codes[i + 3]) / 255,
-                            blue: Double(codes[i + 4]) / 255)
+                        colour = Shade(
+                            Double(codes[i + 2]) / 255, Double(codes[i + 3]) / 255, Double(codes[i + 4]) / 255)
                         i += 4
                     }
                     if code == 38 { fore = colour } else { back = colour }
@@ -139,8 +138,9 @@ enum Ansi {
         }
 
         func apply(to piece: inout AttributedString) {
-            var fore = fore
-            var back = back
+            // On a colour of the program's own its text stays exactly as it was chosen.
+            var fore = back == nil ? fore?.readable : fore?.exact
+            var back = back?.exact
             if inverse { (fore, back) = (back ?? .ground, fore ?? .ink) }
             if dim { fore = (fore ?? .ink).opacity(0.65) }
             if let fore { piece.foregroundColor = fore }
@@ -162,24 +162,57 @@ enum Ansi {
         (0x3A6BBA, 0xADC8FA), (0x8E52A6, 0xE6C2F2), (0x2A7D86, 0xA8E4E8), (0x071217, 0xFFFFFF),
     ]
 
-    static func colour(_ n: Int) -> Color {
+    private static func colour(_ n: Int) -> Shade {
         if n >= 0, n < 16 {
             let (light, dark) = named[n]
-            return Color(uiColor: UIColor { traits in
+            return Shade(Color(uiColor: UIColor { traits in
                 let hex = traits.userInterfaceStyle == .dark ? dark : light
                 return UIColor(
                     red: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
                     blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
-            })
+            }))
         }
         if n >= 232, n < 256 {
-            return Color(white: Double(8 + (n - 232) * 10) / 255)
+            let grey = Double(8 + (n - 232) * 10) / 255
+            return Shade(grey, grey, grey)
         }
         if n >= 16, n < 232 {
             let v = n - 16
             let level = { (i: Int) in i == 0 ? 0.0 : Double(55 + i * 40) / 255 }
-            return Color(red: level(v / 36), green: level(v / 6 % 6), blue: level(v % 6))
+            return Shade(level(v / 36), level(v / 6 % 6), level(v % 6))
         }
-        return .ink
+        return Shade(.ink)
+    }
+
+    /// A colour as the program chose it, and as it can be read on the app's own ground.
+    private struct Shade {
+        let exact: Color
+        let readable: Color
+
+        init(_ colour: Color) {
+            (exact, readable) = (colour, colour)
+        }
+
+        /// Most programs choose exact colours for a dark screen: their white would be lost on paper.
+        /// It moves towards the ink until it stands out from the ground.
+        init(_ red: Double, _ green: Double, _ blue: Double) {
+            exact = Color(red: red, green: green, blue: blue)
+            readable = Color(uiColor: UIColor { traits in
+                let dark = traits.userInterfaceStyle == .dark
+                let ink = dark ? 1.0 : 0.0
+                var parts = [red, green, blue]
+                // 4.5 to 1, which text of this size needs, against the light and the dark ground.
+                while dark ? light(parts) < 0.21 : light(parts) > 0.17 {
+                    parts = parts.map { $0 + (ink - $0) * 0.1 }
+                }
+                return UIColor(red: parts[0], green: parts[1], blue: parts[2], alpha: 1)
+            })
+        }
+    }
+
+    /// How light a colour is to the eye, from 0 to 1.
+    private static func light(_ parts: [Double]) -> Double {
+        let linear = parts.map { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
     }
 }

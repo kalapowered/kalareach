@@ -511,6 +511,16 @@ enum FakeData {
             | prices | 41,208 |
             """, writing: false))]
         }
+        // Colours that a program chose for a dark screen.
+        if scenario == "lines", session == "shell" {
+            return [item(1, .ran(title: "./install.sh", detail: "./install.sh", state: .good, output: """
+                \u{1B}[38;2;153;153;153m  Version: \u{1B}[38;2;215;119;87m2.1.0\u{1B}[0m
+                \u{1B}[38;2;153;153;153m  Location: \u{1B}[38;2;255;255;255m~/.local/bin/tool\u{1B}[0m
+                \u{1B}[38;5;220m! Setup notes:\u{1B}[0m
+                \u{1B}[48;2;20;60;120;38;2;255;255;255m On its own ground \u{1B}[0m
+
+                """, more: false, exit: 0, took: 19_000, folder: nil))]
+        }
         // An empty shell, where the big buttons are.
         if scenario == "aliases", session == "shell" { return [] }
         // A long conversation: a hundred things, with code, tables and two very long answers.
