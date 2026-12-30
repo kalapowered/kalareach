@@ -303,6 +303,11 @@ private struct PermissionAnswer: View {
 
     private var busy: Bool { answering?.state == .sending || answering?.state == .done }
 
+    /// What is asked for, as the card's title has it.
+    private var about: String? {
+        if case .permission(let title, _, _, _, _) = open.ask.what { title } else { nil }
+    }
+
     var body: some View {
         content
             .onAppear {
@@ -360,7 +365,8 @@ private struct PermissionAnswer: View {
                 } else if mine, answering?.state == .sending {
                     ProgressView().tint(kind == .primary ? Color.onSage : Color.ink)
                 } else {
-                    Text(title)
+                    // Heard alone, as with VoiceOver on the buttons only, "Allow" doesn't say what.
+                    Text(title).accessibilityLabel(about.map { "\(title): \($0)" } ?? title)
                 }
             }
             .buttonStyle(CapsuleStyle(kind: kind, height: 46))

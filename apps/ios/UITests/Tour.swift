@@ -258,6 +258,8 @@ class Screens: XCTestCase {
         app.swipeDown()
         shot("22-conversation-top")
         tap("to-end")
+        // Heard alone, the button still says what it allows.
+        XCTAssertEqual(app.buttons["allow"].label, "Allow: Run a command")
         tap("allow")
         // While "Allowed" stands, it stands beside Deny. The card goes soon after.
         Thread.sleep(forTimeInterval: 0.3)
