@@ -73,9 +73,7 @@ pub fn want(follower: &Arc<Follower>, asked: Asked, want: Want, tail: Vec<u8>) {
             asked.done();
         }
         Want::Answered { ask, of, how } => {
-            if follower.asked_as(&ask, of) {
-                follower.answered(&ask, how);
-            }
+            follower.answered_as(&(ask, of), how);
             asked.done();
         }
         Want::Card { card } => {

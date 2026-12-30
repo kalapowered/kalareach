@@ -379,9 +379,10 @@ async fn milk(cx: Cx, before: u8) {
     answer.taken();
 }
 
-/// The command `fail 1` ends the second instance once it has the answer.
-fn fails(event: &Value, before: u8) {
-    let life = event["command"].as_str().and_then(|command| command.strip_prefix("fail "));
+/// The command `fail 1` ends the second instance once it has the answer, and `print 1` once the hook
+/// has printed it.
+fn fails(event: &Value, when: &str, before: u8) {
+    let life = event["command"].as_str().and_then(|command| command.strip_prefix(when));
     assert!(life != Some(&before.to_string()), "as the test wants it");
 }
 
@@ -389,8 +390,9 @@ fn fails(event: &Value, before: u8) {
 async fn ask(cx: Cx, hook: Hook, before: u8) {
     let event = hook.json();
     assert!(event["command"] != "poison", "as the test wants it");
-    if event["command"] == "not mine" {
-        return hook.pass_on();
+    if event["command"] == "lose" {
+        // It never comes back to this one.
+        return std::future::pending().await;
     }
     let field = |key: &str| event[key].as_str().unwrap_or_default().to_owned();
     let (title, detail, files) = match event["path"].as_str() {
@@ -423,9 +425,13 @@ async fn ask(cx: Cx, hook: Hook, before: u8) {
     select! {
         answer = ticket.reply() => {
             let Some(answer) = answer else { return };
-            fails(&event, before);
+            fails(&event, "fail ", before);
+            if event["command"] == "wait" {
+                sleep(Duration::from_secs(16)).await;
+            }
             let yes = matches!(answer.answer, Answer::Allow { .. });
             let printed = reply.send(&answer, serde_json::json!({ "allow": yes })).await;
+            fails(&event, "print ", before);
             answer.printed(printed, "Small has gone on without an answer.");
         }
         () = reply.gone() => ticket.answered_here("Answered at the computer"),

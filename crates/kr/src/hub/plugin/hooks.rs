@@ -6,13 +6,13 @@
 
 use super::front::in_another_terminal;
 use super::wants::yes;
-use super::{Follower, lock, process};
+use super::{Follower, lock, people, process};
 use crate::hub::Cx;
 use crate::hub::session::{Hook, HookReply, now};
 use crate::plugins::{Module, module};
 use crate::system;
 use kr_engine::Asked;
-use kr_plugin_api::{self as api, Error, Event, On};
+use kr_plugin_api::{self as api, Error, Event, On, Taken};
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,6 +25,9 @@ const LAST_WORD: Duration = Duration::from_secs(1);
 /// An instance that fails so soon after a hook may have failed over it. One that never comes to an
 /// end with it takes a while to be ended.
 const ITS_FAULT: Duration = Duration::from_secs(20);
+/// An instance that has a hook for so long and asks nobody because of it has lost it. Reading a long
+/// conversation first takes a slow computer a part of this.
+const LOST: Duration = Duration::from_secs(60);
 
 /// A hook that the instance has.
 pub struct Waiting {
@@ -56,7 +59,8 @@ impl Waiting {
 }
 
 enum Order {
-    Print(Value, Asked),
+    /// These words, for the answer to this ask as this request asked it.
+    Print(Value, (String, u64), Asked),
     /// It prints nothing and ends.
     Let(Asked),
     /// Another instance answers it.
@@ -223,10 +227,20 @@ impl Follower {
             biased;
             order = orders => order.ok(),
             () = reply.gone() => None,
+            () = self.has_lost(&id) => {
+                tracing::warn!("{} never asked what the hook {id} waits for", self.module().id);
+                None
+            }
         };
+        let mut answer = None;
         let printed = match order {
-            Some(Order::Print(value, asked)) => {
+            Some(Order::Print(value, of, asked)) => {
                 let printed = reply.print(value).await;
+                // The program has it, whatever becomes of the instance now.
+                if printed == Some(true) {
+                    self.answered_as(&of, Taken::Taken);
+                }
+                answer = Some(of);
                 match printed {
                     Some(printed) => yes(asked, printed),
                     None => asked.failed(Error::Unsure, "it is gone, and may have printed that"),
@@ -248,34 +262,51 @@ impl Follower {
         self.state().hooks.remove(&id);
         self.tell(Event::HookOver { hook: id.clone(), printed });
         sleep(LAST_WORD).await;
+        // It may have been printed, and the instance hasn't said what it makes of that.
+        if let (Some(answer), None) = (answer, printed) {
+            self.answered_as(&answer, Taken::Unsure);
+        }
         self.asks_without(&id);
+    }
+
+    /// Ends once the instance has had this hook for long and nobody is asked because of it, so that
+    /// the program doesn't wait for a day.
+    async fn has_lost(&self, hook: &str) {
+        let mut silent = Duration::ZERO;
+        while silent < LOST {
+            sleep(LAST_WORD).await;
+            let state = self.state();
+            let heard = state.hooks.get(hook).is_some_and(|waiting| waiting.heard.is_some());
+            // An answer that it has made nothing of counts no more by then.
+            let waits = |at: Instant| at.elapsed() < people::TO_A_QUESTION;
+            let mut asks = state.asks.values().filter(|open| open.is_for(hook));
+            let asks = asks.any(|open| open.answered_at().is_none_or(waits));
+            silent = if heard && !asks { silent + LAST_WORD } else { Duration::ZERO };
+        }
     }
 
     /// Prints this as the hook's answer, or lets it end without one. Words only for the answer that
     /// they are for: another one can have come for this hook since, or the question has changed.
     pub(super) fn print(&self, hook: &str, on: &On, tail: &[u8], asked: Asked) {
-        let value = match tail {
-            [] => None,
-            tail => match serde_json::from_slice(tail) {
-                Ok(value) => Some(value),
-                Err(error) => return asked.failed(Error::Failed, error.to_string()),
-            },
-        };
-        if value.is_some() {
+        let is_for = |ask: &str| self.state().asks.get(ask).is_some_and(|open| open.is_for(hook));
+        let words = match (tail, on) {
+            ([], _) => None,
+            (tail, On::Answer { ask, of }) if is_for(ask) => {
+                if !self.lasts(on) {
+                    return asked.failed(Error::NotSent, "nobody waits for that any more");
+                }
+                match serde_json::from_slice(tail) {
+                    Ok(value) => Some((value, (ask.clone(), *of))),
+                    Err(error) => return asked.failed(Error::Failed, error.to_string()),
+                }
+            }
             // What needs nobody stands in the manifest.
-            let answers = matches!(on, On::Answer { ask, .. }
-                if self.state().asks.get(ask).is_some_and(|open| open.is_answer_to(hook)));
-            if !answers {
-                return asked.failed(Error::NotAllowed, "nobody has answered this hook's question");
-            }
-            if !self.lasts(on) {
-                return asked.failed(Error::NotSent, "nobody waits for that any more");
-            }
-        }
+            _ => return asked.failed(Error::NotAllowed, "that answers no question of this hook"),
+        };
         let waiting = self.state().hooks.get_mut(hook).and_then(|waiting| waiting.order.take());
         let Some(waiting) = waiting else { return yes(asked, false) };
-        let order = match value {
-            Some(value) => Order::Print(value, asked),
+        let order = match words {
+            Some((value, answer)) => Order::Print(value, answer, asked),
             None => Order::Let(asked),
         };
         // It is gone by now, and dropping the order says so.

@@ -959,6 +959,43 @@ async fn a_module_that_fails_too_often_is_left_alone() {
     wait("the other's answer", || written().contains("the other ran it").then_some(())).await;
 }
 
+/// A phone hears what became of its answer, and a program is never left to wait for a module.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_module_loses_a_hook_or_what_became_of_it() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    small(&machine.home);
+    machine.restart();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.run(&format!("export KR={}", env!("CARGO_BIN_EXE_kr"))).await;
+    shell.start_program("./small").await;
+    shell.kind(SessionKind::Agent).await;
+    let yes = || Answer::Allow { always: None };
+
+    // The hook has printed it, whatever the module does then.
+    shell.say("run print 0", Vec::new());
+    let ask = shell.asked("print 0").await;
+    shell.core.answer(shell.machine.clone(), ask, yes()).await.expect("it was printed");
+    shell.wrote("ran it").await;
+
+    // By now the phone has said that its answer didn't arrive, so nothing may run for it.
+    shell.say("run wait", Vec::new());
+    let ask = shell.asked("wait").await;
+    let late = shell.core.answer(shell.machine.clone(), ask, yes()).await;
+    assert!(late.is_err(), "{late:?}");
+    shell.wrote("nobody said").await;
+    assert_eq!(shell.wrote_count("ran it"), 1);
+
+    // Nobody is ever asked about this one.
+    shell.say("run lose", Vec::new());
+    let began = Instant::now();
+    while shell.wrote_count("nobody said") < 2 {
+        assert!(began.elapsed() < Duration::from_secs(100), "it still waits");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// One bad question costs that question, not the whole conversation.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hook_that_ends_two_instances_is_let_go() {

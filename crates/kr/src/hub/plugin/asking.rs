@@ -49,9 +49,9 @@ impl Asking {
         self.reply.as_ref().map(|(_, since)| *since)
     }
 
-    /// Whether a person has answered what this hook asks.
-    pub fn is_answer_to(&self, hook: &str) -> bool {
-        self.reply.is_some() && self.ask.hook.as_deref() == Some(hook)
+    /// Whether this hook waits for its answer.
+    pub fn is_for(&self, hook: &str) -> bool {
+        self.ask.hook.as_deref() == Some(hook)
     }
 }
 
@@ -354,8 +354,16 @@ impl Follower {
         drop(reply);
     }
 
+    /// What became of the answer to what this request asked. If that isn't what is asked now, its
+    /// phone has heard so.
+    pub(super) fn answered_as(self: &Arc<Self>, (ask, of): &(String, u64), how: Taken) {
+        if self.asked_as(ask, *of) {
+            self.answered(ask, how);
+        }
+    }
+
     /// What became of the answer of a phone.
-    pub(super) fn answered(self: &Arc<Self>, ask: &str, how: Taken) {
+    fn answered(self: &Arc<Self>, ask: &str, how: Taken) {
         let mut open = {
             // One that reads differently by now is another ask, which nobody has answered.
             let mut state = self.state();
@@ -393,9 +401,7 @@ impl Follower {
     pub(super) fn asks_without(&self, hook: &str) {
         let mut state = self.state();
         state.refused.remove(hook);
-        let of = |(ask, open): (&String, &Asking)| {
-            (open.ask.hook.as_deref() == Some(hook)).then(|| ask.clone())
-        };
+        let of = |(ask, open): (&String, &Asking)| open.is_for(hook).then(|| ask.clone());
         let left: Vec<String> = state.asks.iter().filter_map(of).collect();
         drop(state);
         for ask in left {
