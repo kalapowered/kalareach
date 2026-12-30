@@ -110,7 +110,7 @@ async fn a_module_follows_its_program() {
     shell.prompt().await;
     let kr = env!("CARGO_BIN_EXE_kr");
     // Its folder is where its variable says.
-    shell.start_program(&format!("KR={kr} SMALL_HOME=$HOME/moved ./small")).await;
+    shell.start_program(&format!("KR={kr} SMALL_HOME=$HOME/moved python3 -u ./small")).await;
     shell.kind(SessionKind::Agent).await;
 
     // Words, and what came back.
@@ -120,6 +120,10 @@ async fn a_module_follows_its_program() {
         &item.what,
         What::Said { text, queued: false, .. } if text == "good morning"
     )));
+
+    // Python runs it, so its version is asked of Python with everything up to its own name.
+    shell.say("version", Vec::new());
+    shell.wrote("version: small 3").await;
 
     // Questions, with both answers.
     for (allow, wrote) in [(true, "ran it"), (false, "didn't run it")] {

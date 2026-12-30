@@ -188,7 +188,10 @@ fn own_program(follower: &Follower) -> Option<kr_engine::Program> {
         let path = stand_in::real_program(&rules.command)?;
         return Some(kr_engine::Program { path, before: Vec::new(), lines });
     }
-    let before = plugins::started_as(&process.path, &process.args)?;
+    let path = PathBuf::from(&process.path);
+    // Something else may run it, which is told the script first, behind options of its own.
+    let own = system::own_args(&path, &process.args).len();
+    let before = process.args.get(1..process.args.len() - own).unwrap_or_default();
     let before = before.iter().map(OsString::from).collect();
-    Some(kr_engine::Program { path: PathBuf::from(&process.path), before, lines })
+    Some(kr_engine::Program { path, before, lines })
 }

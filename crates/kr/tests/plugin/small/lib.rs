@@ -7,11 +7,11 @@ use kr_plugin::api::stand_in::Act;
 use kr_plugin::api::talk::{
     Answer, Ask, AskWhat, Choice, DetailIs, Edit, Files, Question, Said, SessionState, What, Why,
 };
-use kr_plugin::api::{AtPrompt, Card, Did, Message, On, Only, Role, Type, Typed, Wish, call};
+use kr_plugin::api::{AtPrompt, Card, Did, Message, On, Only, Role, Run, Type, Typed, Wish, call};
 use kr_plugin::fs::{Batch, Follow};
 use kr_plugin::sync::mpsc;
 use kr_plugin::time::{Duration, now, timeout};
-use kr_plugin::{Cx, Done, Event, Hook, Parcel, Started, no, path, select, spawn};
+use kr_plugin::{Cx, Done, Event, Hook, Parcel, Started, no, path, process, select, spawn};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -108,6 +108,17 @@ fn person(cx: &Cx, id: u64, wish: Wish, done: Done) {
             // It is given back to the module, but never by the module to the computer.
             drop(std::hint::black_box(vec![1_u8; 40 << 20]));
             done.send(Did::Done);
+        }
+        Wish::Say { text, .. } if text == "version" => {
+            done.send(Did::Done);
+            let cx = cx.clone();
+            spawn(async move {
+                let args = vec!["--version".to_owned()];
+                let run = Run { args, folder: cx.folder(), within: 10_000, ..Run::default() };
+                let said = process::output(run, &[]).await.map(|said| said.bytes);
+                let said = String::from_utf8_lossy(&said.unwrap_or_default()).trim().to_owned();
+                cx.put("version", What::Wrote { text: format!("version: {said}"), writing: false });
+            });
         }
         Wish::Say { text, .. } if text == "open late" => {
             // The person has had an answer, so nothing may start for them.
