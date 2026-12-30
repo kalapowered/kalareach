@@ -70,7 +70,11 @@ jobs:
       # start files of zsh and fish. Linux only: a Mac has zsh and pico, and on the Intel one Homebrew
       # builds the others from source, which takes many minutes.
       - if: matrix.tests && runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -qq -y fzf tmux alpine-pico zsh fish
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq -y fzf tmux alpine-pico zsh fish
+          # Everybody can write into some of zsh's folders on GitHub's machine. It asks about that.
+          zsh -c 'autoload -Uz compaudit && compaudit' | xargs -r sudo chmod go-w
       # Its first start on a new machine has taken longer than the tests wait for it.
       - if: matrix.do == 'test' && runner.os == 'Windows'
         shell: cmd

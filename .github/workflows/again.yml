@@ -39,6 +39,9 @@ jobs:
       - if: runner.os == 'macOS'
         run: sudo chsh -s /bin/zsh "$USER"
       - if: runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -qq -y fzf tmux alpine-pico
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq -y fzf tmux alpine-pico zsh fish
+          zsh -c 'autoload -Uz compaudit && compaudit' | xargs -r sudo chmod go-w
       - run: scripts/again.sh "$TIMES" "$TEST"
         env: { TIMES: "${{ inputs.times }}", TEST: "${{ inputs.test }}" }
