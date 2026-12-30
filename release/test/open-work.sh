@@ -133,6 +133,10 @@ who='RUN setcap cap_sys_ptrace+ep /usr/bin/strace && useradd -m -s /usr/bin/zsh 
     printf "\$who"
 } >fedora
 engine=\$(command -v podman || command -v docker)
+# Two at once would take each other's computers away.
+if "\$engine" ps --format '{{.Names}}' | grep '^kr-open-work-'; then
+    echo "FAILED: this test runs there already, or these containers of it were left behind" && exit 1
+fi
 rm -f ./*-*.log
 trap 'for box in \$boxes; do "\$engine" rm -f -t 0 "\$box" >/dev/null 2>&1 || :; done' EXIT
 boxes=''
