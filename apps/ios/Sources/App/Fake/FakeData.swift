@@ -66,7 +66,7 @@ enum FakeData {
         Session(
             id: id, title: title, app: app, front: 1, folder: folder, state: state, line: line, kind: kind,
             window: false, size: TermSize(cols: 96, rows: 30), started: ago(3600), active: ago(30),
-            commands: commands(app, kind: kind), canQueue: canQueue)
+            commands: commands(app, kind: kind), canQueue: canQueue, takesFiles: kind == .agent)
     }
 
     static func command(

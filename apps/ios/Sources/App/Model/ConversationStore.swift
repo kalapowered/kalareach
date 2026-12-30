@@ -226,12 +226,9 @@ final class ConversationStore {
         }
     }
 
-    /// The computer says whether a file that the text doesn't name gets there, as to an agent or
-    /// nano. Anything else would lose it, so those stay in the bar.
-    private func takesUnnamed(_ session: Session?) -> Bool {
-        guard let session else { return false }
-        return session.takesFiles || session.isAgent
-    }
+    /// The computer says whether a file that the text doesn't name gets there. Where it doesn't, the file
+    /// would be lost, so it stays in the bar.
+    private func takesUnnamed(_ session: Session?) -> Bool { session?.takesFiles == true }
 
     private func goes(_ file: PendingFile, to session: Session?) -> Bool {
         guard case .ready = file.state else { return false }
