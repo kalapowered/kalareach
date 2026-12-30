@@ -54,6 +54,9 @@ internal fun parse(diff: String, under: String): List<Line> {
             header && !raw.startsWith("@@") -> if (raw.startsWith("--- ") || raw.startsWith("+++ ")) {
                 val name = raw.substring(4)
                 if (name != "/dev/null") file = name
+            } else if (raw.startsWith("+") || raw.startsWith("-")) {
+                // A hunk that says it has less than it does: nothing that is changed is left out.
+                lines.add(Line(null, raw[0], raw.substring(1)))
             }
             raw.startsWith("@@") -> {
                 header = false

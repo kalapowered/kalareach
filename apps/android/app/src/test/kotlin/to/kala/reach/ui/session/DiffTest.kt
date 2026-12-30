@@ -16,6 +16,12 @@ class DiffTest {
     }
 
     @Test
+    fun a_hunk_that_says_it_is_shorter_than_it_is_hides_nothing() {
+        val diff = "--- a\n+++ a\n@@ -0,0 +1 @@\n+x\n--- b\n+++ b\n+y\n"
+        assertEquals(listOf("x", "y"), parse(diff, "a").filter { it.mark == '+' }.map { it.text })
+    }
+
+    @Test
     fun one_file_is_named_only_where_nothing_above_the_change_names_it() {
         val diff = "--- /w/a.rs\n+++ /w/a.rs\n@@ -1 +1 @@\n-a\n+b\n@@ -9 +9 @@\n-c\n+d\n"
         assertEquals(emptyList<String>(), files(diff))
