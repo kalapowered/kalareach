@@ -4,6 +4,7 @@
 //! behind a window is over, the window goes too, as it does in other terminal apps.
 
 use super::tty;
+use crate::system::tools;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 
@@ -26,9 +27,10 @@ pub fn when_gone() {
          if newest > 0 then close window id newest\n\
          end tell"
     );
-    let wait = "while kill -0 \"$0\" 2>/dev/null; do sleep 0.1; done; sleep 1; exec /usr/bin/osascript -e \"$1\"";
+    let wait =
+        "while kill -0 \"$0\" 2>/dev/null; do sleep 0.1; done; sleep 1; exec \"$1\" -e \"$2\"";
     let mut helper = Command::new("/bin/sh");
-    helper.args(["-c", wait, &std::process::id().to_string(), &script]);
+    helper.args(["-c", wait, &std::process::id().to_string(), tools::APPLESCRIPT, &script]);
     helper.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     // SAFETY: setsid is safe between fork and exec. Without it the helper would go with the window.
     unsafe {

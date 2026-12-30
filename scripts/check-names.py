@@ -6,7 +6,7 @@ session. What depends on one of them belongs in its plugin.
     scripts/check-names.py             # look
     scripts/check-names.py --shorten   # look, and take out of the list what isn't needed any more
 
-It reads the code and the texts in crates/, brand/ and apps/, and the names of the files there, but
+It reads the code and the texts in crates/*/src and in the apps, and the names of the files there, but
 no comments and no tests. It takes the names from the plugins, and those that no plugin has from the
 list below.
 
@@ -34,13 +34,16 @@ OTHERS = """
 # These are ordinary words too, so they count only as a whole string: "less", "/usr/bin/less". So does
 # each name of two letters.
 ORDINARY = """
-    amp ash cmd dash git iex ion less man micro node script ssh sudo tig top
+    amp ash cmd conda dash git iex ion less man micro nice node rscript script setsid ssh sudo swift tig
+    timeout top
 """.split()
-# Two pagers and the language R, whose names are strings of ours.
-OURS = ["more", "most", "r"]
+# Two pagers, the language R, `env` and `time`, whose names are strings of ours: a file ends in ".env".
+OURS = ["more", "most", "r", "env", "time"]
 # How the names of a shell's scripts end.
 SCRIPTS = {".sh": "sh", ".ps1": "powershell"}
 
+# `plugins/codex/codex.toml` is one with code, and `plugins/programs/htop.toml` one without.
+MANIFEST = re.compile(r"plugins/(programs/[^/]+|([^/]+)/\2)\.toml")
 TESTS = re.compile(r"/(tests?|testdata|androidTest|debug|Fake|UITests)/|/tests\.rs$")
 # Of Rust, Swift, Kotlin and Java.
 CODE = re.compile(
@@ -64,17 +67,16 @@ def tracked(*where):
 
 
 def names():
+    files = [file for file in tracked("plugins") if MANIFEST.fullmatch(file)]
+    if not files:
+        sys.exit("there are no plugins where this looks for them")
     known = set(OTHERS)
-    for file in tracked("plugins"):
-        # `plugins/codex/codex.toml` is one with code, and `plugins/programs/htop.toml` one without.
-        if re.fullmatch(r"plugins/([^/]+)/\1\.toml|plugins/programs/[^/]+\.toml", file):
-            manifest = tomllib.loads((ROOT / file).read_text())
-            program = manifest.get("program", manifest)
-            shells = [kind["name"] for kind in manifest.get("shell", {}).get("kinds", [])]
-            known |= {
-                name.lower()
-                for name in program.get("commands", []) + program.get("called", []) + shells
-            }
+    for file in files:
+        manifest = tomllib.loads((ROOT / file).read_text())
+        program = manifest.get("program", manifest)
+        shells = [kind["name"] for kind in manifest.get("shell", {}).get("kinds", [])]
+        for name in program.get("commands", []) + program.get("called", []) + shells:
+            known.add(name.lower())
     return known - set(OURS)
 
 
@@ -169,9 +171,6 @@ class Line:
                 return True
         return False
 
-    def unneeded(self):
-        return [name for name in self.names if name not in self.found]
-
 
 def lines():
     reason, found = False, []
@@ -201,25 +200,28 @@ def shorten(listed):
 
 def main():
     finder, listed, bad = Finder(names()), lines(), False
-    for file in tracked("crates", "brand", "apps"):
-        if TESTS.search(file):
-            continue
+    code = [file for file in tracked(":(glob)crates/*/src/**", "apps") if not TESTS.search(file)]
+    if not code:
+        sys.exit("there is no code where this looks for it")
+    for file in code:
         for number, name in finder.file(file):
             # Every line is asked, or a second one that allows it too would look unneeded.
             if not any([line.allows(file, name) for line in listed]):
                 print(f"{file}:{number}: names {name}" if number else f"{file}: is named after {name}")
                 bad = True
     if bad:
-        print("What depends on one of these belongs in its plugin.")
+        print("What depends on one of these belongs in its plugin. (Is it an ordinary word? See ORDINARY.)")
     if "--shorten" in sys.argv:
         shorten(listed)
         sys.exit(bad)
+    long = False
     for line in listed:
-        for name in line.unneeded():
-            what = "names nothing" if name == "*" else f"doesn't name {name}"
-            print(f"{LIST}:{line.number}: {line.place} {what} any more: --shorten takes that out")
-            bad = True
-    sys.exit(bad)
+        if unneeded := [name for name in line.names if name not in line.found]:
+            print(f"{LIST}:{line.number}: {line.place} doesn't name {' '.join(unneeded)} any more")
+            long = True
+    if long:
+        print("--shorten takes that out of the list.")
+    sys.exit(bad or long)
 
 
 main()

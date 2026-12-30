@@ -19,21 +19,19 @@ crates/kr/src/agents/mod.rs codex
 crates/kr/src/agents/screen.rs codex
 crates/kr/src/hub/session.rs codex
 crates/kr/src/hub/waits.rs codex
-crates/kr/src/main.rs codex
 crates/kr/src/shell/mod.rs codex
 
 # OpenCode's own code, which belongs in its plugin.
 crates/kr/src/agents/opencode/ *
 crates/kr/src/agents/mod.rs opencode
 crates/kr/src/agents/screen.rs opencode
-crates/kr/src/agents/terminal_card.rs opencode
+crates/kr/src/agents/terminal_card.rs go opencode
 crates/kr/src/hub/session.rs opencode
 crates/kr/src/hub/waits.rs opencode
-crates/kr/src/main.rs opencode
 crates/kr/src/shell/mod.rs opencode
 
-# How nano and pico are read and typed into, which belongs in their plugin.
-crates/kr/src/agents/screen.rs nano pico
+# How editors are read and typed into, which belongs in their plugins.
+crates/kr/src/agents/screen.rs nano pico vim
 crates/kr/src/agents/screen/nano.rs nano pico
 crates/kr/src/agents/screen/reopen.rs nano
 
@@ -43,42 +41,18 @@ crates/kr-core/src/palette.rs nano
 crates/kr-core/src/session.rs nano
 
 # Which program runs or is installed, by its name. The plugins' manifests have to say it.
-crates/kr/src/agents/apps.rs claude codex node opencode python
-crates/kr/src/agents/apps/find.rs bun claude cmd deno git npm opencode python tig
-crates/kr/src/agents/mod.rs ash bash dash doas docker fish gdb irb kubectl mosh mysql podman sh ssh su sudo zsh
-crates/kr/src/agents/runs.rs bash bun dash deno fish ksh node nodejs npx powershell pwsh python sh sudo tsx zsh
-crates/kr/src/agents/screen.rs atuin fzf hstr mcfly peco sk
+crates/kr/src/agents/apps/find.rs bun cmd deno npm
 crates/kr/src/change.rs claude codex opencode
-crates/kr/src/hub/session.rs run0 su sudo tmux
-crates/kr/src/hub/waits.rs docker podman run0 ssh su sudo
-crates/kr/src/plugins/mod.rs claude codex nano opencode
-crates/kr/src/system/names.rs *
-crates/kr/src/system/unix.rs doas su sudo
 
 # What a shell reads and does: its scripts, start files, quoting and aliases. It belongs in the plugin
 # of each shell.
-crates/kr/src/agents/aliases.rs aider bash claude codex fish gemini man npx opencode sudo zsh
-crates/kr/src/agents/shell.rs bash cmd fish powershell pwsh zsh
-crates/kr/src/agents/typing.rs ash bash busybox cmd dash fish ksh mksh powershell pwsh sh zsh
-crates/kr/src/hub/session.rs bash fish powershell pwsh zsh
+crates/kr/src/agents/aliases.rs claude codex opencode
 crates/kr/src/setup/next.rs *
-crates/kr/src/setup/traces.rs fish
-crates/kr/src/shell/block.rs powershell
-crates/kr/src/shell/files.rs bash fish zsh
-crates/kr/src/shell/mod.rs bash fish powershell sh zsh
 crates/kr/src/shell/scripts/ *
-crates/kr/src/shell/unix.rs ash bash dash fish sh zsh
-crates/kr/src/shell/windows.rs bash git powershell pwsh
-crates/kr/src/system/terminal.rs powershell
-crates/kr/src/system/windows.rs bash cmd nu powershell pwsh
-crates/kr/src/update/guard.rs powershell
 
 # How a shell is started and what its window is called. The record that a session starts with has to
 # say it.
 crates/kr-hold/src/unix/procs.rs busybox
-crates/kr-hold/src/unix/run.rs ash bash csh dash elvish fish ksh mksh nu pwsh sh tcsh zsh
-crates/kr-hold/src/windows/mod.rs powershell pwsh
-crates/kr-hold/src/windows/run.rs bash cmd powershell pwsh
 
 # What the apps know of a program: that a session is a shell, the keys and pictures for it, and which
 # agent they offer first. The computer has to tell them.
@@ -91,12 +65,15 @@ apps/ios/Sources/App/Session/Commands.swift nano
 apps/ios/Sources/App/Session/ItemView.swift bash
 apps/ios/Sources/App/Terminal/KeyRow.swift claude codex nano
 
-# Tools that Windows always has, whatever shell a person uses.
-crates/kr/src/system/wsl.rs powershell
-crates/kr/src/update/selftest_windows.rs cmd
+# What npm puts in place of a program on Windows is a script for cmd. `kr` starts what the script would,
+# with node. It belongs in the plugins that say how a program is installed.
+crates/kr/src/hub/plugin/host.rs node
+crates/kr/src/stand_in/mod.rs npm
+crates/kr/src/stand_in/npm.rs npm
+crates/kr/src/stand_in/sys_windows.rs cmd node npm
 
-# Every Mac has this bash. It runs the file with which Terminal opens a window.
-crates/kr/src/system/terminal.rs bash
+# Tools that every Windows or every Mac has, whatever shell a person uses. This one stays.
+crates/kr/src/system/tools.rs bash caffeinate cmd osascript powershell
 
 # Where to paste the line that installs KalaReach, on a computer that hasn't got it yet.
 apps/android/app/src/main/kotlin/to/kala/reach/ui/first/WelcomeScreen.kt powershell

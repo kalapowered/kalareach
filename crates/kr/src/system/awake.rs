@@ -187,7 +187,7 @@ pub fn keep_awake(on_battery: bool) -> Option<Awake> {
     }
     let mine = std::process::id().to_string();
     let mut tool = if cfg!(target_os = "macos") {
-        let mut tool = Command::new("/usr/bin/caffeinate");
+        let mut tool = Command::new(super::tools::KEEPS_AWAKE);
         tool.stdin(Stdio::null());
         // "-s" holds only on mains power, "-i" also on battery.
         tool.arg(if on_battery { "-is" } else { "-s" }).args(["-w", &mine]);

@@ -17,7 +17,6 @@ mod service;
 #[cfg(windows)]
 mod task;
 mod terminal;
-#[cfg(any(target_os = "linux", windows))]
 pub mod tools;
 #[cfg(unix)]
 mod unix;

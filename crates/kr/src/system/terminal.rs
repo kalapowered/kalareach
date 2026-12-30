@@ -268,7 +268,7 @@ fn write_window_file(kr: &Path, session: &str) -> anyhow::Result<()> {
         quoted(&format!("-{shell}{:48}", "")),
         quoted(&kr.to_string_lossy()),
     );
-    std::fs::write(&file, format!("#!/bin/bash\n{home}{line}\n"))?;
+    std::fs::write(&file, format!("#!{}\n{home}{line}\n", super::tools::TERMINAL_FILES))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
