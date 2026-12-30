@@ -994,6 +994,11 @@ impl Task {
                     self.describe();
                     if std::mem::take(&mut self.early) {
                         self.settle();
+                        // It was looked at before this mark was read, and what the shell shows of
+                        // a command that starts has gone over its buttons and its screen.
+                        if let Some(over) = &mut self.over {
+                            over.shown(&self.cx, &self.view);
+                        }
                     }
                 }
                 Mark::Ended { exit } => {

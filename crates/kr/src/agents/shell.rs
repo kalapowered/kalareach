@@ -477,7 +477,10 @@ impl Shell {
             command.folder = Some(self.folder.clone());
         }
         self.run = Some(run::Run::start(cx, &self.links, command));
-        cx.commands(palette::running(false));
+        // An agent that is in front before this was read has its own buttons.
+        if !self.agent {
+            cx.commands(palette::running(false));
+        }
     }
 
     fn end(&mut self, cx: &Cx, exit: Option<i32>) {
