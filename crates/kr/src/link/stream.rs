@@ -7,7 +7,7 @@ use super::phones::Caller;
 use super::{Link, control, files, forward, terminal};
 use kr_net::iroh::endpoint::{Connection, RecvStream, SendStream};
 use kr_net::{Frames, send};
-use kr_wire::{Open, Opened, Why, closed};
+use kr_wire::{Open, Opened, Why};
 use std::time::Duration;
 use tokio::time::timeout;
 
@@ -16,7 +16,7 @@ const MAX_OPEN: usize = 64 * 1024;
 
 pub async fn serve(link: Link, connection: Connection) {
     let Some(caller) = link.inner.phones.join(&connection) else {
-        connection.close(closed::NOT_PAIRED.into(), b"");
+        link.dismiss(connection);
         return;
     };
     kr_net::widen(&connection);

@@ -9,7 +9,7 @@ use super::{Link, Tell};
 use crate::system;
 use kr_net::iroh::EndpointId;
 use kr_net::{AccountError, Accounts, Answer, SignedIn, removal_is_signed};
-use kr_wire::{Removal, Why, closed};
+use kr_wire::{Removal, Why};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs::File;
@@ -360,7 +360,7 @@ impl Link {
     /// removal is on the disk.
     fn close(&self, removal: &Removal, cut: Cut) -> bool {
         for connection in cut.connections {
-            connection.close(closed::NOT_PAIRED.into(), b"");
+            self.dismiss(connection);
         }
         for name in cut.names {
             tracing::info!("a removal took {} off the list", removal.removed);

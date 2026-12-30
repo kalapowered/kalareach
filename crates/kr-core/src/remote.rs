@@ -429,6 +429,11 @@ impl Actor {
                     beside = None;
                     match open {
                         Ok(next) => end = Some(End::Moved(Box::new(next))),
+                        // The computer doesn't have this phone any more. It may say so here only,
+                        // as the connection in use can be dead by now, and it says so once.
+                        Err(End::Closed(closed::NOT_PAIRED)) => {
+                            end = Some(End::Closed(closed::NOT_PAIRED));
+                        }
                         // Neither gets through yet.
                         Err(_) => {
                             meanwhile.drain(..).for_each(|event| self.hear(event));

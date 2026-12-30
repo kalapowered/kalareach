@@ -33,7 +33,7 @@ const FIRST: Duration = Duration::from_secs(10);
 const AGAIN: Duration = Duration::from_secs(30);
 /// Connections that are still being set up.
 const HANDSHAKES: usize = 64;
-/// How long after the last phone is removed the endpoint stays, so that the phone hears of it.
+/// How long the endpoint stays once nobody can be there, so that what was said last gets out.
 const IDLE: Duration = Duration::from_secs(10);
 /// How often it is looked at whether direct paths are still, or now, allowed.
 const ALLOWED: Duration = Duration::from_secs(60);
@@ -174,10 +174,12 @@ pub async fn keep(link: Link) {
     }
 }
 
-/// Whether anybody can be there: a paired phone, or one that is being paired. A computer that is
-/// signed in listens too: the account's phones add it, and say when to look at the account.
+/// Whether anybody can be there: a paired phone, one that is being paired, or a removed one that
+/// has yet to hear of it. A computer that is signed in listens too: the account's phones add it, and
+/// say when to look at the account.
 fn wanted(link: &Link) -> bool {
     !link.inner.phones.is_empty()
+        || link.inner.phones.owes_word()
         || link.inner.pairing.is_open()
         || link.inner.account.is_busy()
         || link.inner.account.signed().is_some()

@@ -28,11 +28,17 @@ pub use show::{can_show, get_the_app, show_pairing};
 use crate::agents::no;
 use crate::hub::{Hub, Who};
 use crate::paths;
+use kr_net::iroh::endpoint::Connection;
 use kr_net::iroh::{Endpoint, SecretKey};
 use kr_wire::push::PushPass;
 use kr_wire::{Call, Got, Phone, Why, closed};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
+use tokio::time::sleep;
+
+/// How long after a close to a removed phone an answer from it is looked for.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(2);
 
 /// A phone that wants pushes.
 #[derive(Clone)]
@@ -138,9 +144,26 @@ impl Link {
     pub async fn remove(&self, pairing: &str) -> Option<Phone> {
         let (phone, connections) = self.inner.phones.remove(pairing)?;
         for connection in connections {
-            connection.close(closed::NOT_PAIRED.into(), b"");
+            self.dismiss(connection);
         }
         Some(phone)
+    }
+
+    /// Closes a removed phone's connection. If anything comes from the phone after that, it has
+    /// heard: it answers the close, and whatever it sends before it has is answered with the close
+    /// again.
+    fn dismiss(&self, connection: Connection) {
+        connection.close(closed::NOT_PAIRED.into(), b"");
+        let before = connection.stats().udp_rx.datagrams;
+        let key = connection.remote_id().to_string();
+        let Some(removed) = self.inner.phones.untold(&key) else { return };
+        let link = self.clone();
+        tokio::spawn(async move {
+            sleep(ANSWERS_WITHIN).await;
+            if connection.stats().udp_rx.datagrams > before {
+                link.inner.phones.told(&key, removed);
+            }
+        });
     }
 
     /// The phones that a push can go to. A removed phone is gone from it at once.

@@ -31,6 +31,8 @@ const MOST_REMOVALS: usize = 100;
 /// The most keys that are barred before the account can add none that this computer never let in:
 /// whoever can make removals up could fill the file without end.
 const MOST_BARRED: usize = 1000;
+/// How long kr goes on listening for a removed phone that hasn't heard of it.
+const TELL_FOR: u64 = 7 * 24 * 60 * 60_000;
 /// How long `kr status` says that the account removed a phone.
 const LATELY: u64 = 7 * 24 * 60 * 60_000;
 /// How often a connection may rewrite the file only to note when a phone was last seen.
@@ -77,6 +79,9 @@ struct Saved {
     /// The phones that the account removed from this computer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     left: Vec<Left>,
+    /// Removed phones that haven't heard of it: the key, and when it was removed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    untold: Vec<(String, u64)>,
 }
 
 /// A phone that the account removed from this computer, and when.
@@ -283,6 +288,7 @@ impl Phones {
         let mut saved = state.saved.clone();
         saved.removed.retain(|removed| *removed != key);
         saved.left.retain(|left| left.key != key);
+        saved.untold.retain(|(other, _)| *other != key);
         saved.phones.retain(|entry| entry.key != key);
         saved.phones.push(entry(phone));
         self.write(&saved)?;
@@ -407,6 +413,7 @@ impl Phones {
             let _ = self.gone.send(removal.removed.clone());
         }
         for entry in &gone {
+            owe(&mut state.saved, &entry.key);
             let left = Left { key: entry.key.clone(), name: entry.name.clone(), at: now() };
             state.saved.left.retain(|other| other.key != left.key);
             state.saved.left.push(left);
@@ -434,6 +441,28 @@ impl Phones {
     pub fn left_lately(&self) -> Vec<Left> {
         let since = now().saturating_sub(LATELY);
         self.state().saved.left.iter().filter(|left| left.at >= since).cloned().collect()
+    }
+
+    /// Whether a removed phone has yet to hear of it, so that kr goes on listening for it.
+    pub fn owes_word(&self) -> bool {
+        let since = now().saturating_sub(TELL_FOR);
+        self.state().saved.untold.iter().any(|(_, at)| *at >= since)
+    }
+
+    /// When the phone with this key was removed, if it hasn't heard of it.
+    pub fn untold(&self, key: &str) -> Option<u64> {
+        let state = self.state();
+        state.saved.untold.iter().find(|(other, _)| other == key).map(|(_, at)| *at)
+    }
+
+    /// The phone with this key has heard that it was removed then. A later removal stays untold.
+    pub fn told(&self, key: &str, removed: u64) {
+        let mut state = self.state();
+        let before = state.saved.untold.len();
+        state.saved.untold.retain(|(other, at)| other != key || *at != removed);
+        if state.saved.untold.len() < before {
+            self.write_or_log(&state.saved);
+        }
     }
 
     /// The key and name of each phone that may get in.
@@ -541,6 +570,7 @@ impl Phones {
         let _ = self.gone.send(entry.key.clone());
         if taken {
             put_key(state.saved.taken.get_or_insert_default(), &entry.key);
+            owe(&mut state.saved, &entry.key);
         }
         let written = self.write_without(&state.saved);
         let phone = phone_of(&entry, false, false);
@@ -687,6 +717,13 @@ fn signer_counts(saved: &Saved, removal: &Removal, me: &str) -> bool {
 /// Whether two are the same removal, whoever passed it on.
 fn same(one: &Removal, other: &Removal) -> bool {
     one.account == other.account && one.removed == other.removed && one.made == other.made
+}
+
+/// Notes that a removed phone is to hear of it, and drops those that have waited too long.
+fn owe(saved: &mut Saved, key: &str) {
+    let since = now().saturating_sub(TELL_FOR);
+    saved.untold.retain(|(other, at)| other != key && *at >= since);
+    saved.untold.push((key.to_owned(), now()));
 }
 
 fn can_get_in(saved: &Saved) -> Vec<CanGetIn> {

@@ -12,7 +12,7 @@ use kr_wire::{Answer, TermSize, When, Why};
 use machine::{Machine, SOON};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[derive(Default)]
@@ -99,7 +99,7 @@ async fn wait(what: &str, mut until: impl FnMut() -> bool) {
     let started = Instant::now();
     while !until() {
         assert!(started.elapsed() < SOON, "waited too long for {what}");
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
@@ -197,6 +197,38 @@ async fn a_new_size_keeps_every_character() {
 
     core.close(id, session.clone()).await.expect("closed");
     machine.sessions.retain(|s| s != &session);
+}
+
+/// Its only phone is removed while the app is away. kr stays for it, over a restart too, so the
+/// app can say why it can't get in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_that_was_away_when_it_was_removed_says_so() {
+    let mut machine = Machine::start();
+    let setup = CoreSetup {
+        folder: machine.home.join("phone").to_string_lossy().into_owned(),
+        phone: "Riley's iPhone".into(),
+        system: "iOS 27.2".into(),
+        version: "0.1.0 (1)".into(),
+    };
+    let core = Core::new(setup, Arc::new(Keychain::default())).expect("a core");
+    let screen = Arc::new(Screen::default());
+    let _watch = core.watch_machines(screen.clone());
+    core.active(true);
+    let (_socket, code) = machine.show_code();
+    let id = core.pair(code.link(), screen.clone()).await.expect("paired");
+    wait("the machine", || screen.connected()).await;
+    let phone = core.phones(id).await.expect("phones").remove(0);
+
+    core.active(false);
+    wait("the app to let go", || !screen.connected()).await;
+    // Its goodbye has to be there first, or kr takes it for the answer to the removal.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    machine.remove(&phone.id);
+    machine.restart();
+    // Longer than kr stays for nobody.
+    tokio::time::sleep(Duration::from_secs(14)).await;
+    core.active(true);
+    wait("the removal", || screen.card().link == MachineLink::Removed).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
