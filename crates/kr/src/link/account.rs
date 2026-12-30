@@ -326,8 +326,7 @@ impl Link {
             return Err(Why::Other);
         }
         // One that names this computer is from before its sign-in: our server signs out a
-        // computer that is taken off. One that doesn't count is taken too, so that it isn't
-        // brought again.
+        // computer that is taken off.
         let me = self.inner.key.public().to_string();
         if removal.removed == me {
             return Ok(());
@@ -342,12 +341,12 @@ impl Link {
                     true => Ok(()),
                 }
             }
-            // It isn't acted on. Not so for one from an app that names no pairing while the phone
-            // is still in: yes would tell the person that it is gone.
-            None if removal.by.is_some() => Ok(()),
+            // It isn't acted on. Yes tells the person that the phone is gone, so it is said only
+            // where that is so: a signature from a pairing that is over says nothing, and the
+            // person who sent it has to hear that too.
             None => match self.inner.phones.pairing_of(&removal.removed) {
                 None => Ok(()),
-                Some(_) => Err(Why::Other),
+                Some(_) => Err(Why::AddedAgain),
             },
         }
     }
