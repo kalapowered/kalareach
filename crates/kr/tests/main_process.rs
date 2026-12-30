@@ -2857,6 +2857,32 @@ fn a_hook_from_before_plugins_still_gets_its_answer() {
     assert_eq!(printed["value"]["hookSpecificOutput"]["decision"]["behavior"], "allow");
 }
 
+/// The main process is away for a second or two then.
+#[test]
+fn a_question_that_comes_during_an_update_still_reaches_a_phone() {
+    let (claude, main) = StandIn::start("away", &[asked("u1", "Make a file")]);
+    main.stop();
+    let request = json!({ "hook_event_name": "PermissionRequest", "tool_name": "Bash",
+        "tool_input": { "command": "touch one" }, "session_id": "s",
+        "transcript_path": claude.transcript });
+    let mut hook = claude.home.kr(&["hook", "claude"]);
+    hook.env("KR_SESSION", &claude.id).env("CLAUDE_PID", claude.pid.to_string());
+    hook.env_remove("CLAUDE_CODE_ENTRYPOINT");
+    let mut hook = hook.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    hook.stdin.take().unwrap().write_all(request.to_string().as_bytes()).unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    let _main = Main::start(&claude.home);
+    let ask = || {
+        let answer = Socket::open(&claude.home).ask(json!({ "to": "status" }));
+        answer["status"]["asks"][0]["id"].clone()
+    };
+    until("the phone is asked", || ask().is_string());
+    let answer = json!({ "do": "answer", "ask": ask(), "answer": { "is": "allow" } });
+    call(&claude.home, answer, Some("answer"));
+    let printed = String::from_utf8(hook.wait_with_output().unwrap().stdout).unwrap();
+    assert!(printed.contains("allow"), "{printed}");
+}
+
 /// In a pane of tmux, Claude Code isn't what the session's terminal shows, and there may be two of
 /// them. What they ask reaches the phone all the same, and their hooks take its answers.
 #[test]

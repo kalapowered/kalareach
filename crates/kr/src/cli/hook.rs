@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 /// How long it tries to reach a main process that went away while it waited, for an update for
 /// example. A question that was asked must not get lost.
 const AGAIN: Duration = Duration::from_secs(60);
+/// The same for a question that comes while there is none, as in the moment of an update.
+const AWAY: Duration = Duration::from_secs(5);
 /// How long it waits for the main process when nobody has to decide anything.
 const QUICK: Duration = Duration::from_secs(3);
 /// No agent gives a hook more than this. It fits into one frame.
@@ -45,7 +47,11 @@ fn pass_on(args: &[String]) -> Option<()> {
         None => (Step::Pass { wait: true, then: None }, None),
     };
     // Without a main process, the agent goes on as if KalaReach weren't there.
-    let mut main = Main::connect().ok()?;
+    let mut main = match Main::connect() {
+        Ok(main) => main,
+        Err(_) if matches!(step, Step::Pass { wait: true, .. }) => again(AWAY)?,
+        Err(_) => return None,
+    };
     let panes_of = plugins::panes_of();
     if let Some(about) = about.as_ref().filter(|about| about.waits) {
         hook_rules::say_as_before(&mut event, about, panes_of.as_deref());
@@ -83,7 +89,7 @@ fn pass_on(args: &[String]) -> Option<()> {
         if asked.elapsed() < Duration::from_secs(1) {
             hung_up += 1;
         }
-        main = again()?;
+        main = again(AGAIN)?;
     }
     None
 }
@@ -93,10 +99,10 @@ fn print(value: &Value) -> Option<()> {
     writeln!(out, "{value}").and_then(|()| out.flush()).ok()
 }
 
-fn again() -> Option<Main> {
+fn again(within: Duration) -> Option<Main> {
     let start = Instant::now();
     // After `kr stop` it won't come back, and the agent asks at the desk at once.
-    while start.elapsed() < AGAIN && !system::switched_off() {
+    while start.elapsed() < within && !system::switched_off() {
         std::thread::sleep(Duration::from_millis(300));
         if let Ok(main) = Main::connect() {
             return Some(main);
