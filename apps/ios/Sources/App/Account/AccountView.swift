@@ -68,7 +68,7 @@ struct AccountView: View {
         .onAppear { model.accountShown = true }
         .onDisappear {
             model.typing = false
-            if join == nil { model.accountShown = false }
+            if join == nil { model.accountClosed() }
         }
     }
 

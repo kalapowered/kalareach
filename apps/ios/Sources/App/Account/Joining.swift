@@ -94,5 +94,11 @@ extension AppModel {
         UserDefaults.standard.set(Array(declined), forKey: Self.declinedKey)
     }
 
+    /// Its rows showed every computer that can be added, so none of these rises by itself any more.
+    func accountClosed() {
+        newComputers.map(\.id).filter { !declined.contains($0) }.forEach(decline)
+        accountShown = false
+    }
+
     static let declinedKey = "account.declined"
 }

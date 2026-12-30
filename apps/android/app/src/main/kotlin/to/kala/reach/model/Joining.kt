@@ -88,8 +88,12 @@ fun AppModel.decline(device: String) {
     prefs.declined += device
 }
 
-/** Notifications are offered after signing in too: that is how a new computer says it is there. */
+/**
+ * Its rows showed every computer that can be added, so none of these rises by itself any more.
+ * Notifications are offered after signing in too: that is how a new computer says it is there.
+ */
 fun AppModel.accountClosed() {
+    prefs.declined += newComputers.map { it.id }
     accountShown = false
     if (signedIn && !prefs.askedNotifications) offerNotifications = true
     offerIfNew()

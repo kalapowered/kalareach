@@ -10,12 +10,17 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import to.kala.reach.fake.FakeCore
+import to.kala.reach.model.Go
 import to.kala.reach.model.Prefs
+import to.kala.reach.model.offerIfNew
 
-/** The offer of notifications, on a made-up computer of the debug build. */
+/** What rises by itself, on a made-up computer of the debug build. */
 @OptIn(ExperimentalTestApi::class)
 class OfferTest {
     @get:Rule val screen = createEmptyComposeRule()
@@ -51,6 +56,36 @@ class OfferTest {
                 model.offerNotifications = false
                 core.inReach()
             }
+        }
+    }
+
+    @Test
+    fun aComputerThatTheAccountPageHasShownIsNotOffered() = open {
+        val model = app.model(null)
+        val core = model.core as FakeCore
+        fun offerAgain() = it.onActivity {
+            model.join = null
+            model.offeredNow.clear()
+            model.offerIfNew()
+        }
+        try {
+            runBlocking { core.signIn("riley@example.com", "123456") }
+            screen.waitUntil(5_000) { model.account.devices.any { device -> device.computer } }
+            offerAgain()
+            assertNotNull("one that nobody has seen rises", model.join)
+
+            it.onActivity {
+                model.join = null
+                model.go(Go.Account)
+            }
+            screen.waitUntilAtLeastOneExists(hasTestTag("account"), 10_000)
+            it.onActivity { model.go(Go.Home) }
+            screen.waitUntilDoesNotExist(hasTestTag("account"), 10_000)
+            offerAgain()
+            assertNull("its row was on the page", model.join)
+        } finally {
+            runBlocking { core.signOut() }
+            Prefs(app).declined = emptySet()
         }
     }
 }
