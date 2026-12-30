@@ -205,6 +205,25 @@ struct Shell {
     name: String,
 }
 
+/// A test that failed says what the phone had then.
+impl Drop for Shell {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        eprintln!("session: {:?}", self.phone.session.lock());
+        eprintln!("screen: {:?}", self.phone.screen.lock());
+        let Ok(items) = self.phone.items.lock() else { return };
+        for item in items.values().skip(items.len().saturating_sub(6)) {
+            let mut said = format!("{:?}", item.what);
+            if let Some((end, _)) = said.char_indices().nth(1500) {
+                said.truncate(end);
+            }
+            eprintln!("{}: {said}", item.id);
+        }
+    }
+}
+
 /// What a command's item said once it was done.
 #[derive(Debug)]
 struct Done {

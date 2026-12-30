@@ -165,6 +165,12 @@ impl Machine {
 
 impl Drop for Machine {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            let log = std::fs::read_to_string(self.home.join(".kalareach").join("kr.log"));
+            let log = log.unwrap_or_default();
+            let lines: Vec<&str> = log.lines().collect();
+            eprintln!("log:\n{}", lines[lines.len().saturating_sub(30)..].join("\n"));
+        }
         let sessions = std::mem::take(&mut self.sessions);
         if !sessions.is_empty() && self.main.try_wait().ok().flatten().is_none() {
             for session in sessions {
