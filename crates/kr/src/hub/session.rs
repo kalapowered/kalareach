@@ -703,6 +703,33 @@ impl Cx {
         self.hold.type_in(bytes).await.map(|()| true)
     }
 
+    /// The same for the answer to a question, but only if nothing has been printed since this offset:
+    /// that may be another question.
+    pub async fn type_answer(
+        &self,
+        program: u32,
+        printed: u64,
+        bytes: &[u8],
+    ) -> Result<hold::TypedIf, hold::Closed> {
+        if !stops(bytes)
+            && let Some(started) = hold::started(program)
+            && let Some(stops) = self.stops_so_far().await?
+        {
+            let program = Some(hold::Program { pid: program, started });
+            let (printed, stops) = (Some(printed), Some(stops));
+            let only_if = hold::If { program, printed, stops, ..hold::If::default() };
+            let typed = self.hold.type_if(&only_if, bytes, TAKES).await?;
+            // Unsupported: a session that an earlier version holds.
+            if typed != hold::TypedIf::Unsupported {
+                return Ok(typed);
+            }
+        }
+        Ok(match self.type_to(program, bytes).await? {
+            true => hold::TypedIf::Done,
+            false => hold::TypedIf::Refused { failed: "program".into() },
+        })
+    }
+
     /// Types a line for a program that reads now, and says what came of it. What it leaves alone for
     /// this long is taken back. The shell may be at its prompt by now, where a line needs its word
     /// that nothing else stands there, so without a question it gets one only as what it runs would.

@@ -170,6 +170,7 @@ impl Waits {
                     typed: asked.typed,
                     enter: asked.enter || whole,
                     answer,
+                    printed: view.offset(),
                     stamp: self.stamp,
                     from: asked.from,
                     own: asked.own,

@@ -5,6 +5,7 @@
 //! an answer, and no key is typed that a person didn't press.
 
 use super::no;
+use crate::hold::TypedIf;
 use crate::hub::{AskTicket, Cx, Tap};
 use crate::term::key_bytes;
 use crate::{plugins, system};
@@ -103,6 +104,8 @@ pub struct Offer {
     /// What a phone pressed goes in at this look. Not at one that only shows what is new, which may
     /// come before it is known that nothing more was printed.
     pub answer: bool,
+    /// How much had been printed when the screen looked so.
+    pub printed: u64,
     /// Part of which picture this is: it goes up when something else has typed.
     pub stamp: u64,
     /// The row where what asks begins.
@@ -341,13 +344,11 @@ impl TerminalCard {
                                 answers: offer.is_some() && (enter || typed.is_some()),
                                 sends: enter || typed.is_some_and(|offer| offer.enter),
                             });
+                            // Not for an agent, whose screen moves while its dialog waits.
+                            let printed = offer.map(|offer| offer.printed);
                             let cx = cx.clone();
                             tokio::spawn(async move {
-                                let got = match cx.type_to(program, &bytes).await {
-                                    Ok(true) => Got::Done,
-                                    Ok(false) => no(Why::Gone, "It isn't waiting any more."),
-                                    Err(_) => no(Why::Gone, "This session has ended."),
-                                };
+                                let got = press(&cx, program, printed, &bytes).await;
                                 let _ = tap.done.send(got);
                             });
                         }
@@ -368,6 +369,25 @@ impl TerminalCard {
         self.since = None;
         self.known = None;
         self.up = None;
+    }
+}
+
+/// Types what a phone pressed, for this program only.
+async fn press(cx: &Cx, program: u32, printed: Option<u64>, bytes: &[u8]) -> Got {
+    let typed = match printed {
+        Some(printed) => cx.type_answer(program, printed, bytes).await,
+        None => cx.type_to(program, bytes).await.map(|all| match all {
+            true => TypedIf::Done,
+            false => TypedIf::Refused { failed: "program".into() },
+        }),
+    };
+    match typed {
+        Ok(TypedIf::Done) => Got::Done,
+        Ok(TypedIf::Refused { failed }) if failed == "printed" => {
+            no(Why::NotNow, "The screen changed. Look again.")
+        }
+        Ok(_) => no(Why::Gone, "It isn't waiting any more."),
+        Err(_) => no(Why::Gone, "This session has ended."),
     }
 }
 
