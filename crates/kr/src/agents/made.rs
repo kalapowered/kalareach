@@ -33,6 +33,14 @@ const WANTED: &[&str] = &[
     "wav", "m4a", "aac", "flac", "ogg", "opus", "aiff", "mp4", "mov", "m4v", "webm", "mkv", "avi",
 ];
 
+/// The longest script that is read for the names in it.
+const SCRIPT: u64 = 256 * 1024;
+/// Files that are read and not run. Such a list can name what another program is fetching.
+const LISTS: &[&str] = &[
+    "txt", "log", "json", "jsonl", "yaml", "yml", "toml", "ini", "cfg", "conf", "xml", "lock",
+    "list",
+];
+
 /// Endings of files that hold keys or settings with keys.
 const SECRET: &[&str] =
     &["env", "pem", "key", "p8", "p12", "pfx", "jks", "keystore", "ppk", "kdbx", "asc", "gpg"];
@@ -51,7 +59,8 @@ pub struct Turn {
     pub reply: String,
     /// What its commands name, and what it wrote with an edit tool.
     pub named: Vec<Named>,
-    /// The files that the conversation shows already, by their edits and pictures.
+    /// The files that the conversation shows already, by their edits and pictures. A command names
+    /// the scripts among them, so an edit is noted before the command that comes after it.
     pub shown: Vec<PathBuf>,
 }
 
@@ -64,12 +73,27 @@ pub struct Named {
     /// When the agent gave the command or the text. What came of it changed later. A file that was
     /// there before is somebody else's, or was only read: `unzip -l photos.zip`.
     at: SystemTime,
+    /// It is a script that the turn edited, and what counts are the names in it: "Make the bars
+    /// blue" changes a line of plot.py that doesn't say chart.png.
+    script: bool,
 }
 
-/// The names in a command that begins `at` in `folder`.
-pub fn in_command(command: &str, folder: &Path, at: SystemTime) -> Vec<Named> {
-    let named = |name: &str| Named { name: name.to_owned(), folder: folder.to_owned(), at };
-    wanted(command).map(named).collect()
+/// The names in a command that begins `at` in `folder`, and the scripts that it names among those
+/// that the turn has `edited`.
+pub fn in_command(command: &str, folder: &Path, at: SystemTime, edited: &[PathBuf]) -> Vec<Named> {
+    let named = |name: &str, script: bool| {
+        let (name, folder) = (name.to_owned(), folder.to_owned());
+        Named { name, folder, at, script }
+    };
+    let runs = |path: &&PathBuf| {
+        let mut words = pieces(command).map(|word| Path::new(word).file_name());
+        let ending = path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+        extension(path).is_none()
+            && !LISTS.contains(&ending.as_str())
+            && path.file_name().is_some_and(|name| words.any(|word| word == Some(name)))
+    };
+    let scripts = edited.iter().filter(runs).map(|path| named(&path.to_string_lossy(), true));
+    wanted(command).map(|name| named(name, false)).chain(scripts).collect()
 }
 
 /// The names in a script that is written `at`, such as "chart.png" in plot.py. They point from
@@ -80,9 +104,9 @@ pub fn in_text(path: &Path, text: &str, folder: &Path, at: SystemTime) -> Vec<Na
         return Vec::new();
     }
     let path = folder.join(path);
-    let mut named = in_command(text, folder, at);
+    let mut named = in_command(text, folder, at, &[]);
     if let Some(own) = path.parent().filter(|own| *own != folder) {
-        named.extend(in_command(text, own, at));
+        named.extend(in_command(text, own, at, &[]));
     }
     named
 }
@@ -137,10 +161,27 @@ fn found(turn: &Turn) -> Vec<PathBuf> {
     for target in links(&turn.reply) {
         add(resolve(&decoded(target), &turn.folder, &home), None);
     }
-    for Named { name, folder, at } in &turn.named {
+    let (scripts, plain): (Vec<_>, Vec<_>) = turn.named.iter().partition(|named| named.script);
+    // Run again and again, it is read once: what came of a later run came after the first, too.
+    let mut read = HashSet::new();
+    let scripts = scripts.into_iter().filter(|script| read.insert((&script.name, &script.folder)));
+    let inside = scripts.flat_map(|Named { name, folder, at, .. }| {
+        let path = turn.folder.join(name);
+        in_text(&path, &script(&path, &turn.folder), folder, *at)
+    });
+    let inside: Vec<Named> = inside.collect();
+    for Named { name, folder, at, .. } in plain.into_iter().chain(&inside) {
         add(resolve(name, folder, &home), Some(*at));
     }
     files
+}
+
+/// What a script in the conversation's folder says now.
+fn script(path: &Path, folder: &Path) -> String {
+    let near = !away(path) && real(path).starts_with(real(folder));
+    let short = |path: &Path| path.metadata().is_ok_and(|is| is.is_file() && is.len() <= SCRIPT);
+    let text = (near && short(path)).then(|| std::fs::read(path).ok()).flatten();
+    String::from_utf8_lossy(&text.unwrap_or_default()).into_owned()
 }
 
 /// What may be a path in what was written: whole links and backquoted pieces, which may have
@@ -164,13 +205,16 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
         .filter(|word| !word.is_empty())
 }
 
-/// What may name a file of a wanted kind: single words, then what stands in quotes, which may have
-/// spaces.
+/// What may name a file of a wanted kind.
 fn wanted(text: &str) -> impl Iterator<Item = &str> {
+    pieces(text).filter(|name| extension(Path::new(name)).is_some())
+}
+
+/// Single words, then what stands in quotes, which may have spaces.
+fn pieces(text: &str) -> impl Iterator<Item = &str> {
     let quoted = text.lines().flat_map(|line| line.split(['"', '\'', '`']).skip(1));
     // In `python3 -c "save(\"chart.png\")"` a name ends before the backslash of its quote.
-    let names = words(text).chain(quoted).map(|name| name.trim_end_matches('\\'));
-    names.filter(|name| extension(Path::new(name)).is_some())
+    words(text).chain(quoted).map(|name| name.trim_end_matches('\\'))
 }
 
 /// Where a name points, from `folder`. A web address points nowhere here.
@@ -333,7 +377,7 @@ mod tests {
         // Not every disk takes such a time.
         let _ = file.expect("opens").set_modified(end.unwrap_or_else(SystemTime::now));
         let mut turn = turn(&folder, "Here is [the report](my%20report.pdf).");
-        turn.named = in_command("make later.png", &folder, turn.since);
+        turn.named = in_command("make later.png", &folder, turn.since, &[]);
         assert_eq!(names(&found(&turn)), ["my report.pdf", "later.png"]);
         std::fs::remove_dir_all(&folder).expect("gone");
     }
@@ -366,7 +410,7 @@ mod tests {
         let mut turn = turn(&folder, "Done: old.png.");
         assert!(found(&turn).is_empty(), "no command ran");
         let command = r#"python3 -c "save(\"chart.png\")" old.png edited.md"#;
-        turn.named = in_command(command, &folder, turn.since);
+        turn.named = in_command(command, &folder, turn.since, &[]);
         turn.shown.push(folder.join("./edited.md"));
         assert_eq!(names(&found(&turn)), ["chart.png"]);
         std::fs::remove_dir_all(&folder).expect("gone");
@@ -376,7 +420,7 @@ mod tests {
     fn leaves_out_what_somebody_else_puts_into_the_folder() {
         let folder = folder("others");
         let mut turn = turn(&folder, "I made tides.html.");
-        turn.named = in_command("python3 tides.py", &folder, turn.since);
+        turn.named = in_command("python3 tides.py", &folder, turn.since, &[]);
         std::fs::write(folder.join("tides.html"), "x").expect("a file");
         std::fs::write(folder.join("holiday.7z"), "x").expect("a file");
         assert_eq!(names(&found(&turn)), ["tides.html"]);
@@ -397,6 +441,35 @@ mod tests {
         std::fs::remove_dir_all(&folder).expect("gone");
     }
 
+    /// "Make the bars blue": the edit doesn't say chart.png, the script does.
+    #[test]
+    fn takes_what_an_edited_script_names_once_a_command_runs_it() {
+        let folder = folder("edited");
+        let mut turn = turn(&folder, "The bars are blue now.");
+        std::fs::write(folder.join("plot.py"), "blue\nsave('chart.png')").expect("a script");
+        std::fs::write(folder.join("fetch.py"), "get('holiday.7z')").expect("a script");
+        std::fs::write(folder.join("fetch.txt"), "holiday.7z").expect("a list");
+        turn.shown = ["plot.py", "fetch.py", "fetch.txt"].map(|name| folder.join(name)).into();
+        for file in ["chart.png", "holiday.7z", "photos.zip"] {
+            std::fs::write(folder.join(file), "x").expect("a file");
+        }
+        let run = |command: &str, at| in_command(command, &folder, at, &turn.shown);
+        let early = run("ls; cat fetch.txt", turn.since);
+        let late = run("python3 plot.py fetch.py", SystemTime::now() + STEP * 2);
+        let now = run("cd . && python3 ./plot.py", turn.since);
+        for (named, files) in [(early, &[][..]), (late, &[]), (now, &["chart.png"])] {
+            turn.named = named;
+            assert_eq!(names(&found(&turn)), files);
+        }
+        // One that is too long, or lies elsewhere.
+        std::fs::write(folder.join("plot.py"), format!("'chart.png'{}", " ".repeat(300_000)))
+            .expect("a long script");
+        assert!(found(&turn).is_empty());
+        std::fs::write(folder.join("plot.py"), "'chart.png'").expect("a script");
+        assert_eq!(script(&folder.join("plot.py"), &folder.join("node_modules")), "");
+        std::fs::remove_dir_all(&folder).expect("gone");
+    }
+
     #[test]
     fn leaves_out_what_was_there_before_the_agent_named_it() {
         let folder = folder("before");
@@ -406,7 +479,7 @@ mod tests {
         }
         // The least that an agent needs to see a file and to name it.
         let at = SystemTime::now() + STEP * 2;
-        turn.named = in_command("7z l holiday.7z; file invoice.pdf", &folder, at);
+        turn.named = in_command("7z l holiday.7z; file invoice.pdf", &folder, at, &[]);
         turn.named.extend(in_text(Path::new("list.txt"), "holiday.7z\ninvoice.pdf", &folder, at));
         assert!(names(&found(&turn)).is_empty());
         // One that is still being written when a page names it.
@@ -427,7 +500,7 @@ mod tests {
         file.expect("opens").set_modified(SystemTime::now() - hour).expect("older");
         let mut turn = turn(&folder, "I wrote report.md.");
         turn.since = SystemTime::now() - hour - Duration::from_secs(1);
-        turn.named = in_command("cat read.md", &folder, turn.since);
+        turn.named = in_command("cat read.md", &folder, turn.since, &[]);
         let until = SystemTime::now() - hour + Duration::from_secs(1);
         assert_eq!(names(&named_in(&turn, until)), ["report.md"]);
         std::fs::remove_dir_all(&folder).expect("gone");

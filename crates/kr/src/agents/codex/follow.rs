@@ -1157,7 +1157,7 @@ impl Files {
                 let folder = Path::new(item["cwd"].as_str().unwrap_or(folder));
                 if let (Some(command), Some(began)) = (item["command"].as_str(), began) {
                     let command = items::unwrapped(command);
-                    self.named.extend(made::in_command(&command, folder, began));
+                    self.named.extend(made::in_command(&command, folder, began, &self.shown));
                 }
             }
             "imageView" => self.shown.extend(item["path"].as_str().map(PathBuf::from)),
@@ -1367,13 +1367,18 @@ mod tests {
             item(change("delete", "savefig('gone.png')\n")),
             // As Codex writes it where the script has both kinds of quotes.
             item(json!({ "type": "commandExecution", "cwd": "/w/out",
-                         "command": "/bin/zsh -lc \"cat > p.py <<'PY'\nsave(\\\"a.pdf\\\")\nPY\"" })),
+                         "command": "/bin/zsh -lc \"cat > p.py <<'PY'\nsave(\\\"a.pdf\\\")\nPY\npython3 ../plot.py\"" })),
         ];
         let files = Files::of(&items, "/w");
         let at = UNIX_EPOCH + Duration::from_secs(1);
-        let mut named = made::in_command("chart.png", Path::new("/w"), at);
-        named.extend(made::in_command("bars.png", Path::new("/w"), at));
-        named.extend(made::in_command("a.pdf", Path::new("/w/out"), at));
+        let mut named = made::in_command("chart.png", Path::new("/w"), at, &[]);
+        named.extend(made::in_command("bars.png", Path::new("/w"), at, &[]));
+        named.extend(made::in_command(
+            "plot.py a.pdf",
+            Path::new("/w/out"),
+            at,
+            &["/w/plot.py".into()],
+        ));
         // In quotes a name is found once more.
         let mut found = files.named;
         found.dedup();

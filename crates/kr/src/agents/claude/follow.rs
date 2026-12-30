@@ -901,7 +901,7 @@ impl Follow {
         let text = match tool {
             "Bash" | "PowerShell" => {
                 if let (Some(command), Some(began)) = (input["command"].as_str(), began) {
-                    made.named.extend(made::in_command(command, &folder, began));
+                    made.named.extend(made::in_command(command, &folder, began, &made.shown));
                 }
                 return;
             }

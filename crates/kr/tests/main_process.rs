@@ -1954,7 +1954,7 @@ fn what_a_script_of_claudes_made_is_shown_and_nothing_of_others() {
     let script = json!({ "file_path": folder.join("plot.py"),
                          "content": "plt.savefig('chart.png')\nrows.to_csv('data.csv')\n" });
     hook("PreToolUse", "Write", script.clone());
-    write("plot.py");
+    std::fs::write(folder.join("plot.py"), script["content"].as_str().unwrap()).unwrap();
     hook("PostToolUse", "Write", script);
     for name in ["chart.png", "data.csv", "holiday.7z", "photos.zip"] {
         write(name);
@@ -1975,6 +1975,25 @@ fn what_a_script_of_claudes_made_is_shown_and_nothing_of_others() {
     };
     until("both files are shown", || files().len() >= 2);
     assert_eq!(files(), ["chart.png", "data.csv"]);
+
+    // The edit doesn't say chart.png, and only that is made anew.
+    claude.write(&[asked("u2", "Make the bars blue")]);
+    hook("UserPromptSubmit", "", Value::Null);
+    let edit = json!({ "file_path": folder.join("plot.py"), "old_string": "red",
+                       "new_string": "blue" });
+    hook("PreToolUse", "Edit", edit.clone());
+    hook("PostToolUse", "Edit", edit);
+    let run = json!({ "command": "python3 plot.py" });
+    hook("PreToolUse", "Bash", run.clone());
+    for name in ["chart.png", "holiday.7z", "photos.zip"] {
+        write(name);
+    }
+    hook("PostToolUse", "Bash", run);
+    claude.write(&[wrote("a2", "They are blue now.")]);
+    claude.until_shown("the second reply is shown", "They are blue now.");
+    hook("Stop", "", Value::Null);
+    until("the new chart is shown", || files().len() >= 3);
+    assert_eq!(files(), ["chart.png", "data.csv", "chart.png"]);
 }
 
 /// A reply with the same words as one that was shown while it was written is another reply.

@@ -19,7 +19,7 @@ use crate::hub::{Cx, now};
 use kr_wire::What;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
@@ -890,9 +890,6 @@ impl Follow {
         };
         let took = call.started.map(|at| at.elapsed().as_millis() as u64);
         for shown in items::tool(&tool, &folder, took) {
-            if let (What::Edited { file, .. }, Some(turn)) = (&shown.what, &mut self.making) {
-                turn.shown.push(PathBuf::from(&file.path));
-            }
             self.put(shown);
         }
     }
@@ -1049,25 +1046,28 @@ fn began(content: &Value) -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(at)
 }
 
-/// A command, or a script that was written, may make the files that it names.
+/// A command, or a script that was written, may make the files that it names. What was written
+/// shows already.
 fn name_files(turn: &mut made::Turn, tool: &str, input: &Value, metadata: &Value, at: SystemTime) {
     let text = |key: &str| input[key].as_str();
     match tool {
         "shell" => {
             let folder = turn.folder.join(text("workdir").unwrap_or_default());
             let command = text("command").unwrap_or_default();
-            turn.named.extend(made::in_command(command, &folder, at));
+            turn.named.extend(made::in_command(command, &folder, at, &turn.shown));
         }
         "write" => {
             let path = Path::new(text("path").or_else(|| text("filePath")).unwrap_or_default());
             let content = text("content").unwrap_or_default();
             turn.named.extend(made::in_text(path, content, &turn.folder, at));
+            turn.shown.push(turn.folder.join(path));
         }
         _ => {
             for file in metadata["files"].as_array().into_iter().flatten() {
                 let path = Path::new(file["file"].as_str().unwrap_or_default());
                 let added = made::added(file["patch"].as_str().unwrap_or_default());
                 turn.named.extend(made::in_text(path, &added, &turn.folder, at));
+                turn.shown.push(turn.folder.join(path));
             }
         }
     }
@@ -1112,11 +1112,16 @@ mod tests {
             "--- plot.py\n+++ plot.py\n@@ -1 +1 @@\n-savefig('chart.png')\n+savefig('bars.png')";
         let files = json!({ "files": [{ "file": "/w/plot.py", "patch": patch }] });
         name_files(&mut turn, "edit", &Value::Null, &files, at);
-        let shell = json!({ "command": "x a.pdf", "workdir": "out" });
+        let shell = json!({ "command": "x ../plot.py a.pdf", "workdir": "out" });
         name_files(&mut turn, "shell", &shell, &Value::Null, at);
-        let mut named = made::in_command("chart.png", Path::new("/w"), at);
-        named.extend(made::in_command("bars.png", Path::new("/w"), at));
-        named.extend(made::in_command("a.pdf", Path::new("/w/out"), at));
+        let mut named = made::in_command("chart.png", Path::new("/w"), at, &[]);
+        named.extend(made::in_command("bars.png", Path::new("/w"), at, &[]));
+        named.extend(made::in_command(
+            "plot.py a.pdf",
+            Path::new("/w/out"),
+            at,
+            &["/w/plot.py".into()],
+        ));
         // In quotes a name is found once more.
         turn.named.dedup();
         assert_eq!(turn.named, named);
