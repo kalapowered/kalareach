@@ -998,15 +998,98 @@ class Screens: XCTestCase {
         shot("69-new-app")
     }
 
-    func testLargeText() {
-        let large = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
+    /// With the largest text a person still gets to the end of what is asked, answers it, writes, stops
+    /// what works, opens a file and comes back.
+    func testLargestText() {
+        let large = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         open("empty", extra: large)
-        shot("70-welcome-large")
+        shot("70-welcome-largest")
         open("demo", extra: large)
-        shot("71-needs-you-large")
+        XCTAssertTrue(exists("ask-card"))
+        shot("71-needs-you-largest")
+        pull("allow")
+        XCTAssertTrue(app.buttons["deny"].firstMatch.isHittable, "Deny isn't in view with Allow")
+        shot("72-needs-you-largest-end")
+        pull("not-now")
+        tap("not-now")
         notNow()
-        shot("72-machines-large")
+        shot("73-machines-largest")
+
+        pull("session-claude")
         tap("session-claude")
-        shot("73-conversation-large")
+        XCTAssertTrue(exists("ask-card"))
+        pull("allow")
+        XCTAssertTrue(app.buttons["deny"].firstMatch.isHittable, "Deny isn't in view with Allow in the session")
+        shot("74-card-largest")
+        tap("allow")
+        XCTAssertTrue(app.buttons["allow"].firstMatch.waitForNonExistence(timeout: 10), "the card stays")
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Allowed'"))
+            .firstMatch.waitForExistence(timeout: 6), "it wasn't allowed")
+        pull("file-discount-flow.png", down: true)
+        tap("file-discount-flow.png")
+        let back = app.buttons["back"].firstMatch
+        XCTAssertTrue(back.wait(for: \.isHittable, toEqual: false, timeout: 20), "the file didn't open")
+        shot("75-file-largest")
+        // iOS shows the file, and a test can't see into that. Its X is in the corner, and where it has
+        // gone a tap brings it back.
+        for _ in 0..<4 where !back.isHittable {
+            app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: app.frame.width - 36, dy: back.frame.midY)).tap()
+            _ = back.wait(for: \.isHittable, toEqual: true, timeout: 4)
+        }
+        XCTAssertTrue(back.isHittable, "no way back from the file")
+        tap("back")
+
+        pull("session-codex")
+        tap("session-codex")
+        XCTAssertTrue(app.buttons["stop"].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 8), "no Stop")
+        tap("message-field")
+        app.typeText("Say when the tests are green")
+        XCTAssertTrue(app.buttons["send-now"].firstMatch.isHittable, "Interrupt and send is out of reach")
+        XCTAssertTrue(app.buttons["stop"].firstMatch.isHittable, "Stop is out of reach while something is written")
+        shot("76-typing-largest")
+        tap("send-queue")
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'tests are green'"))
+            .firstMatch.waitForExistence(timeout: 6), "what was sent isn't there")
+        tap("back")
+        XCTAssertTrue(exists("tab-settings"))
+    }
+
+    /// The next question of a dialog begins at its start, also where the person had scrolled to the
+    /// answers of the one before.
+    func testNextQuestionAtItsStart() {
+        open("dialog-moves", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        XCTAssertTrue(exists("ask-card"))
+        pull("not-now")
+        let next = app.staticTexts["Claude Code asks before it deletes"].firstMatch
+        XCTAssertTrue(next.waitForExistence(timeout: 14))
+        Thread.sleep(forTimeInterval: 1)
+        shot("78-next-question")
+        XCTAssertTrue(next.isHittable, "the next question is above the screen, and its answers are on it")
+    }
+
+    /// Scrolls until it can be tapped.
+    private func pull(_ id: String, down: Bool = false, file: StaticString = #filePath, line: UInt = #line) {
+        let element = app.descendants(matching: .any).matching(identifier: id).firstMatch
+        for _ in 0..<14 {
+            // What only looks out above the bar at the bottom is under it where a tap would land.
+            if element.wait(for: \.isHittable, toEqual: true, timeout: 1),
+               element.frame.midY < app.frame.height * 0.85 || !id.hasPrefix("session-") { break }
+            let (low, high) = (CGVector(dx: 0.5, dy: 0.7), CGVector(dx: 0.5, dy: 0.45))
+            app.coordinate(withNormalizedOffset: down ? high : low)
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: down ? low : high))
+        }
+        XCTAssertTrue(element.isHittable, "\(id) is out of reach", file: file, line: line)
+    }
+
+    /// A change in several files says which lines are of which.
+    func testChangeInSeveralFiles() {
+        open("edit-files")
+        XCTAssertTrue(exists("ask-card"))
+        shot("77-several-files")
+        let names = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH 'codes.ts'"))
+        XCTAssertGreaterThan(names.count, 0, "the second file isn't named above its lines")
+        XCTAssertTrue(app.staticTexts["C:\\shop\\old.ts"].firstMatch.exists, "the file that goes isn't named")
+        XCTAssertTrue(app.staticTexts["  return sum - off;"].firstMatch.exists, "a line runs into the next one")
     }
 }
