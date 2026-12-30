@@ -124,7 +124,7 @@ fn fault(name: &str, tail: &[u8]) {
             ask(Want::Sleep { ms: 60_000 }, &[]);
         },
         "flood-bytes" => loop {
-            ask(Want::Forget { item: String::new() }, &vec![0; 10 << 20]);
+            ask(forget(""), &vec![0; 10 << 20]);
         },
         "flood-log" => (0..1000).for_each(|line| write(2, &format!("line {line}"))),
         // SAFETY: none. That the host looks is what is tested.
@@ -175,4 +175,9 @@ extern "C" fn kr_call(at: *mut u8, length: usize) -> u64 {
     };
     let answer = pack(&answer, &[]).unwrap().leak();
     ((answer.as_ptr() as u64) << 32) | answer.len() as u64
+}
+
+/// A request that anything can stand for.
+fn forget(item: &str) -> Want {
+    Want::Forget { item: item.to_owned(), text: String::new(), bad: false }
 }

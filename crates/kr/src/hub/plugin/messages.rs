@@ -51,8 +51,11 @@ impl Follower {
                 self.state().sending.remove(&item);
                 yes(asked, self.cx.is_held(&item));
             }
-            Want::Forget { item } => {
+            Want::Forget { item, text, bad } => {
                 self.cx.forget(&item);
+                if self.cx.has(&item) {
+                    self.cx.put(item.clone(), kr_wire::What::Note { text, bad });
+                }
                 self.state().sending.remove(&item);
                 asked.done();
             }

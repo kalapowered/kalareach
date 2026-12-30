@@ -118,7 +118,7 @@ fn pick(choice: &api::Choice) -> PickChoice {
 pub fn asks(what: api::AskWhat) -> (AskWhat, bool) {
     let choice = |api::Choice { id, name, detail }| Choice { id, name, detail };
     match what {
-        api::AskWhat::Permission { kind: _, title, detail, why, diff, always, partly } => {
+        api::AskWhat::Permission { title, detail, why, diff, always, partly } => {
             let always = always.into_iter().map(choice).collect();
             (AskWhat::Permission { title, detail, why, diff, always }, partly)
         }

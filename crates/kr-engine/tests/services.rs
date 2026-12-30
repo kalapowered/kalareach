@@ -383,7 +383,7 @@ fn closed_streams_and_given_up_requests_are_told_apart() {
     );
     assert_eq!(failed(&plugin.get(Want::Tell { to: of, on: On::Nobody }, b"x").0), Error::Gone);
     // The host hears that nobody waits for its answer any more.
-    plugin.ask(Want::Forget { item: "a".into() }, &[]);
+    plugin.ask(forget("a"), &[]);
     let id = plugin.hear("the request", |heard| match heard {
         Heard::Want(id, ..) => Some(*id),
         _ => None,
@@ -419,4 +419,9 @@ fn what_it_asks_for_at_its_end_is_still_done() {
         _ => None,
     });
     assert!(!plugin.down().again);
+}
+
+/// A request that anything can stand for.
+fn forget(item: &str) -> Want {
+    Want::Forget { item: item.to_owned(), text: String::new(), bad: false }
 }

@@ -134,7 +134,7 @@ fn what_it_saved_comes_back_unless_that_is_what_breaks_it() {
 fn one_that_never_rests_is_slowed_down_and_still_answers() {
     let plugin = Plugin::start("spin", Limits { steady: 1_000_000, ..limits() });
     let rounds = || {
-        plugin.ask(Want::Forget { item: String::new() }, &[]);
+        plugin.ask(forget(""), &[]);
         plugin.hear("the request", |heard| match heard {
             Heard::Want(id, ..) => Some(*id),
             _ => None,
@@ -199,12 +199,12 @@ fn many_that_loop_dont_hold_up_a_good_one() {
 #[test]
 fn an_answer_for_a_life_before_goes_nowhere() {
     let plugin = Plugin::start("late", limits());
-    plugin.ask(Want::Forget { item: "a".into() }, &[]);
+    plugin.ask(forget("a"), &[]);
     plugin.hear("the request", |heard| matches!(heard, Heard::Want(..)).then_some(()));
     let old = plugin.kept.asked.lock().unwrap().pop().unwrap();
     plugin.fault("panic", &[]);
     plugin.told("start 2");
-    plugin.ask(Want::Forget { item: "b".into() }, &[]);
+    plugin.ask(forget("b"), &[]);
     plugin.hear("the request", |heard| matches!(heard, Heard::Want(..)).then_some(()));
     let new = plugin.kept.asked.lock().unwrap().pop().unwrap();
     assert_eq!(old.id(), new.id(), "both have the same number");
@@ -224,7 +224,7 @@ fn a_request_that_only_a_newer_kr_knows_is_refused() {
 #[test]
 fn a_request_that_the_host_forgets_fails() {
     let plugin = Plugin::start("forgets", limits());
-    plugin.ask(Want::Forget { item: "a".into() }, &[]);
+    plugin.ask(forget("a"), &[]);
     plugin.hear("the request", |heard| matches!(heard, Heard::Want(..)).then_some(()));
     plugin.kept.asked.lock().unwrap().clear();
     assert!(matches!(plugin.reply().0, Reply::Failed { error: Error::Gone, .. }));
@@ -251,7 +251,7 @@ fn a_new_start_gives_back_its_memory() {
 fn it_starts_again_only_when_nobody_waits_for_it_and_misses_nothing() {
     let plugin = Plugin::start("renews", limits());
     let instance = plugin.instance.as_ref().unwrap();
-    plugin.ask(Want::Forget { item: "a".into() }, &[]);
+    plugin.ask(forget("a"), &[]);
     plugin.hear("the request", |heard| matches!(heard, Heard::Want(..)).then_some(()));
     instance.renew();
     for n in 0..100_u8 {
@@ -389,4 +389,9 @@ fn a_module_brings_its_files_and_one_that_is_cut_off_is_refused() {
     for damaged in [&b"\x04\0\0\0a.sh"[..], b"\x05\0\0\0a.sh", b"\xff\xff\xff\xffa", b"a"] {
         assert_eq!(with(damaged).err().unwrap(), "the list of its files is damaged");
     }
+}
+
+/// A request that anything can stand for.
+fn forget(item: &str) -> Want {
+    Want::Forget { item: item.to_owned(), text: String::new(), bad: false }
 }
