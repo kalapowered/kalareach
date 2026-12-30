@@ -5,9 +5,12 @@
 use super::session::{Act, Done, Mail};
 use super::{Hub, Times, Who, settings, start};
 use crate::agents::{self, no};
+use crate::really::away;
 use crate::{paths, system};
 use kr_wire::{Call, Got, MachineSettings, SessionKind, SessionState, Why};
 use std::collections::HashSet;
+use std::io::ErrorKind;
+use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -66,9 +69,15 @@ pub(super) async fn call(
         Call::Answer { ask, answer } => hub.answer(who, &ask, answer).await,
         Call::Start { app, folder, window } => start::start(hub, app, folder, window, key).await,
         Call::Folders { like } => {
-            // Listing a folder can bring up a question on a Mac, and nothing may wait for that here.
-            let recent = hub.recent();
-            let folders = system::aside(move || folders(recent, &like)).await.unwrap_or_default();
+            // A look at a folder can bring up a question on a Mac, or wait for a server that is
+            // off, and nothing may wait for that here.
+            let folders = if is_path(&like) {
+                system::aside(move || folders_in(&like)).await.unwrap_or_default()
+            } else {
+                let recent = recent(hub.recent(), &like);
+                let known = recent.clone();
+                system::aside(move || without_gone(known)).await.unwrap_or(recent)
+            };
             Got::Folders { folders }
         }
         Call::Rename { name } => rename(hub, &name),
@@ -96,19 +105,38 @@ pub(super) async fn call(
     }
 }
 
-/// Recent folders, or the ones that begin with what was typed.
-fn folders(recent: Vec<String>, like: &str) -> Vec<String> {
-    if !like.starts_with('~') && !std::path::Path::new(like).has_root() {
-        let like = like.to_lowercase();
-        let mut known = HashSet::new();
-        return recent
-            .into_iter()
-            // On Windows one folder can be written in two ways.
-            .filter(|folder| !cfg!(windows) || known.insert(folder.to_lowercase()))
-            .filter(|folder| folder.to_lowercase().contains(&like))
-            .take(FOLDERS)
-            .collect();
-    }
+/// Whether what was typed is the beginning of a path and not a piece of a name.
+fn is_path(like: &str) -> bool {
+    like.starts_with('~') || Path::new(like).has_root()
+}
+
+/// The recent folders that have this in their names, and the home folder, which is always there.
+fn recent(mut recent: Vec<String>, like: &str) -> Vec<String> {
+    recent.push(paths::home().to_string_lossy().into_owned());
+    let like = like.to_lowercase();
+    let mut known = HashSet::new();
+    recent
+        .into_iter()
+        // On Windows one folder can be written in two ways.
+        .filter(|folder| {
+            known.insert(if cfg!(windows) { folder.to_lowercase() } else { folder.clone() })
+        })
+        .filter(|folder| folder.to_lowercase().contains(&like))
+        .take(FOLDERS)
+        .collect()
+}
+
+/// Without those that have been deleted since. One on another computer isn't asked for.
+fn without_gone(mut folders: Vec<String>) -> Vec<String> {
+    let gone = |folder: &Path| {
+        !away(folder) && folder.metadata().is_err_and(|error| error.kind() == ErrorKind::NotFound)
+    };
+    folders.retain(|folder| !gone(Path::new(folder)));
+    folders
+}
+
+/// The folders whose path begins with what was typed.
+fn folders_in(like: &str) -> Vec<String> {
     let typed = start::expand(like).to_string_lossy().into_owned();
     let (parent, part) = match typed.rfind(std::path::is_separator) {
         _ if like == "~" => (typed.clone(), String::new()),
@@ -233,18 +261,36 @@ fn gone() -> Got {
     no(Why::Gone, "This session has ended.")
 }
 
-#[cfg(all(test, any(windows, target_os = "macos")))]
+#[cfg(test)]
 mod tests {
-    use super::folders;
+    use super::*;
+
+    #[test]
+    fn a_folder_that_was_deleted_is_not_offered_and_the_home_folder_always_is() {
+        let folder = std::env::temp_dir().join(format!("kr-recent-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder = folder.to_string_lossy().into_owned();
+        let home = paths::home().to_string_lossy().into_owned();
+        let listed = |used: &[&String], like: &str| {
+            without_gone(recent(used.iter().map(|used| (*used).clone()).collect(), like))
+        };
+        assert_eq!(listed(&[&folder], ""), [&*folder, &*home]);
+        assert_eq!(listed(&[&home, &folder], ""), [&*home, &*folder]);
+        assert_eq!(listed(&[&folder], "KR-Recent"), [&*folder]);
+        std::fs::remove_dir(&folder).unwrap();
+        assert_eq!(listed(&[&folder], ""), [&*home]);
+    }
 
     #[cfg(windows)]
     #[test]
     fn a_folder_is_listed_once_however_it_is_written() {
-        let recent = [r"C:\WINDOWS\system32", r"C:\code", r"C:\Windows\System32"];
-        let listed = folders(recent.map(str::to_owned).to_vec(), "");
-        assert_eq!(listed, [r"C:\WINDOWS\system32", r"C:\code"]);
+        let used = [r"C:\WINDOWS\system32", r"C:\code", r"C:\Windows\System32"];
+        let listed = recent(used.map(str::to_owned).to_vec(), r":\");
+        assert_eq!(listed[..2], [r"C:\WINDOWS\system32", r"C:\code"]);
+        assert!(!listed.contains(&used[2].to_owned()));
     }
 
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn a_hidden_folder_is_listed_once_its_name_is_begun() {
         let home = std::env::temp_dir().join(format!("kr-hidden-{}", std::process::id()));
@@ -255,7 +301,7 @@ mod tests {
         let hidden = std::process::Command::new(hide).arg(how).arg(home.join("Library")).status();
         assert!(hidden.unwrap().success());
         let listed = |typed: &str| {
-            folders(Vec::new(), &home.join(typed).to_string_lossy())
+            folders_in(&home.join(typed).to_string_lossy())
                 .iter()
                 .map(|found| found.rsplit(std::path::is_separator).next().unwrap().to_owned())
                 .collect::<Vec<_>>()
