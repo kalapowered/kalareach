@@ -300,6 +300,15 @@ impl Shell {
         format!("{screen:?}\nthe session: {:?}\nthe last items: {last:?}", self.now())
     }
 
+    /// A line for behind what runs, and Stop a moment later. On a busy machine the Stop can be there
+    /// before that line, which is refused then.
+    async fn say_and_stop(&self, line: &str) {
+        *self.phone.refused.lock().unwrap() = Some(Vec::new());
+        self.say(line, Vec::new());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        self.press("ctrl+c");
+    }
+
     fn press(&self, key: &str) {
         let front = self.now().front;
         let (machine, session) = (self.machine.clone(), self.session.clone());
@@ -3183,9 +3192,6 @@ async fn a_line_after_a_stop_runs_behind_a_slow_prompt() {
         // The mark for the end comes before a prompt that has been drawn.
         tokio::time::sleep(Duration::from_millis(3500)).await;
     };
-    // On a busy machine the Stop is there before "echo second" was typed, which is refused then. All
-    // other lines have to run.
-    *shell.phone.refused.lock().unwrap() = Some(Vec::new());
     for round in 0..2 {
         // The shell itself is in front, so the next line goes into it.
         let line = match shell.name.as_str() {
@@ -3196,9 +3202,7 @@ async fn a_line_after_a_stop_runs_behind_a_slow_prompt() {
         };
         shell.begin(&line).await;
         let before = drawn();
-        shell.say("echo second", Vec::new());
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        shell.press("ctrl+c");
+        shell.say_and_stop("echo second").await;
         tokio::time::sleep(Duration::from_secs(1)).await;
         shell.say(&format!("echo behind-{round}"), Vec::new());
         shell.done(&line).await;
@@ -3255,9 +3259,7 @@ async fn a_function_with_its_own_trap_gets_one_ctrl_c_for_one_stop() {
     }
     shell.prompt().await;
     shell.begin("busy").await;
-    shell.say("touch second", Vec::new());
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    shell.press("ctrl+c");
+    shell.say_and_stop("touch second").await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     shell.say("touch third", Vec::new());
     shell.done("busy").await;
@@ -3309,9 +3311,7 @@ async fn a_stop_leaves_the_half_line_of_the_desk() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     let line = if shell.name == "fish" { "while true; end" } else { "while true; do true; done" };
     shell.begin(line).await;
-    shell.say("touch second", Vec::new());
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    shell.press("ctrl+c");
+    shell.say_and_stop("touch second").await;
     shell.done(line).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     terminal.type_in(b"-end\r".to_vec());
