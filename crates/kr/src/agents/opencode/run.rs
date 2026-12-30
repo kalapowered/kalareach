@@ -62,12 +62,13 @@ pub fn launch(args: Vec<OsString>) -> ExitCode {
             tracing::warn!("no inotify instance is left, so OpenCode watches no files");
         }
         if let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
-            match runtime.block_on(stand_in(&opencode, &plan, socket, watch.as_ref())) {
+            let ran = runtime.block_on(stand_in(&opencode, &plan, socket, watch.as_ref()));
+            // On Windows a read of a pipe that a slow server still holds would be waited for.
+            runtime.shutdown_background();
+            match ran {
                 Ok(code) => return code,
                 Err(why) => tracing::warn!("opencode runs without KalaReach: {why}"),
             }
-            // On Windows a read of a pipe that a slow server still holds would be waited for.
-            runtime.shutdown_background();
         }
     }
     sys::plain(&opencode, &args)
