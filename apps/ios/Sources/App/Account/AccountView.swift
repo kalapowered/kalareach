@@ -111,6 +111,19 @@ struct AccountView: View {
             SectionTitle("Signed in as")
         }
         stillToHear
+        if model.account.signingOut {
+            Section {
+                Text("Everybody is signed out as soon as this phone can reach KalaReach. Change your email password.")
+                    .foregroundStyle(.inkSecond)
+            }
+        } else {
+            lists
+        }
+    }
+
+    /// The computers and phones on the account, and the way out of it.
+    @ViewBuilder
+    private var lists: some View {
         let computers = model.account.devices.filter(\.computer)
         Section {
             if computers.isEmpty {
@@ -126,7 +139,7 @@ struct AccountView: View {
             Section {
                 ForEach(phones) { device in row(device) }
                 if model.hasOlderPhone {
-                    Button("Let this phone in from another phone") { join = JoinRequest(kind: .waiting) }
+                    Button("Ask your other phone to add this one") { join = JoinRequest(kind: .waiting) }
                         .accessibilityIdentifier("wait-to-be-added")
                 }
             } header: {

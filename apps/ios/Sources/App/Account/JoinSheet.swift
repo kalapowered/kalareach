@@ -20,9 +20,12 @@ struct JoinSheet: View {
     /// How the closing screen of a new phone was answered.
     @State private var answer: Answer?
     @State private var answering = false
+    /// "Not me" was tapped about a new phone, which is still on the account.
+    @State private var turnedAway = false
     @State private var problem: String?
 
-    private enum Answer { case done, notMe }
+    /// `signingOut`: "That wasn't me" was tapped and our server has yet to hear of it.
+    private enum Answer { case done, notMe, signingOut }
 
     var body: some View {
         VStack(spacing: Space.l) {
@@ -41,6 +44,7 @@ struct JoinSheet: View {
         .interactiveDismissDisabled(letIn != nil)
         .animation(Motion.either(Motion.quick, reduce: reduce), value: step)
         .onAppear {
+            if request.kind == .letIn, model.account.letIn == nil { return dismiss() }
             model.joinUp = true
             // A new phone is asked about with its numbers up: the card is the question.
             if request.asksFirst || request.kind == .letIn { return }
@@ -57,6 +61,10 @@ struct JoinSheet: View {
             case .pick, .show, .confirming, .digits: model.comparing = true
             default: model.comparing = false
             }
+        }
+        // Gone without an answer here: this phone was signed out meanwhile, or the other one removed.
+        .onChange(of: letIn) { before, now in
+            if before != nil, now == nil, answer == nil, !answering { dismiss() }
         }
         .sensoryFeedback(.success, trigger: step) { _, now in
             if case .done = now, !isNewPhone { true } else { false }
@@ -118,6 +126,7 @@ struct JoinSheet: View {
             }
             Button("Not me") {
                 tapped = true
+                turnedAway = true
                 model.decline(device.id)
                 joining?.notMe()
             }
@@ -136,11 +145,16 @@ struct JoinSheet: View {
         case .failed(let text, let again):
             title("Not let in")
             note(text)
-            if again {
+            if turnedAway {
+                if let problem { Text(problem).font(Type.second).foregroundStyle(.danger) }
+                Button("Remove it from your account") { remove(device) }.buttonStyle(.primary)
+                    .accessibilityIdentifier("remove-phone")
+            } else if again {
                 Button("Try again", action: start).buttonStyle(.primary)
                 Button("Not me") {
+                    turnedAway = true
                     model.decline(device.id)
-                    dismiss()
+                    step = .failed(text: Self.strange, again: false)
                 }
                 .buttonStyle(.plainLink)
             }
@@ -216,7 +230,6 @@ struct JoinSheet: View {
     @ViewBuilder
     private func closing(_ other: String) -> some View {
         title("You let this phone in on \(other).")
-        if let problem { Text(problem).font(Type.second).foregroundStyle(.danger) }
         VStack(spacing: Space.s) {
             Button("Done") {
                 // The computers that came with it arrive by themselves: none of them asks to be added now.
@@ -242,6 +255,10 @@ struct JoinSheet: View {
         case .notMe:
             title("Everybody is signed out")
             note("Change your email password, then sign in again.")
+            Button("Close") { dismiss() }.buttonStyle(.plainLink)
+        case .signingOut:
+            title("Nothing from that phone is used")
+            note("Everybody is signed out as soon as this phone can reach KalaReach. Change your email password.")
             Button("Close") { dismiss() }.buttonStyle(.plainLink)
         }
     }
@@ -287,6 +304,8 @@ struct JoinSheet: View {
     }
 
     private static let gone = "Lost it? Type kr pair on your computer and scan the code here."
+    private static let strange =
+        "Nothing was let in. If you didn't just sign in on another phone, somebody can read your email: change its password."
 
     private var check: some View {
         Image(systemName: "checkmark.circle.fill")
@@ -302,15 +321,26 @@ struct JoinSheet: View {
 
     private func reject() {
         answering = true
-        problem = nil
         Task {
             do {
                 try await model.core.rejectLetIn()
                 answer = .notMe
             } catch {
-                problem = Trouble.words(error)
+                answer = .signingOut
             }
             answering = false
+        }
+    }
+
+    private func remove(_ device: AccountDevice) {
+        problem = nil
+        Task {
+            do {
+                try await model.core.removeDevice(device: device.id)
+                dismiss()
+            } catch {
+                problem = Trouble.words(error)
+            }
         }
     }
 

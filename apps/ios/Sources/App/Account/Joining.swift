@@ -51,7 +51,7 @@ extension AppModel {
         // Not right after pairing either: the offer of notifications comes first then.
         guard !justPaired, !typing, !asksToShow.contains(where: { !hasCard($0) }) else { return }
         let new = account.devices.filter {
-            !$0.here && ($0.computer || $0.newer) && !$0.heldBack
+            !$0.here && ($0.computer || ($0.newer && $0.getsInto.isEmpty)) && !$0.heldBack
                 && !declined.contains($0.id) && !offeredNow.contains($0.id)
         }
         // A phone that waits comes before a computer, which can wait.
