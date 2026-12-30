@@ -165,6 +165,7 @@ pub struct Status {
     pub awake: Staying,
     pub machine: Machine,
     pub sessions: Vec<Listed>,
+    /// As many as one answer holds.
     pub asks: Vec<Ask>,
     pub phones: Vec<Phone>,
     /// Whether the phones can get here now.

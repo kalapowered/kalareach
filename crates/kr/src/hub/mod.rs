@@ -33,7 +33,7 @@ mod waits;
 mod watch;
 mod web_apps;
 
-pub use asks::{AskTicket, Reply, Tap};
+pub use asks::{AskTicket, Reply, Tap, split_asks};
 pub use lock::{elsewhere, ended, folders, runs};
 pub use plugin::InFront;
 pub use proto::{FromMain, Listed, Status, Staying, ToMain};
@@ -685,12 +685,12 @@ impl Hub {
         sessions.sort_by_key(|listed| listed.number);
         // The last phone may have been removed a moment ago.
         let awake = if phones.is_empty() { Staying::NoPhone } else { state.awake };
-        let (machine, asks, apps) = (state.machine.clone(), state.asks.open(), state.apps.clone());
-        Status {
+        let (machine, apps) = (state.machine.clone(), state.apps.clone());
+        let mut status = Status {
             awake,
             machine,
             sessions,
-            asks,
+            asks: Vec::new(),
             phones,
             reach,
             tried,
@@ -698,7 +698,12 @@ impl Hub {
             apps,
             left,
             unsaved,
-        }
+        };
+        let mut asks = state.asks.open();
+        // Nobody here needs those that are too much for one answer.
+        split_asks(&mut asks, &status);
+        status.asks = asks;
+        status
     }
 
     /// The numbers of the sessions, other than `own`, that run something or wait for an answer.

@@ -9,7 +9,7 @@
 use super::Link;
 use super::phones::Caller;
 use super::stream::failure;
-use crate::hub::{Looking, Now, Times, Who};
+use crate::hub::{Looking, Now, Times, Who, split_asks};
 use kr_net::iroh::endpoint::{Connection, SendStream};
 use kr_net::{Frames, send};
 use kr_wire::{Call, Event, Got, Hello, Item, Removal, Request, What, Why, closed};
@@ -64,13 +64,15 @@ pub async fn run(
     let (now, changes) = link.inner.hub.watch();
     // The welcome is queued before anything else can be, so it is first.
     let removals = link.inner.phones.removals();
-    if out.send(Out::Event(welcome(&caller, now, removals))).await.is_err() {
+    let (welcome, rest) = welcome(&caller, now, removals);
+    if out.send(Out::Event(welcome)).await.is_err() {
         return;
     }
     tokio::spawn(write(connection.clone(), to, queue));
     let (follows, commands) = mpsc::channel(16);
     let grows = hello.wire >= kr_wire::MORE;
-    tokio::spawn(feed(link.clone(), caller.clone(), grows, out.clone(), changes, commands));
+    let feed = feed(link.clone(), caller.clone(), grows, out.clone(), rest, changes, commands);
+    tokio::spawn(feed);
     // Nothing may hold up the reading: a request's time counts from when it is read.
     let (typing, typed) = mpsc::unbounded_channel();
     tokio::spawn(in_order(link.clone(), caller.clone(), out.clone(), typed));
@@ -148,10 +150,18 @@ fn reply(id: u64, got: Got) -> Out {
     Out::Event(Event::Reply { id, got })
 }
 
-fn welcome(caller: &Caller, now: Now, removals: Vec<Removal>) -> Event {
-    let Now { machine, sessions, asks, apps } = now;
+/// Everything as it is, and the asks that don't fit into the same frame. They go right after it.
+fn welcome(caller: &Caller, now: Now, removals: Vec<Removal>) -> (Event, Vec<Event>) {
+    let Now { machine, sessions, mut asks, apps } = now;
     let pairing = caller.pairing.clone();
-    Event::Welcome { wire: kr_wire::WIRE, pairing, machine, sessions, asks, apps, removals }
+    let (wire, none) = (kr_wire::WIRE, Vec::new());
+    let mut welcome =
+        Event::Welcome { wire, pairing, machine, sessions, asks: none, apps, removals };
+    let rest = split_asks(&mut asks, &welcome);
+    if let Event::Welcome { asks: first, .. } = &mut welcome {
+        *first = asks;
+    }
+    (welcome, rest.into_iter().map(|ask| Event::Ask { ask }).collect())
 }
 
 async fn write(connection: Connection, mut to: SendStream, mut queue: mpsc::Receiver<Out>) {
@@ -344,13 +354,28 @@ async fn feed(
     caller: Caller,
     grows: bool,
     out: mpsc::Sender<Out>,
+    mut events: Vec<Event>,
     mut changes: broadcast::Receiver<Event>,
     mut commands: mpsc::Receiver<Command>,
 ) {
     let hub = link.inner.hub.clone();
     let mut followed: HashMap<String, Followed> = HashMap::new();
     loop {
-        let events = tokio::select! {
+        for event in events {
+            let held = match &event {
+                Event::Items { session, .. } => followed.get_mut(session),
+                _ => None,
+            };
+            let event = match held {
+                Some(held) => held.has.next(event, grows),
+                None => Some(event),
+            };
+            let Some(event) = event else { continue };
+            if out.send(Out::Event(event)).await.is_err() {
+                return;
+            }
+        }
+        events = tokio::select! {
             command = commands.recv() => match command {
                 None => return,
                 Some(Command::Unfollow { id, session }) => {
@@ -402,7 +427,9 @@ async fn feed(
                     let (now, again) = hub.watch();
                     changes = again;
                     let removals = link.inner.phones.removals();
-                    let mut events = vec![welcome(&caller, now, removals)];
+                    let (welcome, rest) = welcome(&caller, now, removals);
+                    let mut events = vec![welcome];
+                    events.extend(rest);
                     for (session, Followed { has, .. }) in &followed {
                         events.extend(hub.items(session, &has.epoch, has.rev));
                         let screen = hub.screen(session);
@@ -414,20 +441,6 @@ async fn feed(
                 Err(RecvError::Closed) => return,
             },
         };
-        for event in events {
-            let held = match &event {
-                Event::Items { session, .. } => followed.get_mut(session),
-                _ => None,
-            };
-            let event = match held {
-                Some(held) => held.has.next(event, grows),
-                None => Some(event),
-            };
-            let Some(event) = event else { continue };
-            if out.send(Out::Event(event)).await.is_err() {
-                return;
-            }
-        }
     }
 }
 

@@ -3,7 +3,7 @@
 """The program that the plugin `small` is for. It says what it did in a file, asks before it runs
 something, and shows what was typed behind ">" until an Enter."""
 
-import json, os, select, signal, subprocess, sys, termios, time, tty
+import json, os, select, signal, subprocess, sys, termios, threading, time, tty
 
 if sys.argv[1:] == ["--version"]:
     print("small 3 in", os.path.basename(os.environ.get("SMALL_HOME", "")))
@@ -53,10 +53,13 @@ def run(command):
 def works(words):
     show("* working")
     if words.startswith("run "):
-        write(run(words[4:]))
-    elif words.startswith("inside "):
-        # Another one, in this one's shell and without a screen of its own.
-        subprocess.run([sys.executable, sys.argv[0], "--ask", words[7:]])
+        allowed = ask(command=words[4:])
+        write({True: "ran it", False: "didn't run it", b"": "nobody said"}[allowed])
+    elif words == "ask much":
+        # Quotes take twice their space on the way to a phone.
+        for number in range(24):
+            about = {"command": str(number) + ' "' * 120_000}
+            threading.Thread(target=ask, kwargs=about, daemon=True).start()
     elif words == "edit":
         path = os.path.abspath("tea.txt")
         allowed = ask(path=path, old="black", new="green")

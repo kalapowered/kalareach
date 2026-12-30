@@ -11,7 +11,8 @@ use crate::agents::no;
 use crate::change::{self, Files};
 use crate::{paths, really};
 use kr_net::hidden;
-use kr_wire::{Answer, Ask, AskOver, AskWhat, Event, Got, Question, Why};
+use kr_wire::{Answer, Ask, AskOver, AskWhat, Event, Got, MAX_FRAME, Question, Why};
+use serde::Serialize;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,8 +21,52 @@ use tokio::time::timeout;
 
 /// The most of a command or a change that an ask carries: what a person can still look through.
 const MOST: usize = 256 * 1024;
+/// The most that a whole ask takes on its way to a phone, so that several go into one frame.
+const LARGEST: usize = 1024 * 1024;
+/// For what a frame has around them.
+const SPARE: usize = 1024;
+/// What is left of each text of one that takes more.
+const LEFT: usize = 32 * 1024;
 
-/// Cuts what an ask would do to that size, and says whether somebody who reads it sees less than
+/// Cuts an ask down to what a phone takes, and notes in it if a person sees less than all of it.
+fn fit(ask: &mut Ask) {
+    ask.partly_shown |= bound(&mut ask.what);
+    if size(ask) <= LARGEST {
+        return;
+    }
+    ask.partly_shown = true;
+    let less = |text: &mut String| text.truncate(text.floor_char_boundary(LEFT));
+    [&mut ask.app_name, &mut ask.folder, &mut ask.changed].into_iter().for_each(less);
+    match &mut ask.what {
+        // A phone can still say no to it.
+        AskWhat::Permission { title, detail, why, diff, always, .. } => {
+            [title, detail].into_iter().for_each(less);
+            (*why, *diff) = (None, None);
+            always.clear();
+        }
+        // Half of the choices, or of a screen, would be another question.
+        what => {
+            let text = "This is too long for a phone. Answer it in the terminal.".to_owned();
+            *what = AskWhat::InTerminal { text, rows: Vec::new(), keys: Vec::new(), seen: 0 };
+        }
+    }
+}
+
+fn size(of: &impl Serialize) -> usize {
+    serde_json::to_vec(of).map_or(0, |json| json.len())
+}
+
+/// Splits off the asks that don't fit into one frame with the rest of it.
+pub fn split_asks(asks: &mut Vec<Ask>, rest: &impl Serialize) -> Vec<Ask> {
+    let mut all = SPARE + size(rest);
+    let fits = |ask: &&Ask| {
+        all += size(ask) + 1;
+        all <= MAX_FRAME
+    };
+    asks.split_off(asks.iter().take_while(fits).count())
+}
+
+/// Cuts what an ask would do, and says whether somebody who reads it sees less than
 /// all of it: it was cut, or it holds characters that don't show.
 fn bound(what: &mut AskWhat) -> bool {
     let AskWhat::Permission { detail, diff, .. } = what else { return false };
@@ -224,7 +269,7 @@ impl Hub {
 
     /// Puts something in front of the person on all their phones.
     pub fn ask(self: &Arc<Self>, mut ask: Ask) -> AskTicket {
-        ask.partly_shown |= bound(&mut ask.what);
+        fit(&mut ask);
         let (send, receive) = oneshot::channel();
         // There before the ask goes out: a phone may press a key on it at once.
         let (tap, taps) = mpsc::unbounded_channel();
@@ -243,12 +288,11 @@ impl Hub {
         AskTicket { hub: self.clone(), id, reply: Some(receive), taps }
     }
 
-    fn ask_shows(&self, id: &str, mut what: AskWhat) {
-        let partly_shown = bound(&mut what);
+    fn ask_shows(&self, id: &str, what: AskWhat) {
         let mut state = self.state();
         let Some(open) = state.asks.open.get_mut(id) else { return };
-        open.ask.what = what;
-        open.ask.partly_shown = partly_shown;
+        (open.ask.what, open.ask.partly_shown) = (what, false);
+        fit(&mut open.ask);
         let ask = open.ask.clone();
         let session = ask.session.clone();
         self.send(Event::Ask { ask });
@@ -527,6 +571,40 @@ mod tests {
         assert!(bound(&mut long));
         let AskWhat::Permission { detail, .. } = long else { panic!("still a permission") };
         assert_eq!(detail.len(), MOST);
+    }
+
+    /// Whatever is asked, a phone must be able to take it.
+    #[test]
+    fn what_is_too_long_for_a_phone_is_only_answered_in_the_terminal() {
+        let choice = Choice { id: "a".into(), name: "x".repeat(LARGEST), detail: String::new() };
+        let question = Question {
+            id: "q".into(),
+            text: "Which?".into(),
+            choices: vec![choice.clone()],
+            many: false,
+            free: false,
+            secret: false,
+        };
+        let permission = AskWhat::Permission {
+            title: "Run a command".into(),
+            detail: "ls".into(),
+            detail_is: DetailIs::Command,
+            why: None,
+            diff: None,
+            always: vec![choice],
+        };
+        for what in [AskWhat::Question { questions: vec![question] }, permission] {
+            let mut ask = Ask { what, folder: "/x".repeat(LARGEST), ..one() };
+            fit(&mut ask);
+            assert!(size(&ask) < LARGEST && ask.partly_shown);
+            match ask.what {
+                AskWhat::Permission { always, .. } => assert!(always.is_empty()),
+                AskWhat::InTerminal { rows, keys, .. } => {
+                    assert!(rows.is_empty() && keys.is_empty())
+                }
+                what => panic!("{what:?}"),
+            }
+        }
     }
 
     fn refused(got: &Got) -> bool {

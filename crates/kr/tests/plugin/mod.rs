@@ -177,6 +177,39 @@ async fn a_module_follows_its_program() {
     shell.notes("2 times").await;
 }
 
+/// They are more than one message to a phone holds.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_that_comes_back_gets_all_of_many_long_questions() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    small(&machine.home);
+    machine.restart();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    let kr = env!("CARGO_BIN_EXE_kr");
+    shell.start_program(&format!("KR={kr} python3 -u ./small")).await;
+    shell.kind(SessionKind::Agent).await;
+    shell.say("ask much", Vec::new());
+    wait("the questions", || (shell.questions().len() == 24).then_some(())).await;
+
+    let connected = |yes: bool| {
+        let cards = shell.phone.cards.lock().unwrap();
+        ((cards[0].link == MachineLink::Connected) == yes).then_some(())
+    };
+    shell.core.active(false);
+    wait("the phone to go", || connected(false)).await;
+    shell.core.active(true);
+    wait("the phone to come back", || connected(true)).await;
+    wait("the questions again", || (shell.questions().len() == 24).then_some(())).await;
+    assert!(shell.questions().iter().all(|ask| !ask.partly_shown));
+    let ask = shell.questions().swap_remove(23).id;
+    let no = Answer::Deny { say: None };
+    shell.core.answer(shell.machine.clone(), ask, no).await.expect("answered");
+
+    let status = machine::kr(&machine.home).arg("status").output().unwrap();
+    assert!(status.status.success(), "{}", String::from_utf8_lossy(&status.stderr));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_waits_for_nothing_and_a_program_that_crashes_leaves_nothing_behind() {
     let mut machine = Machine::start();
