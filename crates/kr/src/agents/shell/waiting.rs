@@ -278,6 +278,10 @@ impl Shell {
         let told = match told {
             Told::Left if answered => Told::Read { late: false },
             _ if offered.ran => Told::Read { late: false },
+            // It asked for one key and has it: only the Enter was left, or the rest of "yes".
+            Told::Part if offered.reader.may_ask && !offered.typed.contains('\n') => {
+                Told::Read { late: false }
+            }
             told => told,
         };
         if let Some(run) = &self.run {

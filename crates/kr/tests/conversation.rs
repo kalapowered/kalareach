@@ -3036,21 +3036,30 @@ async fn an_answer_goes_to_what_the_start_file_asks() {
     }
 }
 
-/// The same with the question's card up.
+/// The same with the question's card up. oh-my-zsh reads one key there and leaves the Enter.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_answers_the_card_of_the_start_file() {
-    let mut machine = Machine::start();
-    let told = "printf %s \"$told\" > ~/told; sleep 1";
-    let sh = format!("sleep 1.2; printf 'Would you like to update? [Y/n] '; read -r told; {told}");
-    let fish = format!("sleep 1.2; read -P 'Would you like to update? [Y/n] ' told; {told}");
-    start_with(&machine.home, &sh, &sh, &fish);
-    let (shell, _talk, _watch) = start(&mut machine).await;
-    shell.say("echo fi''rst", Vec::new());
-    shell.carded("Would you like to update? [Y/n]").await;
-    shell.say("yes", Vec::new());
-    let told = machine.home.join("told");
-    wait("an answer", || std::fs::read_to_string(&told).ok().filter(|told| told == "yes")).await;
-    assert_eq!(shell.done("echo fi''rst").await.output.trim(), "first");
+    for (answer, one) in [("yes", ["", "", ""]), ("y", ["-n 1", "-k 1", "-n 1"])] {
+        let mut machine = Machine::start();
+        let told = "printf %s \"$told\" > ~/told; sleep 1";
+        let asks = "sleep 1.2; printf 'Would you like to update? [Y/n] '";
+        let [bash, zsh, fish] = one;
+        let bash = format!("{asks}; read -r {bash} told; {told}");
+        let zsh = format!("{asks}; read -r {zsh} told; {told}");
+        let fish =
+            format!("sleep 1.2; read {fish} -P 'Would you like to update? [Y/n] ' told; {told}");
+        start_with(&machine.home, &bash, &zsh, &fish);
+        let (shell, _talk, _watch) = start(&mut machine).await;
+        shell.say("echo fi''rst", Vec::new());
+        shell.carded("Would you like to update? [Y/n]").await;
+        shell.say(answer, Vec::new());
+        let told = machine.home.join("told");
+        wait("an answer", || std::fs::read_to_string(&told).ok().filter(|told| told == answer))
+            .await;
+        assert_eq!(shell.done("echo fi''rst").await.output.trim(), "first");
+        // It was read, so nothing of it is left to be sent.
+        assert!(shell.waits(answer).is_none_or(|(_, waits, held)| !waits && !held), "{answer}");
+    }
 }
 
 /// Of a start file that ends in a program that reads, everything goes to that program.
