@@ -28,7 +28,7 @@ use std::time::Duration;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep, sleep_until};
 
 /// Somebody who typed at the machine within this long may answer there.
 const AT_DESK: Duration = Duration::from_secs(30);
@@ -81,8 +81,13 @@ async fn watch<O: Out>(pusher: Arc<Pusher<O>>, mut tells: broadcast::Receiver<Te
     let (now, mut changes) = pusher.hub.watch();
     pusher.catch_up(&mut seen, now);
     let mut pairing = true;
+    let mut left = true;
     loop {
         tokio::select! {
+            () = sleep_until(pusher.lists_from), if left => {
+                left = false;
+                pusher.take_back();
+            }
             event = changes.recv() => match event {
                 Ok(event) => pusher.event(&mut seen, event),
                 Err(RecvError::Lagged(_)) => {
@@ -117,7 +122,7 @@ struct Seen {
 struct Pusher<O> {
     hub: Arc<Hub>,
     out: O,
-    /// Which phone rang for which ask. No phone rings twice for one.
+    /// Which phone rang for which ask and may still show it. No phone rings twice for one.
     rang: Mutex<VecDeque<(String, String)>>,
     /// The file that keeps that over a restart.
     record: Option<PathBuf>,
@@ -188,8 +193,22 @@ impl<O: Out> Pusher<O> {
         if rang.len() > RANG {
             rang.pop_front();
         }
+        self.write(&rang);
+    }
+
+    /// Its notification is off that phone.
+    fn forget(&self, ask: &str, phone: &str) {
+        let mut rang = self.rang.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = rang.len();
+        rang.retain(|(of, on)| of != ask || on != phone);
+        if rang.len() != before {
+            self.write(&rang);
+        }
+    }
+
+    fn write(&self, rang: &VecDeque<(String, String)>) {
         let Some(file) = &self.record else { return };
-        let json = serde_json::to_vec(&*rang).expect("strings always serialise");
+        let json = serde_json::to_vec(rang).expect("strings always serialise");
         if let Err(error) = std::fs::write(file, json) {
             tracing::warn!("couldn't write {}: {error}", file.display());
         }
@@ -282,7 +301,34 @@ impl<O: Out> Pusher<O> {
         // The quiet push also takes the place of a loud one that Apple or Google still hold.
         let quiet = Arc::new(note::over(&shown, &ask.id));
         for phone in told {
-            tokio::spawn(self.clone().deliver(phone, quiet.clone(), ask.id.clone(), OVER));
+            tokio::spawn(self.clone().off(phone, quiet.clone(), vec![ask.id.clone()]));
+        }
+    }
+
+    /// What phones rang for before this start and nobody asks any more goes off their screens: it
+    /// ended while no main process ran, or the version before this one called it something else. One
+    /// push for a phone is enough, because it says all that still waits.
+    fn take_back(self: &Arc<Self>) {
+        let (at, open) = self.hub.open_asks();
+        let mut over: HashMap<String, Vec<String>> = HashMap::new();
+        for (ask, phone) in &*self.rang.lock().unwrap_or_else(PoisonError::into_inner) {
+            if !open.contains(ask) {
+                over.entry(phone.clone()).or_default().push(ask.clone());
+            }
+        }
+        for (phone, asks) in over {
+            let last = asks.last().expect("one at least");
+            let quiet = Arc::new(note::gone(&self.hub.machine(), last, at));
+            tokio::spawn(self.clone().off(phone, quiet, asks));
+        }
+    }
+
+    /// Takes the notifications of these asks off a phone. `quiet` says that the last of them is over.
+    async fn off(self: Arc<Self>, phone: String, quiet: Arc<Note>, asks: Vec<String>) {
+        let last = asks.last().expect("one at least").clone();
+        let (phone, done) = self.clone().deliver(phone, quiet, last, OVER).await;
+        if done == Done::Yes {
+            asks.iter().for_each(|ask| self.forget(ask, &phone));
         }
     }
 

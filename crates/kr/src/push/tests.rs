@@ -341,6 +341,40 @@ async fn an_ask_does_not_ring_again_after_a_restart_but_is_still_taken_back() {
     std::fs::remove_file(record).unwrap();
 }
 
+/// As after an update from a version that gave the same question another id.
+#[tokio::test(start_paused = true)]
+async fn what_nobody_asks_any_more_after_a_restart_is_taken_back_with_one_push() {
+    let name = format!("kr-old-{}.json", std::process::id());
+    let record = std::env::temp_dir().join(name);
+    let rang = [["old", "p1"], ["older", "p2"], ["same", "p1"], ["last", "p1"]];
+    std::fs::write(&record, serde_json::to_vec(&rang).unwrap()).unwrap();
+    let mut test = Test::with(&["p1", "p2"], Some(record.clone())).await;
+    let began = Instant::now();
+    let _same = test.pusher.hub.ask(ask("same"));
+    let _new = test.pusher.hub.ask(ask("new"));
+    // p2 has never heard of "same".
+    for _ in 0..3 {
+        assert!(test.next().await.loud);
+    }
+    let mut quiet = [test.next().await, test.next().await];
+    assert!(began.elapsed() >= BACK, "what asks has had the time to come back");
+    quiet.sort_by(|a, b| a.pass.cmp(&b.pass));
+    for (push, over) in quiet.iter().zip(["last", "older"]) {
+        assert!(!push.loud);
+        assert_eq!(push.note.what, NoteWhat::Over { ask: over.into() });
+        let mut open = push.note.open.clone().expect("the list");
+        open.sort();
+        assert_eq!(open, ["new", "same"]);
+    }
+    test.quiet().await;
+    // Nothing of it is left for the next start.
+    let mut again = Test::with(&["p1", "p2"], Some(record.clone())).await;
+    let _same = again.pusher.hub.ask(ask("same"));
+    let _new = again.pusher.hub.ask(ask("new"));
+    again.quiet().await;
+    std::fs::remove_file(record).unwrap();
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_ask_whose_push_never_got_out_rings_after_a_restart() {
     let name = format!("kr-unsent-{}.json", std::process::id());

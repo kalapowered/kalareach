@@ -506,6 +506,22 @@ pub fn over(shown: &Note, ask: &str) -> Note {
     Note { body: String::new(), what, whole: None, ..shown.clone() }
 }
 
+/// The same for an ask of which nothing but its id is left.
+pub fn gone(machine: &Machine, ask: &str, at: u64) -> Note {
+    Note {
+        machine: machine.id.clone(),
+        session: String::new(),
+        at,
+        title: machine.name.clone(),
+        body: String::new(),
+        what: NoteWhat::Over { ask: ask.to_owned() },
+        sent: 0,
+        open: None,
+        cut_ok: false,
+        whole: None,
+    }
+}
+
 /// The note as it is sealed, cut to what a push can carry. The list of what waits goes first: the
 /// words matter more. Then the buttons, so that no words are cut under them.
 pub fn bytes(note: &Note) -> Vec<u8> {
