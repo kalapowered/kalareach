@@ -128,6 +128,14 @@ pub fn show(session: &str, fresh: bool, back: Option<&Back>) -> io::Result<Over>
         // window and that no window has shown yet. In any other it was answered, by a window or
         // by the main process.
         let old = if fresh && attached.fresh { 0 } else { attached.next };
+        // A new console of Windows draws from the top of a screen that it takes to be empty, so
+        // what stands in this window goes up into its history first.
+        #[cfg(windows)]
+        if old == 0
+            && let Some((window, _)) = tty::size()
+        {
+            tty::write(&out_of_the_way(window.rows))?;
+        }
         let skip = picture.is_none() && attached.first > 0;
         let mut drawing = Drawing { old, cut: Cutter::default(), skip };
         if let Some((_, _, picture)) = &picture {
@@ -297,6 +305,15 @@ impl Tab {
             self.shown = Some(name);
         }
     }
+}
+
+/// Scrolls all of the screen into the terminal's history and goes to the top.
+#[cfg(windows)]
+fn out_of_the_way(rows: u16) -> Vec<u8> {
+    let mut up = format!("\x1b[{rows};1H").into_bytes();
+    up.extend(std::iter::repeat_n(b'\n', rows.into()));
+    up.extend(b"\x1b[H");
+    up
 }
 
 /// The picture is of a program that draws the whole screen.
