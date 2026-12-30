@@ -28,7 +28,8 @@
 #   BUILD_WRAPPER         a command to put before a heavy local build, or empty
 #   MAC_CHECK_HOST        a Mac reached over ssh where the Mac programs check themselves, or empty
 #   WINDOWS_HOST          a Windows computer reached over ssh that builds kr.exe, or empty
-#                         (windows-host.sh says what else it takes); --windows goes before it
+#                         (windows-host.sh says what else it takes); --windows goes before it, with
+#                         a kr.exe that was built with the same modules
 #   WINDOWS_SIGN_REPO     the repository on GitHub whose workflow signs kr.exe, or empty. Without
 #                         a signature kr.exe goes on the test channel only.
 
@@ -178,6 +179,11 @@ version=$series.$(git -C "$repo" rev-list --count "$commit")
 git -C "$repo" show "$commit:brand/src/lib.rs" | grep -q "\"$(public_key)\"" ||
     die "the signing key isn't one of the keys built into this commit, so machines would refuse it"
 
+# shellcheck source=release/plugins-pinned.sh
+. "$repo/release/plugins-pinned.sh"
+# The number of this set. A signed list replaces it only with a higher one, see plugins.sh.
+plugins_serial=$(git -C "$plugins" rev-list --count "$plugins_commit")
+
 [ -n "$dry_run" ] || not_out_yet
 
 out=$WORK/$version
@@ -191,11 +197,19 @@ if [ "$(head -n 1 "$built/sums" 2>/dev/null)" = "$from" ] &&
     reuse=1
 fi
 [ -n "$reuse" ] || rm -rf "${built:?}"
-rm -rf "${out:?}/bin" "${out:?}/dl" "${out:?}/windows"
+rm -rf "${out:?}/bin" "${out:?}/dl" "${out:?}/windows" "${out:?}/plugins"
 mkdir -p "$out/dl/$version" "$out/bin" "$WORK/src"
-say "kr $version from ${commit:0:12}"
+say "kr $version from ${commit:0:12}, with the plugins from ${plugins_commit:0:12}"
+
+git -C "$repo" show "$commit:crates/kr/plugins.sums" >"$out/plugins.sums"
 
 build() {
+    say "Building the plugins"
+    "$repo/release/plugin-modules.sh" "$plugins" "$plugins_commit" "$out/plugins"
+    (cd "$out/plugins" && shasum -a 256 -- *.wasm) | diff "$out/plugins.sums" - >&2 ||
+        die "the modules aren't the ones in crates/kr/plugins.sums"
+    echo "$plugins_serial" >"$out/plugins/SERIAL"
+
     # The source as it was committed, so nothing of this checkout gets in.
     rm -rf "${WORK:?}/src"
     mkdir -p "$WORK/src"
@@ -208,7 +222,8 @@ build() {
     target=${RELEASE_TARGET:-$WORK/target}
     (
         cd "$WORK/src"
-        export KR_VERSION=$version MACOSX_DEPLOYMENT_TARGET=13.0 CARGO_TARGET_DIR=$target
+        export KR_VERSION=$version KR_PLUGINS=$out/plugins
+        export MACOSX_DEPLOYMENT_TARGET=13.0 CARGO_TARGET_DIR=$target
         # Debug assertions let a test server be named, so no release build has them.
         export CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=false
         # Folders of this computer don't belong in the program.
@@ -227,13 +242,16 @@ build() {
     # The settings are of this computer, so they are filled in here.
     # shellcheck disable=SC2029,SC2087
     git -C "$repo" archive "$commit" |
-        ssh "$BUILD_HOST" "rm -rf '${BUILD_DIR:?}/src' && mkdir -p '$BUILD_DIR/src' && tar -xm -C '$BUILD_DIR/src'"
+        ssh "$BUILD_HOST" "rm -rf '${BUILD_DIR:?}/src' '${BUILD_DIR:?}/plugins' && mkdir -p '$BUILD_DIR/src' && tar -xm -C '$BUILD_DIR/src'"
+    # shellcheck disable=SC2029
+    COPYFILE_DISABLE=1 tar --no-xattrs -C "$out" -cf - plugins | ssh "$BUILD_HOST" "tar -xm -C '$BUILD_DIR'"
     # shellcheck disable=SC2087
     ssh "$BUILD_HOST" bash -s <<EOF
 set -euo pipefail
 ${BUILD_SETUP:-}
 cd '$BUILD_DIR/src'
-export KR_VERSION=$version CARGO_TARGET_DIR='$BUILD_DIR/target' CARGO_ZIGBUILD_ZIG_PATH='$ZIG'
+export KR_VERSION=$version KR_PLUGINS='$BUILD_DIR/plugins'
+export CARGO_TARGET_DIR='$BUILD_DIR/target' CARGO_ZIGBUILD_ZIG_PATH='$ZIG'
 export CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=false
 remap="--remap-path-prefix=$BUILD_DIR/src=/kr --remap-path-prefix=$BUILD_DIR/target=/target"
 remap="\$remap --remap-path-prefix=\$(rustc --print sysroot)=/rust"
@@ -247,7 +265,7 @@ EOF
         say "Building for Windows"
         windows=$out/windows
         export WINDOWS_HOST WINDOWS_DIR WINDOWS_SETUP WINDOWS_PAUSE
-        "$repo/release/windows-host.sh" "$commit" "$version" "$windows"
+        KR_PLUGINS=$out/plugins "$repo/release/windows-host.sh" "$commit" "$version" "$windows"
     fi
 }
 
@@ -308,6 +326,8 @@ for cpu in aarch64 x86_64; do
     cp "$out/bin/macos-$cpu" "$run_folder/kr-$cpu"
     [ "$(HOME=$run_folder KR_HOME=$run_folder/home "$run_folder/kr-$cpu" --version)" = "kr $version" ] ||
         die "the program for macOS on $cpu doesn't start"
+    HOME=$run_folder KR_HOME=$run_folder/home "$run_folder/kr-$cpu" plugins --hashes | diff "$out/plugins.sums" - >&2 ||
+        die "the program for macOS on $cpu has other plugins"
 done
 rm -rf "${run_folder:?}"
 
@@ -355,8 +375,11 @@ for program in "$out"/bin/*; do
         '.[$system] = {path: $path, sha256: $sha256, size: $size, unpacked: $unpacked}' <<<"$files")
     printf '  %-16s %s bytes, %s unpacked\n' "$system" "$size" "$(wc -c <"$program" | tr -d ' ')"
 done
-jq -cn --arg channel "$channel" --arg version "$version" --argjson files "$files" \
-    '{channel: $channel, version: $version, files: $files}' >"$out/body"
+# Which plugins are in it, for whoever wants to build them again.
+their_sums=$(jq -Rn --arg commit "$plugins_commit" --argjson serial "$plugins_serial" \
+    '{commit: $commit, serial: $serial, modules: ([inputs | split("  ") | {(.[1] | rtrimstr(".wasm")): .[0]}] | add)}' <"$out/plugins.sums")
+jq -cn --arg channel "$channel" --arg version "$version" --argjson files "$files" --argjson plugins "$their_sums" \
+    '{channel: $channel, version: $version, files: $files, plugins: $plugins}' >"$out/body"
 sign "$out/body" "$out/dl/$version/manifest"
 channel_files "$channel" "$out/body" "$out/dl"
 # Test machines also get every stable version.

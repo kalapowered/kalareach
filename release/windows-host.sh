@@ -6,6 +6,7 @@
 #   release/windows-host.sh <commit> <version> <folder>
 #
 # From the environment:
+#   KR_PLUGINS       the folder with the modules of the plugins that are code
 #   WINDOWS_HOST     the computer, as ssh knows it
 #   WINDOWS_DIR      a folder of our own on it (C:/kalareach-release)
 #   WINDOWS_SETUP    PowerShell that makes cargo available there, if that takes anything
@@ -13,7 +14,7 @@
 
 set -eu
 commit=$1 version=$2 folder=$3
-: "${WINDOWS_HOST:?}"
+: "${WINDOWS_HOST:?}" "${KR_PLUGINS:?}"
 dir=${WINDOWS_DIR:-C:/kalareach-release}
 repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/kr-windows.XXXXXX")
@@ -21,24 +22,27 @@ trap 'rm -rf "${work:?}"' EXIT
 . "$repo/release/windows-ssh.sh"
 
 git -C "$repo" archive --format=tar.gz -o "$work/src.tar.gz" "$commit"
+COPYFILE_DISABLE=1 tar --no-xattrs -C "$KR_PLUGINS" -czf "$work/plugins.tar.gz" .
 remote <<EOF
 New-Item -ItemType Directory -Force '$dir' | Out-Null
 # A build that was left behind would be taken for this one.
 Stop-ScheduledTask kalareach-release -ErrorAction SilentlyContinue
-Remove-Item -Recurse -Force '$dir/src', '$dir/out', '$dir/done', '$dir/log' -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force '$dir/src', '$dir/plugins', '$dir/out', '$dir/done', '$dir/log' -ErrorAction SilentlyContinue
 EOF
 pause
-scp -q -o ConnectTimeout=30 "$work/src.tar.gz" "$WINDOWS_HOST:$dir/src.tar.gz"
+scp -q -o ConnectTimeout=30 "$work/src.tar.gz" "$work/plugins.tar.gz" "$WINDOWS_HOST:$dir/"
 pause
 # A scheduled task, so that the build goes on whatever happens to the connection.
 remote <<EOF
-New-Item -ItemType Directory -Force '$dir/src' | Out-Null
+New-Item -ItemType Directory -Force '$dir/src', '$dir/plugins' | Out-Null
 # With the times of now: git gives a file the time of its commit, and cargo would take what it
 # built before for newer.
 tar -m -xzf '$dir/src.tar.gz' -C '$dir/src'
+tar -m -xzf '$dir/plugins.tar.gz' -C '$dir/plugins'
 Set-Content '$dir/job.ps1' -Value @'
 ${WINDOWS_SETUP:-}
 \$env:CARGO_TARGET_DIR = '$dir/target'
+\$env:KR_PLUGINS = '$dir/plugins'
 \$code = 1
 try { & '$dir/src/release/build-windows.ps1' -Version '$version' -Out '$dir/out' *> '$dir/log'; \$code = 0 }
 catch { \$_ | Out-String | Add-Content '$dir/log' }
