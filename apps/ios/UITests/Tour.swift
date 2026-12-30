@@ -1068,18 +1068,63 @@ class Screens: XCTestCase {
         XCTAssertTrue(next.isHittable, "the next question is above the screen, and its answers are on it")
     }
 
+    /// The second of two questions may be out of sight, and the button leads to it.
+    func testNextOfTwoQuestions() {
+        for (name, size) in [("usual", "L"), ("largest", "AccessibilityXXXL")] {
+            let look = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory\(size)"]
+            open("questions", extra: look)
+            answerTwo("sheet-\(name)")
+            open("questions", extra: look)
+            pull("not-now")
+            tap("not-now")
+            pull("session-release")
+            tap("session-release")
+            answerTwo("card-\(name)")
+        }
+    }
+
+    private func answerTwo(_ name: String) {
+        let choice = { [app] (words: String) in
+            app.buttons.matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
+        }
+        let send = app.buttons["send-answer"].firstMatch
+        XCTAssertTrue(send.waitForExistence(timeout: 6))
+        XCTAssertFalse(send.isEnabled, "\(name): nothing is answered yet")
+        pull(choice("What is merged today"), "the first choice")
+        choice("What is merged today").tap()
+        pull("send-answer")
+        shot("79-two-\(name)")
+        // Where the second one is in view already, the button has nowhere to lead.
+        if send.label == "Next question" { send.tap() } else { XCTAssertFalse(send.isEnabled) }
+        let second = app.staticTexts["When should it go out?"].firstMatch
+        XCTAssertTrue(second.wait(for: \.isHittable, toEqual: true, timeout: 3), "\(name): it isn't brought into view")
+        shot("80-two-next-\(name)")
+        pull(choice("As soon as the tests are green"), "the second choice")
+        choice("As soon as the tests are green").tap()
+        XCTAssertEqual(send.label, "Send answer")
+        pull("send-answer")
+        send.tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "ask-card").firstMatch
+            .waitForNonExistence(timeout: 6), "\(name): the card stays")
+    }
+
     /// Scrolls until it can be tapped.
     private func pull(_ id: String, down: Bool = false, file: StaticString = #filePath, line: UInt = #line) {
-        let element = app.descendants(matching: .any).matching(identifier: id).firstMatch
+        pull(app.descendants(matching: .any).matching(identifier: id).firstMatch, id, down: down, file: file, line: line)
+    }
+
+    private func pull(
+        _ element: XCUIElement, _ name: String, down: Bool = false, file: StaticString = #filePath, line: UInt = #line
+    ) {
         for _ in 0..<14 {
             // What only looks out above the bar at the bottom is under it where a tap would land.
             if element.wait(for: \.isHittable, toEqual: true, timeout: 1),
-               element.frame.midY < app.frame.height * 0.85 || !id.hasPrefix("session-") { break }
+               element.frame.midY < app.frame.height * 0.85 || !name.hasPrefix("session-") { break }
             let (low, high) = (CGVector(dx: 0.5, dy: 0.7), CGVector(dx: 0.5, dy: 0.45))
             app.coordinate(withNormalizedOffset: down ? high : low)
                 .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: down ? low : high))
         }
-        XCTAssertTrue(element.isHittable, "\(id) is out of reach", file: file, line: line)
+        XCTAssertTrue(element.isHittable, "\(name) is out of reach", file: file, line: line)
     }
 
     /// A change in several files says which lines are of which.

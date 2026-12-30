@@ -11,8 +11,10 @@ struct AskCard: View {
     var roomy = false
     /// For what only the terminal can answer.
     var openTerminal: (() -> Void)? = nil
-    /// The same ask shows another question, which begins at the card's start.
-    var next: () -> Void = {}
+    /// Brings the card's start into view, or one of its questions, where the card is in a page that
+    /// scrolls. `start` is what that page calls its start.
+    var show: (String) -> Void = { _ in }
+    static let start = "ask-start"
 
     @Environment(AppModel.self) private var model
     @Environment(\.verticalSizeClass) private var screenHeight
@@ -95,7 +97,7 @@ struct AskCard: View {
                 headline("\(open.ask.appName) asks", font: large ? Type.noteStrong : nil)
                 QuestionAnswer(
                     open: open, questions: questions, answering: answering,
-                    limit: roomy || inOnePiece ? .infinity : screenHeight == .compact ? 100 : 280, large: large)
+                    limit: roomy || inOnePiece ? nil : screenHeight == .compact ? 100 : 280, large: large, show: show)
             case .inTerminal(let text, let rows, let keys, let seen):
                 // A numbered menu is asked in its own words, with its choices on buttons.
                 if !text.isEmpty, !menuChoices(rows: rows, keys: keys).isEmpty {
@@ -118,7 +120,7 @@ struct AskCard: View {
                     // The card goes when the screen is back to normal, so a key doesn't put it away.
                     DialogAnswer(
                         machine: open.machine.id, title: text, rows: rows, keys: keys, seen: seen,
-                        openTerminal: openTerminal, next: next
+                        openTerminal: openTerminal, next: { show(Self.start) }
                     ) { [model] key in
                         try await model.deliver(open, .key(key: key, seen: seen))
                     }
@@ -471,15 +473,22 @@ private struct QuestionAnswer: View {
     let open: OpenAsk
     let questions: [Question]
     let answering: Answering?
-    /// A long set of questions scrolls inside this height, so that "Send answer" stays in reach.
-    let limit: CGFloat
+    /// A long set of questions scrolls inside this height, so that "Send answer" stays in reach. Where
+    /// the whole card scrolls there is none.
+    let limit: CGFloat?
     /// The one question in a sheet, set as its headline.
     let large: Bool
+    /// Brings a question into view where the whole card scrolls.
+    let show: (String) -> Void
 
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.accessibilityReduceMotion) private var still
+    @AccessibilityFocusState private var heard: String?
     @State private var height: CGFloat = 0
     @State private var picked: [String: Set<String>] = [:]
+    /// The questions whose words are in view.
+    @State private var seen: Set<String> = []
     @State private var typed: [String: String] = [:]
 
     private var busy: Bool { answering?.state == .sending || answering?.state == .done }
@@ -501,44 +510,76 @@ private struct QuestionAnswer: View {
     }
 
     private var content: some View {
+        ScrollViewReader { list in
+            VStack(alignment: .leading, spacing: Space.m) {
+                if let limit {
+                    ScrollView { all }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .fadingEdges()
+                        .frame(height: height == 0 ? nil : min(height, limit))
+                } else {
+                    all
+                }
+                button { limit == nil ? show($0) : list.scrollTo($0, anchor: .top) }
+            }
+        }
+    }
+
+    private var all: some View {
         VStack(alignment: .leading, spacing: Space.m) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.m) {
-                    ForEach(questions) { question in
-                        VStack(alignment: .leading, spacing: Space.xs) {
-                            Text(question.text)
-                                .font(large ? Type.machineName : Type.name)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .accessibilityAddTraits(.isHeader)
-                            ForEach(question.choices) { choice in
-                                choiceRow(question, choice)
-                            }
-                            if question.free || question.choices.isEmpty {
-                                field(question)
-                            }
+            ForEach(questions) { question in
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    Text(question.text)
+                        .font(large ? Type.machineName : Type.name)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityFocused($heard, equals: question.id)
+                        .onScrollVisibilityChange(threshold: 0.9) { now in
+                            if now { seen.insert(question.id) } else { seen.remove(question.id) }
                         }
+                    ForEach(question.choices) { choice in
+                        choiceRow(question, choice)
+                    }
+                    if question.free || question.choices.isEmpty {
+                        field(question)
                     }
                 }
-                // What is on its way, or was sent, stays as it stands here.
-                .allowsHitTesting(!busy)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+                // It comes to stand below the edge that fades.
+                .padding(.top, Self.fade)
+                .id(place(question))
+                .padding(.top, -Self.fade)
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .frame(height: height == 0 ? nil : min(height, limit))
-            Button(action: send) {
-                if answering?.state == .done {
-                    Label("Sent", systemImage: "checkmark")
-                } else if answering?.state == .sending {
-                    ProgressView().tint(Color.onSage)
-                } else {
-                    Text("Send answer")
-                }
-            }
-            .buttonStyle(CapsuleStyle(kind: .primary, height: 46))
-            .disabled(!complete)
-            .allowsHitTesting(!busy)
-            .accessibilityIdentifier("send-answer")
         }
+        // What is on its way, or was sent, stays as it stands here.
+        .allowsHitTesting(!busy)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+    }
+
+    private static let fade: CGFloat = 24
+
+    private func place(_ question: Question) -> String { "\(open.mark)/\(question.id)" }
+
+    /// While one is answered and another isn't, it leads to that one if it is out of sight.
+    private func button(_ show: @escaping (String) -> Void) -> some View {
+        let open = questions.first { !answered($0) }
+        let next = open.flatMap { questions.contains(where: answered) && !seen.contains($0.id) ? $0 : nil }
+        return Button {
+            guard let next else { return send() }
+            withAnimation(still ? nil : Motion.quick) { show(place(next)) }
+            heard = next.id
+        } label: {
+            if answering?.state == .done {
+                Label("Sent", systemImage: "checkmark")
+            } else if answering?.state == .sending {
+                ProgressView().tint(Color.onSage)
+            } else {
+                Text(next == nil ? "Send answer" : "Next question")
+            }
+        }
+        .buttonStyle(CapsuleStyle(kind: .primary, height: 46))
+        .disabled(next == nil && open != nil)
+        .allowsHitTesting(!busy)
+        .accessibilityIdentifier("send-answer")
     }
 
     private func choiceRow(_ question: Question, _ choice: Choice) -> some View {
@@ -604,11 +645,9 @@ private struct QuestionAnswer: View {
         .accessibilityIdentifier("own-answer")
     }
 
-    private var complete: Bool {
-        questions.allSatisfy { question in
-            !picked[question.id, default: []].isEmpty
-                || !(typed[question.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
+    private func answered(_ question: Question) -> Bool {
+        !picked[question.id, default: []].isEmpty
+            || !(typed[question.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func send() {

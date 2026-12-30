@@ -146,6 +146,20 @@ enum FakeData {
         return ask
     }
 
+    /// Two questions at once: the second is out of sight on a card.
+    static var twice: Ask {
+        var ask = release
+        guard case .question(var questions) = ask.what else { return ask }
+        questions.append(
+            Question(
+                id: "when", text: "When should it go out?",
+                choices: [Choice(id: "now", name: "Now", detail: "As soon as the tests are green"),
+                          Choice(id: "morning", name: "Tomorrow at nine", detail: "")],
+                many: false, free: true, secret: false))
+        ask.what = .question(questions: questions)
+        return ask
+    }
+
     static var release: Ask {
         Ask(
             id: "ask-branch", session: "release", app: "claude", appName: "Claude Code",
@@ -401,11 +415,15 @@ enum FakeData {
             cards[0].asks = [trust]
         case "dialog-list":
             cards[0].asks = [list]
-        case "question", "two-questions":
+        case "question", "two-questions", "questions":
             cards[0].sessions.insert(
                 session("release", "Claude Code", app: "claude", folder: home + "/work/app",
                         state: .needsYou(since: ago(200)), kind: .agent), at: 0)
-            cards[0].asks = name == "two-questions" ? [release, migration] : [release]
+            cards[0].asks = switch name {
+            case "two-questions": [release, migration]
+            case "questions": [twice]
+            default: [release]
+            }
         case "nano":
             cards[0].asks = []
             cards[0].sessions = [
