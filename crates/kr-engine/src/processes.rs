@@ -177,7 +177,7 @@ mod tree {
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject,
+        SetInformationJobObject, TerminateJobObject,
     };
     use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
@@ -194,9 +194,13 @@ mod tree {
             Tree(Mutex::new(job(child)))
         }
 
-        /// Ends all of it.
+        /// Ends all of it, with the code that one ended by force has elsewhere.
         pub fn end(&self) {
-            self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+            let job = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+            if let Some(job) = job {
+                // SAFETY: the job is ours and still open.
+                unsafe { TerminateJobObject(job.as_raw_handle(), 137) };
+            }
         }
     }
 

@@ -316,3 +316,23 @@ fn what_isnt_a_plugin_is_refused_with_a_reason() {
     other[at + 4..at + 8].copy_from_slice(b"exec");
     assert_eq!(why(&other), "it wants kr.exec, which kr doesn't have");
 }
+
+#[test]
+fn a_module_brings_its_files_and_one_that_is_cut_off_is_refused() {
+    let with = |files: &[u8]| {
+        let name = b"\x0fkalareach.files";
+        let mut module = module().to_vec();
+        module.push(0);
+        module.push(u8::try_from(name.len() + files.len()).unwrap());
+        module.extend_from_slice(name);
+        module.extend_from_slice(files);
+        Code::new(&module)
+    };
+    assert!(code().files().is_empty() && with(b"").unwrap().files().is_empty());
+    let files = b"\x04\0\0\0a.sh\x04\0\0\0one\n\x01\0\0\0b\0\0\0\0";
+    let files = with(files).unwrap().files().to_vec();
+    assert_eq!(files, [("a.sh".into(), "one\n".into()), ("b".into(), String::new())]);
+    for damaged in [&b"\x04\0\0\0a.sh"[..], b"\x05\0\0\0a.sh", b"\xff\xff\xff\xffa", b"a"] {
+        assert_eq!(with(damaged).err().unwrap(), "the list of its files is damaged");
+    }
+}

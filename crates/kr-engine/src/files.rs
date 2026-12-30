@@ -9,7 +9,8 @@ use std::ffi::OsStr;
 use std::fs::{File, Metadata};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The most that one request reads. A line of a transcript can have a picture in it.
 const MOST: u64 = 64 << 20;
@@ -69,7 +70,7 @@ impl May {
         // The same folder under another name: `/tmp` on a Mac, or other capitals on Windows.
         let real = asked.canonicalize().map_err(|_| refused())?;
         let inside = |root: &PathBuf| root.canonicalize().is_ok_and(|root| real.starts_with(root));
-        if roots.any(inside) { Ok(real) } else { Err(refused()) }
+        if roots.any(inside) { Ok(simple(&real)) } else { Err(refused()) }
     }
 }
 
@@ -154,14 +155,20 @@ pub fn look(path: &Path) -> io::Result<Reply> {
 
 pub fn list(path: &Path) -> io::Result<Reply> {
     let mut files = Vec::new();
+    let folder = simple(&path.canonicalize()?);
     for entry in std::fs::read_dir(path)? {
-        let path = entry?.path();
+        let entry = entry?;
+        let mut path = folder.join(entry.file_name());
+        if entry.file_type()?.is_symlink() {
+            path = path.canonicalize().map_or(path, |real| simple(&real));
+        }
         // One that has gone meanwhile, or a link to nothing.
         let Ok(about) = std::fs::metadata(&path) else { continue };
         if files.len() == ENTRIES {
             return Err(io::Error::other("the folder has too many files"));
         }
-        files.push(info(&path, &about));
+        let name = entry.file_name().to_string_lossy().into_owned();
+        files.push(FileInfo { name, ..info(&path, &about) });
     }
     Ok(Reply::Files { files })
 }
@@ -175,23 +182,35 @@ fn simple(path: &Path) -> PathBuf {
     }
 }
 
+/// Two instances of a plugin can write at the same time.
+static WRITES: Mutex<()> = Mutex::new(());
+/// The start of a name of a file that isn't whole yet. The number of our process follows.
+const NEW: &str = ".new-";
+/// One that is older was left behind by a crash.
+const LEFT: Duration = Duration::from_secs(600);
+
 /// Writes a file of the plugin's own, whole or not at all.
 pub fn write(own: &Path, name: &str, bytes: &[u8]) -> Result<(), Failed> {
     if !plain(name) {
         return Err((Error::NotAllowed, format!("{name} can't be the name of a file")));
     }
+    let _turn = WRITES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut others = 0;
     for entry in std::fs::read_dir(own).into_iter().flatten().flatten() {
-        let old = entry.file_name() == OsStr::new(name);
-        others += entry.metadata().map(|about| if old { 0 } else { about.len() }).unwrap_or(0);
+        let Ok(about) = entry.metadata() else { continue };
+        let old = || about.modified().is_ok_and(|at| at.elapsed().is_ok_and(|age| age > LEFT));
+        if entry.file_name().to_string_lossy().starts_with(NEW) && old() {
+            let _ = std::fs::remove_file(entry.path());
+        } else if entry.file_name() != OsStr::new(name) {
+            others += about.len();
+        }
     }
     if others + bytes.len() as u64 > OWN {
         return Err((Error::TooLarge, "its folder is full".into()));
     }
     let whole = || -> io::Result<()> {
         private(own)?;
-        // One name for all, so that what a crash leaves behind doesn't pile up.
-        let new = own.join(".new");
+        let new = own.join(format!("{NEW}{}", std::process::id()));
         let mut file = File::create(&new)?;
         file.write_all(bytes)?;
         file.sync_all()?;

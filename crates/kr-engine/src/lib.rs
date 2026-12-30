@@ -5,7 +5,7 @@
 //! can hold up nobody: each instance has a thread of its own, a limit for everything that it can
 //! take, and is started again when it has gone wrong.
 //!
-//! - `wasm.rs`: the engine. No other file knows which one it is.
+//! - `wasm.rs`: the engine. No other file knows which one it is. `pack.rs`: files in a module.
 //! - `instance.rs`: one plugin that runs, its thread, and how it starts again.
 //! - `life.rs`: what it has open from one start to the next.
 //! - `mail.rs`: what it is told, and answers.
@@ -20,6 +20,7 @@ mod http;
 mod instance;
 mod life;
 mod mail;
+mod pack;
 mod processes;
 mod streams;
 mod waiting;

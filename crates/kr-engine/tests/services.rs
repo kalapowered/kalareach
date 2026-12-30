@@ -200,19 +200,34 @@ fn what_a_given_up_request_would_have_taken_comes_with_the_next() {
     assert!(came.chunks(100).enumerate().all(|(n, part)| part == [n as u8; 100]));
 }
 
+/// Prints its input and a variable, and ends with 7.
 #[cfg(unix)]
+const SHORT: &str = "cat; echo $A-$B; exit 7";
+#[cfg(windows)]
+const SHORT: &str = "[Console]::In.ReadToEnd(); $env:A + '-' + $env:B; exit 7";
+/// Starts something, prints its number and waits.
+#[cfg(unix)]
+const LONG: &str = "sleep 300 & echo $!; wait";
+#[cfg(windows)]
+const LONG: &str = "$p = Start-Process ping -ArgumentList '-n 300 127.0.0.1' -WindowStyle Hidden \
+                    -PassThru; $p.Id; Wait-Process $p.Id";
+
 fn shell(plugin: &str) -> Plugin {
     let run = |may: &mut kr_engine::May| {
+        let (path, before): (_, &[&str]) = if cfg!(windows) {
+            ("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command"])
+        } else {
+            ("/bin/sh", &["-c", "eval \"$1\"", "sh"])
+        };
         may.run = Some(Program {
-            path: "/bin/sh".into(),
-            before: vec!["-c".into(), "eval \"$1\"".into(), "sh".into()],
-            words: vec!["cat; echo $A-$B; exit 7".into(), "sleep 300 & echo $!; wait".into()],
+            path: path.into(),
+            before: before.iter().map(Into::into).collect(),
+            words: vec![SHORT.into(), LONG.into()],
         });
     };
     Plugin::with(plugin, limits(), run, Default::default())
 }
 
-#[cfg(unix)]
 #[test]
 fn it_starts_its_own_program_and_no_other() {
     let plugin = shell("runs");
@@ -221,39 +236,62 @@ fn it_starts_its_own_program_and_no_other() {
         let set = [("A".to_owned(), "a".to_owned())].into();
         let run =
             Run { args: vec![line.into()], folder: folder.clone(), set, within, ..Run::default() };
-        plugin.get(Want::Run(run), b"its input ").0
+        plugin.get(Want::Run(run), b"its input\n").0
     };
-    let of = stream(&run("cat; echo $A-$B; exit 7", 0));
-    assert_eq!(all(&plugin, of), ("its input a-\n".into(), Some(7)));
+    let of = stream(&run(SHORT, 0));
+    let (text, exit) = all(&plugin, of);
+    let lines: Vec<&str> = text.lines().filter(|line| !line.is_empty()).collect();
+    assert_eq!((lines, exit), (vec!["its input", "a-"], Some(7)));
     assert_eq!(failed(&run("rm -rf x", 0)), Error::NotAllowed);
     // It has a limit, and what it started ends with it.
-    let of = stream(&run("sleep 300 & echo $!; wait", 300));
+    let of = stream(&run(LONG, 5000));
     let (text, exit) = all(&plugin, of);
     assert_eq!(exit, Some(137));
     gone(&text);
 }
 
-#[cfg(unix)]
 #[test]
 fn a_program_ends_with_its_plugin() {
     let plugin = shell("ends");
-    let args = vec!["sleep 300 & echo $!; wait".to_owned()];
-    let run = Run { args, folder: plugin.theirs(""), ..Run::default() };
+    let run = Run { args: vec![LONG.into()], folder: plugin.theirs(""), ..Run::default() };
     let of = stream(&plugin.get(Want::Run(run), &[]).0);
     let (_, pid) = next(&plugin, of, 100, true);
+    assert!(runs(pid.trim().parse().unwrap()));
     plugin.fault("panic", &[]);
     gone(&pid);
 }
 
 /// Waits until a process has ended.
-#[cfg(unix)]
 fn gone(pid: &str) {
     let pid = pid.trim().parse().unwrap();
     let since = Instant::now();
-    // SAFETY: takes no pointer.
-    while unsafe { libc::kill(pid, 0) } == 0 {
+    while runs(pid) {
         assert!(since.elapsed() < Duration::from_secs(20), "{pid} still runs");
         std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(unix)]
+fn runs(pid: i32) -> bool {
+    // SAFETY: takes no pointer.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+#[cfg(windows)]
+fn runs(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+    // SAFETY: the handle is closed once, right after its use.
+    unsafe {
+        let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if process.is_null() {
+            return false;
+        }
+        let runs = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+        CloseHandle(process);
+        runs
     }
 }
 

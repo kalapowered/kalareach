@@ -7,7 +7,7 @@ use crate::api::{
     self,
     call::{Answer, Call},
 };
-use crate::{Level, Limits, Wrong};
+use crate::{Level, Limits, Wrong, pack};
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,6 +35,7 @@ const OUR_CALL: u64 = 200;
 pub struct Code {
     engine: Engine,
     module: Module,
+    files: Vec<(String, String)>,
 }
 
 impl Code {
@@ -62,7 +63,10 @@ impl Code {
         let module = contained(|| Module::new(&engine, bytes)).map_err(|why| why.to_string())?;
         let module = module.map_err(|why| why.to_string())?;
         check(&module)?;
-        Ok(Code { engine, module })
+        let section = |name| module.custom_sections().find(|section| section.name() == name);
+        let files = section(pack::SECTION).map_or(Some(Vec::new()), |one| pack::files(one.data()));
+        let files = files.ok_or("the list of its files is damaged")?;
+        Ok(Code { engine, module, files })
     }
 
     /// Asks it something that needs nothing but the question. A fresh copy answers, so nothing of
@@ -74,6 +78,11 @@ impl Code {
         let answer = contained(|| Machine::new(self, &limits)?.ask(&message))??;
         let answer = api::unpack(&answer).ok_or_else(|| broke("its answer is none"))?;
         Ok(answer.0)
+    }
+
+    /// The names and texts of the files that it brings.
+    pub fn files(&self) -> &[(String, String)] {
+        &self.files
     }
 
     /// What is in a custom section with this name.
