@@ -446,14 +446,16 @@ class Check:
             return
         self.mac.wait_until_up()
         self.holds("it is a new start of the computer", self.must("sysctl -n kern.bootsessionuuid").strip() != boot)
-        self.until(lambda: len(self.sessions()) >= sum(folders.values()), 90, 3)
+        # The window that was open before setup was none, and comes back as a session of its own.
+        back = folders + collections.Counter({(home, True): 1})
+        self.until(lambda: len(self.sessions()) >= sum(back.values()), 90, 3)
         took = time.time() - began
         time.sleep(20)
         self.shot("after-restart")
         after = collections.Counter((s["folder"], s["window"]) for s in self.sessions().values())
         self.holds(
             "after a restart the sessions are back in their folders, once each",
-            after == folders,
+            after == back,
             f"{took:.0f} s; before {sorted(folders.elements())}; after {sorted(after.elements())}",
         )
         again = self.windows()
@@ -466,7 +468,8 @@ class Check:
         finally:
             self.terminal = "Terminal"
 
-    # 11. Two updates under a long job whose window is closed and whose main process was killed.
+    # 11. Two updates under a long job whose window is closed: the first one installs itself after
+    # the main process was killed, the second one is asked for.
 
     def check_update(self):
         built = pathlib.Path(self.args.updates)
@@ -494,19 +497,25 @@ class Check:
                  "-R", f"{port}:127.0.0.1:{port}", self.args.ssh]
             )
             downloads = f"http://127.0.0.1:{port}"
-            # For the main process, which the system starts.
             # Not in /tmp, which a Mac that is still starting can empty.
-            self.must(f"launchctl setenv KR_DOWNLOADS {downloads} && mkdir -p ~/kr-first")
+            self.must("mkdir -p ~/kr-first")
             subprocess.run(
                 ["scp", "-q", str(built / "dl" / versions[0] / "kr"), f"{self.args.ssh}:kr-first/kr"],
                 check=True, timeout=300,
             )
             self.open_terminal()
+            # For the main process, which the system starts. Typed at the desk, because what ssh
+            # sets reaches nothing that the desktop's session starts.
+            self.mac.line(f"launchctl setenv KR_DOWNLOADS {downloads}")
+            time.sleep(2)
             code, _ = self.shown_code(f"KR_DOWNLOADS={downloads} ~/kr-first/kr setup --test")
             if not self.holds("the first version sets up", code):
                 return
             self.pair_first(code)
             self.mac.line("exit")
+            told = self.over_ssh("ps eww -o command= -p $(cat ~/.kalareach/run/update.pid)")
+            self.holds("the main process looks for updates where this check serves them",
+                       f"KR_DOWNLOADS={downloads}" in told.split())
             job = self.new_window()
             if not self.holds("a window for the job is a session", job):
                 return
@@ -517,18 +526,25 @@ class Check:
             self.mac.chord("cmd+w")
             time.sleep(2)
             self.shot("job-window-closed")
-            self.must("kill -9 $(cat ~/.kalareach/run/update.pid)")
-            for version in versions[1:]:
+            for version, how in zip(versions[1:], ("installs itself", "with kr update")):
                 offer(version)
                 began = time.time()
-                said = self.over_ssh(f"KR_DOWNLOADS={downloads} {KR} update", timeout=180)
+                said = ""
+                if how == "installs itself":
+                    # Nobody types anything: the main process that comes back after it was killed
+                    # finds that it last looked long ago.
+                    self.must("cd ~/.kalareach && plutil -replace checked -integer 0 update.json"
+                              " && plutil -replace tried -integer 0 update.json"
+                              " && kill -9 $(cat run/update.pid)")
+                else:
+                    said = self.over_ssh(f"KR_DOWNLOADS={downloads} {KR} update", timeout=180)
                 runs, _ = self.until(lambda: self.main_version() == version, 60, 0.5)
                 took = time.time() - began
                 self.shot(f"updated-{version}")
                 self.holds(
-                    f"an update to {version} takes under 30 seconds",
+                    f"an update to {version} {how} in under 30 seconds",
                     runs and took < 30,
-                    f"{took:.1f} s; {said.strip()}",
+                    f"{took:.1f} s; {said.strip()}".rstrip("; "),
                 )
             lines = len(self.over_ssh("cat /tmp/job").splitlines())
             self.holds(
