@@ -656,6 +656,11 @@ class Screens: XCTestCase {
     /// Only the app in front may write to the clipboard.
     private func copy(_ items: [[String: Any]]) {
         XCUIApplication(bundleIdentifier: Bundle.main.bundleIdentifier ?? "").activate()
+        // It learns that it is in front only while this thread is free.
+        let late = Date.now + 5
+        while UIApplication.shared.applicationState != .active, .now < late {
+            RunLoop.current.run(until: .now + 0.1)
+        }
         UIPasteboard.general.items = items
         app.activate()
     }
