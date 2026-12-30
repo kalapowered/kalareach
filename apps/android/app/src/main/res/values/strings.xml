@@ -22,6 +22,7 @@
     <string name="not_all_shown">Can\'t show it all. Answer in Terminal.</string>
     <string name="app_now_on">%1$s is now on %2$s</string>
     <string name="scroll_to_allow">Read to the end to allow</string>
+    <string name="script_not_run">Part of this page is a script, which runs only in a browser.</string>
     <string name="scroll_up_first">Scroll up to read it all first</string>
     <string name="another_folder">Another folder</string>
     <string name="only_in_terminal">%1$s can only be answered in Terminal.</string>
@@ -167,6 +168,7 @@
     <string name="open">Open</string>
     <string name="open_conversation">Open the conversation</string>
     <string name="open_file">Open the file</string>
+    <string name="next_question">Next question</string>
     <string name="one_of">1 of %1$d</string>
     <string name="open_settings">Open settings</string>
     <string name="open_terminal">Open Terminal</string>

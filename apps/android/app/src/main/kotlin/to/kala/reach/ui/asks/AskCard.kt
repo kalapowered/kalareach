@@ -5,6 +5,14 @@
 
 package to.kala.reach.ui.asks
 
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
+import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
+import to.kala.reach.design.fadeBottom
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -76,6 +84,7 @@ import to.kala.reach.model.AppModel
 import to.kala.reach.model.OpenAsk
 import to.kala.reach.model.Words
 import to.kala.reach.model.isOnScreen
+import to.kala.reach.ui.rememberAfterTyping
 import to.kala.reach.ui.session.DiffView
 import to.kala.reach.ui.session.Markdown
 import to.kala.reach.ui.session.losesNothing
@@ -281,8 +290,24 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
         !read -> R.string.scroll_to_allow
         else -> null
     }
-    hint?.let { Text(stringResource(it), Modifier.padding(bottom = Space.xs), style = Type.footnoteStrong, color = p.inkSecond) }
+    val scope = rememberCoroutineScope()
+    if (hint == R.string.scroll_to_allow) {
+        // What stands at the edge may be an empty line, and then nothing else shows that more follows.
+        TextAction(
+            stringResource(hint),
+            {
+                scope.launch {
+                    if (!detail.reachedEnd) detail.animateScrollBy(detail.viewportSize * 0.8f)
+                    else changes.animateScrollBy(changes.layoutInfo.viewportSize.height * 0.8f)
+                }
+            },
+            icon = Icons.Rounded.ArrowDownward,
+        )
+    } else if (hint != null) {
+        Text(stringResource(hint), Modifier.padding(bottom = Space.xs), style = Type.footnoteStrong, color = p.inkSecond)
+    }
     Failure(answering)
+    val afterTyping = rememberAfterTyping()
     work.say?.let { text ->
         OutlinedTextField(
             text, { work.say = it },
@@ -294,7 +319,11 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
             // The words stay until they have arrived.
             TextAction(
                 stringResource(R.string.send),
-                { if (still.counts()) model.answer(open, Answer.Deny(text.trim())) },
+                {
+                    if (still.counts()) afterTyping {
+                        work.say?.trim()?.ifEmpty { null }?.let { model.answer(open, Answer.Deny(it)) }
+                    }
+                },
                 enabled = text.isNotBlank() && answering?.state != Answering.State.Sending,
             )
         }
@@ -401,19 +430,26 @@ private fun Questions(model: AppModel, open: OpenAsk, questions: List<Question>,
     // What was picked before may stand here already when the card comes up.
     val still = remember(open.id) { Still() }
     val answering = model.answering[open.id]
+    val afterTyping = rememberAfterTyping()
     // Where the one question is the headline above, its choices need the air that its words would give.
     val bare = questions.size == 1 && !(compact && !headline(questions.single().text))
+    val down = rememberScrollState()
+    // Where each question begins.
+    val starts = remember { HashMap<String, Int>() }
+    val scope = rememberCoroutineScope()
     Column(
         Modifier.padding(top = if (bare) Space.s else 0.dp)
             .heightIn(max = if (compact) 280.dp else 420.dp)
-            .verticalScroll(rememberScrollState()),
+            .fadeBottom(down.canScrollForward)
+            .verticalScroll(down),
     ) {
         for (q in questions) {
             // A single question is already the headline of the sheet, and of the card if it is short.
             if (questions.size > 1 || compact && !headline(q.text)) {
                 Text(
                     q.text,
-                    Modifier.padding(top = Space.xs, bottom = Space.xxs).semantics { heading() },
+                    Modifier.onPlaced { starts[q.id] = it.positionInParent().y.roundToInt() }
+                        .padding(top = Space.xs, bottom = Space.xxs).semantics { heading() },
                     style = if (compact) Type.bodyStrong else Type.title,
                 )
             }
@@ -455,7 +491,10 @@ private fun Questions(model: AppModel, open: OpenAsk, questions: List<Question>,
         }
     }
     Failure(answering)
-    val complete = questions.all { !picked[it.id].isNullOrEmpty() || !typed[it.id].isNullOrBlank() }
+    val unanswered = questions.firstOrNull { picked[it.id].isNullOrEmpty() && typed[it.id].isNullOrBlank() }
+    val complete = unanswered == null
+    // One is answered and another isn't: that one may stand out of sight.
+    val next = unanswered?.takeIf { questions.any { q -> !picked[q.id].isNullOrEmpty() || !typed[q.id].isNullOrBlank() } }
     val done = answering?.state == Answering.State.Done
     KalaButton(
         stringResource(
@@ -463,10 +502,12 @@ private fun Questions(model: AppModel, open: OpenAsk, questions: List<Question>,
                 done -> R.string.sent
                 answering?.state == Answering.State.Sending -> R.string.sending
                 complete -> R.string.send_answer
+                next != null -> R.string.next_question
                 else -> R.string.choose_answer
             }),
         {
-            if (still.counts()) {
+            if (next != null) scope.launch { down.animateScrollTo(starts[next.id] ?: down.maxValue) }
+            else if (still.counts()) afterTyping {
                 val replies = questions.map { q ->
                     QuestionReply(q.id, q.choices.map { it.id }.filter { it in picked[q.id].orEmpty() }, typed[q.id]?.trim()?.ifEmpty { null })
                 }
@@ -474,7 +515,7 @@ private fun Questions(model: AppModel, open: OpenAsk, questions: List<Question>,
             }
         },
         Modifier.fillMaxWidth().padding(top = Space.xs).watched(still).testTag("send-answer"),
-        enabled = complete && answering?.state != Answering.State.Sending && !done,
+        enabled = (complete || next != null) && answering?.state != Answering.State.Sending && !done,
         height = if (compact) 48.dp else 54.dp,
     )
 }
