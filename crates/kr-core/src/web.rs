@@ -625,6 +625,9 @@ async fn forward(
     early: &[u8],
 ) -> Result<Pipe, Option<Trouble>> {
     let (mut to, from) = connection.open_bi().await.map_err(|_| None)?;
+    // Behind what is typed and tapped, and beside a file on its way: a page that never stops
+    // sending must not keep a file from leaving.
+    let _ = to.set_priority(-1);
     send(&mut to, &Open::Forward { port }).await.map_err(|_| None)?;
     to.write_all(early).await.map_err(|_| None)?;
     let mut from = Frames::new(from);

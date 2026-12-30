@@ -79,6 +79,8 @@ pub(crate) struct Shared {
     pub account: Account,
     /// Web app ports that the app is done with, on their way to closing.
     pub closing: Mutex<Vec<crate::web::Closing>>,
+    /// For each computer, held by the one file that is on its way to it.
+    uploading: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     model: Mutex<Model>,
     remotes: Mutex<HashMap<String, Remote>>,
     leaving: Mutex<Vec<(String, String)>>,
@@ -133,6 +135,7 @@ impl Shared {
             dark: Mutex::default(),
             account: Account::load(&folder, &secrets),
             closing: Mutex::default(),
+            uploading: Default::default(),
             setup,
             folder,
             secrets,
@@ -318,6 +321,10 @@ impl Shared {
             }
             sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    pub fn turn(&self, machine: &str) -> Arc<tokio::sync::Mutex<()>> {
+        lock(&self.uploading).entry(machine.to_owned()).or_default().clone()
     }
 
     /// The connection to a machine, waiting for one if need be: `within` this long, or for as
