@@ -44,6 +44,8 @@ final class ConversationStore {
     private(set) var concealed: Set<String> = []
     /// The number of what was in front when this draft was begun, for as long as there is a draft.
     @ObservationIgnored private var begunOver: UInt64?
+    /// The app that this draft was begun for while it wasn't in front yet.
+    @ObservationIgnored private var begunFor: String?
 
     @ObservationIgnored private let core: any CoreProtocol
     @ObservationIgnored private var handle: Conversation?
@@ -221,22 +223,31 @@ final class ConversationStore {
 
     /// Notes what a draft is written over. While an app that was started isn't in front yet, the draft
     /// is for that app and nothing is noted.
-    func noteDraft(over screen: Session?, ready: Bool) {
+    func noteDraft(over screen: Session?, awaiting: String?) {
         // A file that waits in the bar for its name pins no program.
         if draft.isEmpty, files.isEmpty || !takesUnnamed(screen) {
-            begunOver = nil
-        } else if begunOver == nil, let screen, ready || screen.isAgent {
+            (begunOver, begunFor) = (nil, nil)
+        } else if begunOver == nil, let screen, awaiting == nil || screen.isAgent {
             begunOver = screen.front
+        } else if begunOver == nil {
+            begunFor = awaiting
         }
     }
 
     /// Clears the bar at once; the core shows the message as on its way. It goes to the program it was
     /// written over. If that one has left, the computer says so, and "Send again" is then a choice made
     /// seeing what is there now.
-    func send(when: When, to screen: Session?) {
-        guard canSend, let screen else { return }
+    ///
+    /// Words for an app that never came don't go to the shell, which would run them: the first tap
+    /// says so and sends nothing.
+    func send(when: When, to screen: Session?) -> String? {
+        guard canSend, let screen else { return nil }
+        if let app = begunFor, screen.kind == .shell {
+            (begunOver, begunFor) = (nil, nil)
+            return "\(app) isn't running, so nothing was sent. Send again to give this to the terminal."
+        }
         let front = begunOver ?? screen.front
-        begunOver = nil
+        (begunOver, begunFor) = (nil, nil)
         let gone = Set(files.filter { goes($0, to: screen) }.map(\.id))
         let attached = files.compactMap { file -> Attachment? in
             if gone.contains(file.id), case .ready(let attachment) = file.state { return attachment }
@@ -247,5 +258,6 @@ final class ConversationStore {
         draft = ""
         files.removeAll { gone.contains($0.id) }
         core.say(machine: ref.machine, session: ref.session, front: front, text: text, files: attached, when: when)
+        return nil
     }
 }

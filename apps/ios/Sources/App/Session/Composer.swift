@@ -66,11 +66,11 @@ struct Composer: View {
                 HStack(spacing: Space.xs) {
                     Button("Interrupt and send") {
                         model.interrupt(store.ref)
-                        store.send(when: .now, to: session)
+                        send(.now)
                     }
                     .buttonStyle(CapsuleStyle(kind: .quiet, height: 44))
                     .accessibilityIdentifier("send-now")
-                    Button("Add to queue") { store.send(when: .queue, to: session) }
+                    Button("Add to queue") { send(.queue) }
                         .buttonStyle(CapsuleStyle(kind: .primary, height: 44))
                         .accessibilityIdentifier("send-queue")
                 }
@@ -82,7 +82,7 @@ struct Composer: View {
         // Text that was set from outside, such as a draft coming back, has the cursor at its end.
         .onAppear { cursor = (store.draft as NSString).length }
         .onChange(of: [store.draft.isEmpty, store.files.isEmpty, ready, session?.isAgent == true], initial: true) { _, _ in
-            store.noteDraft(over: session, ready: ready)
+            store.noteDraft(over: session, awaiting: model.awaitedName(store.ref))
         }
         .onChange(of: photos) { _, new in
             guard !new.isEmpty else { return }
@@ -103,6 +103,10 @@ struct Composer: View {
             }
             .ignoresSafeArea()
         }
+    }
+
+    private func send(_ when: When) {
+        if let why = store.send(when: when, to: session) { model.problem = why }
     }
 
     private var addMenu: some View {
@@ -128,7 +132,7 @@ struct Composer: View {
     private var sendButton: some View {
         let on = store.canSend && open
         return Button {
-            store.send(when: .queue, to: session)
+            send(.queue)
         } label: {
             Image(systemName: agent ? "arrow.up" : "return")
                 .font(.system(size: 15, weight: .bold))
