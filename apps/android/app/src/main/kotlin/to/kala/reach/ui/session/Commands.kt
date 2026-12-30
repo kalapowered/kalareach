@@ -393,6 +393,9 @@ private fun PaletteRow(commands: Commands, entry: PaletteEntry, pinned: List<Pal
     val command = entry.command
     val tap = rememberTap(commands)
     val free = commands.free
+    // Without the computer a tap does nothing, and the long press stays: pinning, moving and hiding
+    // are the phone's own.
+    val offline = stringResource(R.string.asleep)
     var menu by remember { mutableStateOf(false) }
     val at = pinned.indexOfFirst { it.command.id == command.id }
     val pinState = stringResource(if (entry.pinned) R.string.pinned else R.string.not_pinned)
@@ -400,13 +403,15 @@ private fun PaletteRow(commands: Commands, entry: PaletteEntry, pinned: List<Pal
         Row(
             Modifier
                 .fillMaxWidth()
+                .then(if (commands.live) Modifier else Modifier.semantics { stateDescription = offline })
                 .combinedClickable(
-                    enabled = free,
                     onLongClickLabel = stringResource(R.string.change),
                     onLongClick = { menu = true },
                     onClick = {
-                        tap(command, null)
-                        onDismiss()
+                        if (free) {
+                            tap(command, null)
+                            onDismiss()
+                        }
                     },
                 )
                 .heightIn(min = 52.dp)

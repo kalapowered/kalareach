@@ -141,6 +141,11 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
     var givesUp = CompletableDeferred<Unit>()
         private set
 
+    /** For a test: the first computer's connection goes, or is back. */
+    fun reaches(reached: Boolean) {
+        change("studio") { it.copy(link = if (reached) MachineLink.Connected else MachineLink.Connecting(FakeData.ago(0))) }
+    }
+
     /** For a test, whichever scenario runs: the first computer asks again, and nothing reaches it. */
     fun outOfReach() {
         unreachable = true
