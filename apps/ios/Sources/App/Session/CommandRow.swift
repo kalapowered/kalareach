@@ -68,6 +68,7 @@ struct CommandRow: View {
             .accessibilityIdentifier("all-commands")
         }
         .frame(minHeight: 44)
+        .barSize()
     }
 
     private var stop: some View {

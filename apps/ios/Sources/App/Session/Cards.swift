@@ -12,6 +12,7 @@ struct FileCard: View {
     var label: String? = nil
 
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var type
     @State private var progress: Double?
     @State private var local: URL?
     /// The picture, small: in full, a huge one takes more memory than the app may have.
@@ -51,10 +52,12 @@ struct FileCard: View {
                     Image(systemName: symbol)
                         .font(.title3)
                         .foregroundStyle(.sageText)
-                        .frame(width: 30)
+                        .iconColumn(30)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(label ?? file.name)
-                            .font(Type.secondStrong).foregroundStyle(.ink).lineLimit(2).truncationMode(.middle)
+                            .font(Type.secondStrong).foregroundStyle(.ink)
+                            .lineLimit(type.isAccessibilitySize ? nil : 2).truncationMode(.middle)
+                            .asWritten()
                         Text(failure ?? (file.size > 0 ? Words.size(file.size) : "File"))
                             .font(Type.note)
                             .foregroundStyle(failure == nil ? Color.inkThird : Color.danger)
@@ -138,6 +141,7 @@ struct WebCard: View {
     let title: String
     let up: Bool
 
+    @Environment(\.dynamicTypeSize) private var type
     @State private var open = false
 
     var body: some View {
@@ -145,7 +149,7 @@ struct WebCard: View {
             open = true
         } label: {
             HStack(spacing: Space.s) {
-                Image(systemName: "globe").font(.title3).foregroundStyle(.sageText).frame(width: 30)
+                Image(systemName: "globe").font(.title3).foregroundStyle(.sageText).iconColumn(30)
                 Beside(alignment: .center) {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(title.isEmpty ? "Web app" : title)
@@ -153,9 +157,11 @@ struct WebCard: View {
                         Text(up ? url : "Not running now")
                             .font(up ? Type.monoSmall : Type.note)
                             .foregroundStyle(.inkThird)
-                            .lineLimit(1)
+                            .codeSize()
+                            // With very large text "Open" goes below it, and the address gets the whole width.
+                            .lineLimit(type.isAccessibilitySize ? 3 : 1)
                             .truncationMode(.middle)
-                            .frame(idealWidth: 0, maxWidth: .infinity, alignment: .leading)
+                            .frame(idealWidth: type.isAccessibilitySize ? nil : 0, maxWidth: .infinity, alignment: .leading)
                     }
                 } second: {
                     if up {
@@ -195,7 +201,7 @@ struct AskedItem: View {
                 Image(systemName: symbol)
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(tint)
-                    .frame(width: 18)
+                    .iconColumn()
                 // An answered question has no detail; a permission has what it was asked for.
                 Text(detail.isEmpty ? title : Words.wants(title, "Asked to"))
                     .font(Type.secondStrong).foregroundStyle(.ink).lineLimit(3)
@@ -204,6 +210,7 @@ struct AskedItem: View {
                 if !detail.isEmpty {
                     Text(detail)
                         .font(Type.monoSmall)
+                        .codeSize()
                         .foregroundStyle(.inkSecond)
                         .lineLimit(3)
                         .textSelection(.enabled)

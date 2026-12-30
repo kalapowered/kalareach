@@ -109,6 +109,7 @@ struct SaidBubble: View {
 
     /// The room left of my own messages, where "Sending" stands, as large as the person's text.
     @ScaledMetric(relativeTo: .caption) private var gutter: CGFloat = 56
+    @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 3) {
@@ -143,15 +144,18 @@ struct SaidBubble: View {
             // the conversation just before the answer lifts it again.
             .overlay(alignment: .bottomLeading) {
                 if sending {
-                    Text("Sending")
-                        .font(Type.small)
-                        .foregroundStyle(.inkThird)
-                        .fixedSize()
-                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                        .padding(.bottom, Space.xxs)
-                        // No width of its own, so that it ends where the message begins.
-                        .frame(width: 0, alignment: .trailing)
-                        .offset(x: -Space.xs)
+                    Group {
+                        // The word would take the room that the message needs.
+                        if type.isAccessibilitySize { Image(systemName: "clock") } else { Text("Sending") }
+                    }
+                    .font(Type.small)
+                    .foregroundStyle(.inkThird)
+                    .fixedSize()
+                    .barSize()
+                    .padding(.bottom, Space.xxs)
+                    // No width of its own, so that it ends where the message begins.
+                    .frame(width: 0, alignment: .trailing)
+                    .offset(x: -Space.xs)
                 }
             }
             if let note {
@@ -159,7 +163,7 @@ struct SaidBubble: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.leading, min(gutter, 104))
+        .padding(.leading, type.isAccessibilitySize ? 36 : gutter)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(
             "\(sending ? "Sending" : unsent ? "Not sent" : "You said"): \(([text] + files).filter { !$0.isEmpty }.joined(separator: ", "))")
@@ -299,7 +303,7 @@ private struct ThoughtLine: View {
                 withAnimation(Motion.either(Motion.quick, reduce: reduce)) { open.toggle() }
             } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: "sparkles").font(.footnote).foregroundStyle(.inkThird).frame(width: 18)
+                    Image(systemName: "sparkles").font(.footnote).foregroundStyle(.inkThird).iconColumn()
                     Text("Thinking").font(Type.second).foregroundStyle(.inkSecond)
                     Image(systemName: "chevron.right")
                         .font(.caption2.weight(.bold))
@@ -341,6 +345,7 @@ private struct ToolLine: View {
     @Environment(\.scrollHand) private var hand
     @State private var full = false
     @Environment(\.accessibilityReduceMotion) private var reduce
+    @Environment(\.dynamicTypeSize) private var type
 
     private var hasMore: Bool { !output.isEmpty || !detail.isEmpty || more }
 
@@ -352,12 +357,12 @@ private struct ToolLine: View {
                 withAnimation(Motion.either(Motion.quick, reduce: reduce)) { open.toggle() }
             } label: {
                 HStack(spacing: 10) {
-                    mark.frame(width: 18)
+                    mark.iconColumn()
                     Beside {
                         VStack(alignment: .leading, spacing: 1) {
-                            words.lineLimit(2)
+                            words.lineLimit(type.isAccessibilitySize ? 3 : 1).truncationMode(.middle).asWritten()
                             if let command, !open {
-                                Text(command).font(Type.monoSmall).foregroundStyle(.inkThird).lineLimit(1)
+                                Text(command).font(Type.monoSmall).codeSize().foregroundStyle(.inkThird).lineLimit(1)
                                     .frame(idealWidth: 0, maxWidth: .infinity, alignment: .leading)
                             }
                         }
@@ -386,7 +391,7 @@ private struct ToolLine: View {
             if open {
                 VStack(alignment: .leading, spacing: Space.xs) {
                     if !detail.isEmpty {
-                        Text(detail).font(Type.monoSmall).foregroundStyle(.inkSecond).textSelection(.enabled)
+                        Text(detail).font(Type.monoSmall).codeSize().foregroundStyle(.inkSecond).textSelection(.enabled)
                     }
                     if !output.isEmpty {
                         OutputText(output: output)
@@ -504,13 +509,16 @@ private struct CommandBlockItem: View {
     let store: ConversationStore
 
     @State private var full = false
+    @Environment(\.dynamicTypeSize) private var type
 
     private static let shown = 14
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                if let folder { Text(folder).font(Type.monoSmall).lineLimit(1).truncationMode(.head) }
+            let place = type.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout())
+            place {
+                if let folder { Text(folder).font(Type.monoSmall).codeSize().lineLimit(1).truncationMode(.head) }
                 Spacer(minLength: Space.xs)
                 Text(Words.clock(at))
             }
@@ -520,6 +528,7 @@ private struct CommandBlockItem: View {
             Beside(spacing: 10) {
                 Text(title)
                     .font(Type.mono.weight(.bold))
+                    .codeSize()
                     .textSelection(.enabled)
             } second: {
                 status
@@ -606,6 +615,7 @@ struct OutputText: View {
                 .foregroundStyle(.inkSecond)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: true, vertical: true)
+                .codeSize()
         }
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
@@ -637,6 +647,7 @@ private struct OutputSheet: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(Space.m)
+                        .codeSize()
                     }
                     .defaultScrollAnchor(.bottom)
                 } else if let failure {
@@ -682,6 +693,7 @@ private struct EditedLine: View {
     @State private var open = false
     @Environment(\.scrollHand) private var hand
     @Environment(\.accessibilityReduceMotion) private var reduce
+    @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -690,10 +702,11 @@ private struct EditedLine: View {
                 withAnimation(Motion.either(Motion.quick, reduce: reduce)) { open.toggle() }
             } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: "pencil").font(.footnote).foregroundStyle(.inkThird).frame(width: 18)
+                    Image(systemName: "pencil").font(.footnote).foregroundStyle(.inkThird).iconColumn()
                     Beside {
                         Text("\(Text(created ? "Created" : "Edited").font(Type.secondStrong).foregroundStyle(.ink)) \(Text(file.name).font(Type.monoNote).foregroundStyle(.inkSecond))")
-                            .lineLimit(2)
+                            .asWritten()
+                            .lineLimit(type.isAccessibilitySize ? nil : 2)
                             .truncationMode(.middle)
                     } second: {
                         HStack(spacing: 6) {
@@ -756,7 +769,7 @@ private struct TodoCard: View {
                     Image(systemName: symbol(entry.state))
                         .font(.footnote)
                         .foregroundStyle(entry.state == .done ? Color.sage : Color.inkThird)
-                        .frame(width: 18)
+                        .iconColumn()
                     Text(entry.text)
                         .font(entry.state == .doing ? Type.secondStrong : Type.second)
                         .foregroundStyle(entry.state == .done ? Color.inkThird : Color.ink)

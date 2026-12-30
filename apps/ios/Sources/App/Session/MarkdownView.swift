@@ -44,7 +44,8 @@ struct MarkdownView: View {
                     .opacity(marker.isEmpty ? 0 : 1)
                 Text(text).font(Type.body).frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.leading, CGFloat(depth) * 20)
+            // However deep a list goes, its words stay on the phone.
+            .padding(.leading, CGFloat(min(depth, 5)) * 20)
             .accessibilityElement(children: .combine)
         case .quote(let text):
             Text(text)
@@ -86,6 +87,7 @@ private struct CodeBlock: View {
             Text(code)
                 .font(Type.monoNote)
                 .fixedSize(horizontal: !whole, vertical: true)
+                .codeSize()
                 .padding(Space.s)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -99,8 +101,38 @@ private struct CodeBlock: View {
 private struct TableBlock: View {
     let rows: [[AttributedString]]
     let whole: Bool
+    @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
+        Group {
+            // Columns that share the width of a phone would break every word of very large text.
+            if whole, type.isAccessibilitySize, rows.count > 1 { list } else { grid }
+        }
+        .background(Color.fill, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
+    }
+
+    /// Row by row, each value under the name of its column.
+    private var list: some View {
+        VStack(alignment: .leading, spacing: Space.s) {
+            ForEach(rows.indices.dropFirst(), id: \.self) { row in
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    ForEach(0..<max(rows[0].count, rows[row].count), id: \.self) { column in
+                        if rows[0].indices.contains(column) {
+                            Text(rows[0][column]).font(Type.noteStrong).foregroundStyle(.inkSecond)
+                        }
+                        if rows[row].indices.contains(column) {
+                            Text(rows[row][column]).font(Type.note).foregroundStyle(.ink)
+                        }
+                    }
+                }
+                if row < rows.count - 1 { Rectangle().fill(Color.line).frame(height: 0.66) }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(Space.s)
+    }
+
+    private var grid: some View {
         Sideways(wraps: whole) {
             Grid(alignment: .leading, horizontalSpacing: Space.m, verticalSpacing: 6) {
                 ForEach(rows.indices, id: \.self) { row in
@@ -118,7 +150,6 @@ private struct TableBlock: View {
             }
             .padding(Space.s)
         }
-        .background(Color.fill, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
     }
 }
 
@@ -146,6 +177,7 @@ enum Markdown {
         for run in parsed.runs where run.inlinePresentationIntent?.contains(.code) == true {
             parsed[run.range].font = Type.monoNote
             parsed[run.range].backgroundColor = Color.fill
+            parsed[run.range].languageIdentifier = Type.unhyphenated
         }
 
         Links.link(&parsed)

@@ -23,6 +23,7 @@ struct PasswordBar: View {
         VStack(alignment: .leading, spacing: Space.xxs) {
             Text("Asks for a password. It isn't saved.")
                 .font(Type.note)
+                .barSize()
                 .foregroundStyle(.inkSecond)
                 .padding(.horizontal, Space.m)
             HStack(spacing: Space.xxs) {

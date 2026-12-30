@@ -21,7 +21,7 @@ struct KeyRow: View {
         .padding(.vertical, 4)
         .background(Color.ground)
         .hairline(.top)
-        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .barSize()
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             keyboard = true
             model.typing = true
@@ -122,6 +122,7 @@ struct KeyRow: View {
         content
             .font(.system(.footnote, design: .monospaced).weight(.semibold))
             .foregroundStyle(on ? Color.onSage : Color.ink)
+            .padding(.horizontal, Space.xxs)
             .frame(minWidth: 44, minHeight: 36)
             .background(on ? Color.sageFill : Color.fill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .frame(minHeight: 44)

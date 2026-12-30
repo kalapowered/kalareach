@@ -38,7 +38,10 @@ struct ConversationPane: View {
         Group {
             if let commands {
                 if let screen = store.screen {
-                    ScreenPane(store: store, screen: screen, session: session, acted: acted)
+                    // Also a hidden Save says that a file is open: a tap then places the cursor.
+                    let editing = commands.entries.contains { $0.command.id.hasSuffix("/save") }
+                    ScreenPane(store: store, screen: screen, session: session, editing: editing, acted: acted)
+                        .barSize()
                 } else {
                     ItemList(
                         store: store, session: session, commands: commands, openTerminal: openTerminal,
@@ -138,17 +141,13 @@ struct ConversationPane: View {
 
     private var bottom: some View {
         let offered = showsStarts ? Set(commands?.starts.map(\.id) ?? []) : leftOut
-        // While something is typed on a low screen, the program's text needs the room.
-        let cramped = store.screen != nil && typing && tall == .compact
         let cards = model.cards(for: store.ref)
-        let closing = last != nil && last != cards.first?.id
-        let rises = reduce ? AnyTransition.opacity : .move(edge: .bottom).combined(with: .opacity)
-        // The commands make room while the person reads back.
-        // Under the big buttons of an empty shell they stay only for what those don't offer.
-        let offers = model.startingName(store.ref) == nil && !cramped
-            && commands?.shown.contains { !offered.contains($0.command.id) } == true
-            && (typing || atEnd || store.screen != nil)
-        let shown = offers && (!closing || hadCommands)
+        // While something is typed on a low screen, the program's text needs the room. With very large
+        // text what is written needs it, and so does a card.
+        let large = type.isAccessibilitySize
+        let cramped = typing && (store.screen != nil && tall == .compact || large && height < 320 && !store.draft.isEmpty)
+            || large && !typing && !cards.isEmpty
+        let starting = model.startingName(store.ref)
         return VStack(spacing: Space.xxs) {
             ProblemLine()
             // With the keyboard up only the commands and the bar stay. A half-written message keeps the
@@ -159,43 +158,43 @@ struct ConversationPane: View {
                 } label: {
                     HStack(spacing: Space.xs) {
                         Leaf().fill(Color.amberLeaf).frame(width: 6, height: 16).accessibilityHidden(true)
-                        Text("\(session?.displayName ?? "It") waits for your answer")
+                        // The name stands above, and with large text there is no room for it twice.
+                        Text(large ? "Waits for your answer" : "\(session?.displayName ?? "It") waits for your answer")
                             .font(Type.secondStrong)
+                            .multilineTextAlignment(.leading)
                         Spacer(minLength: Space.xs)
                         Text("Show").font(Type.secondStrong).foregroundStyle(.sageText)
                     }
                     .padding(.horizontal, Space.page)
                     .frame(minHeight: 44)
+                    .barSize()
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(PressStyle(scale: 0.98))
                 .accessibilityIdentifier("show-ask")
             }
             // Kept while something is typed, out of sight, so that what is written in it stays.
-            if closing || !cards.isEmpty {
-                ZStack(alignment: .top) {
-                    Color.clear.frame(height: closing ? cardHeight : 0)
-                    if !closing, let open = cards.first {
-                        // A long card scrolls, and leaves room for the commands, the bar and a line above.
-                        SessionCard(
-                            open: open, others: cards.count - 1, openTerminal: openTerminal,
-                            limit: height == 0 ? .infinity : max(height - 200, height * 0.55))
-                            .padding(.horizontal, Space.xs)
-                            .padding(.bottom, Space.xxs)
-                            .frame(height: typing ? 0 : nil)
-                            .clipped()
-                            .opacity(typing ? 0 : 1)
-                            .allowsHitTesting(!typing)
-                            .accessibilityHidden(typing)
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
-                            .id(open.id)
-                            .transition(.asymmetric(insertion: rises, removal: .opacity.animation(Motion.fade)))
-                    }
-                }
-                .transition(.asymmetric(insertion: rises, removal: .identity))
+            if let open = cards.first {
+                // A long card scrolls, and leaves room for the commands, where they show, the bar and a
+                // line above.
+                SessionCard(
+                    open: open, others: cards.count - 1, openTerminal: openTerminal,
+                    limit: height == 0 ? .infinity : max(height - (large ? 150 : 200), height * 0.55))
+                    .padding(.horizontal, Space.xs)
+                    .padding(.bottom, Space.xxs)
+                    .frame(height: typing ? 0 : nil)
+                    .clipped()
+                    .opacity(typing ? 0 : 1)
+                    .allowsHitTesting(!typing)
+                    .accessibilityHidden(typing)
+                    .id(open.id)
+                    .transition(reduce ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
-            if store.screen != nil { Unsent(store: store) }
-            if let commands, shown {
+            if store.screen != nil { Unsent(store: store).barSize() }
+            // The commands make room while the person reads back.
+            // Under the big buttons of an empty shell it stays only for what they don't offer.
+            if let commands, starting == nil, !cramped, commands.shown.contains(where: { !offered.contains($0.command.id) }),
+               typing || atEnd || store.screen != nil {
                 CommandRow(
                     commands: commands, working: working && cards.isEmpty && commands.toStop != nil, low: low,
                     steady: full, blind: unseen, offered: offered)
@@ -208,13 +207,16 @@ struct ConversationPane: View {
                 Arrows(press: press, held: $arrowHeld, reachable: { store.link == .connected }, wide: true)
                     .disabled(store.link != .connected)
                     .opacity(store.link == .connected ? 1 : 0.4)
+                    .barSize()
                     .padding(.horizontal, Space.s)
             }
             if let question = session?.password {
                 PasswordBar(store: store, question: question, typing: $typing).id(question)
             } else {
                 let ready = model.awaitedName(store.ref) == nil
-                Composer(store: store, session: session, ready: ready, waiting: unseen, focused: $typing)
+                Composer(
+                    store: store, session: session, ready: ready, waiting: unseen, focused: $typing,
+                    stops: cramped && working && cards.isEmpty ? commands : nil)
             }
         }
         .padding(.top, Space.xxs)
@@ -288,6 +290,8 @@ private struct SessionCard: View {
                 .padding(Space.s)
             }
             .scrollBounceBehavior(.basedOnSize)
+            .fadingEdges()
+            .scrollIndicatorsFlash(onAppear: true)
         }
         .background {
             ZStack {
@@ -303,13 +307,13 @@ private struct SessionCard: View {
     }
 }
 
-/// As high as its content and no higher than the limit; past that the content scrolls.
+/// As high as its content and no higher than the limit or the room; past that the content scrolls.
 private struct Capped: Layout {
     let limit: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let ideal = subviews[0].sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
-        return CGSize(width: proposal.width ?? ideal.width, height: min(ideal.height, limit))
+        return CGSize(width: proposal.width ?? ideal.width, height: min(ideal.height, limit, proposal.height ?? .infinity))
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
@@ -668,7 +672,10 @@ private struct EmptyConversation: View {
                     .multilineTextAlignment(.center)
             }
             if session?.isAgent != true, !commands.starts.isEmpty {
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: Space.xs), GridItem(.flexible())], spacing: Space.xs) {
+                // With the largest text a name needs the whole width.
+                let columns = Array(
+                    repeating: GridItem(.flexible(), spacing: Space.xs), count: typeSize.isAccessibilitySize ? 1 : 2)
+                LazyVGrid(columns: columns, spacing: Space.xs) {
                     ForEach(commands.starts) { start($0) }
                 }
             }
@@ -718,7 +725,10 @@ private struct EmptyConversation: View {
                     }
                 }
                 if command.isAlias, !agent {
-                    Text(command.hint).font(Type.monoSmall).foregroundStyle(.inkThird).lineLimit(1)
+                    // Two aliases may differ at the end only.
+                    Text(command.hint).font(Type.monoSmall).foregroundStyle(.inkThird)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                        .codeSize()
                 }
             }
         }

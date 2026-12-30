@@ -10,6 +10,7 @@ struct PaletteSheet: View {
 
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var type
     @State private var picking: PaletteCommand?
     @State private var find = ""
     /// A command went out while this list was open.
@@ -39,9 +40,9 @@ struct PaletteSheet: View {
                 if !hidden.isEmpty {
                     Section {
                         ForEach(hidden, id: \.command.id) { entry in
-                            HStack {
+                            Beside(alignment: .center) {
                                 Text(entry.command.name).foregroundStyle(.inkSecond)
-                                Spacer()
+                            } second: {
                                 Button("Show") { commands.hide(entry.command, false) }
                                     .buttonStyle(.borderless)
                                     .frame(minHeight: 44)
@@ -75,7 +76,7 @@ struct PaletteSheet: View {
                 choices(command)
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents(type.isAccessibilitySize ? [.large] : [.medium, .large])
         .presentationBackground(Color.sheet)
         .fillAlert(commands)
         // Only a command that asked for a line of text is still on its way while this is open. Once
@@ -98,23 +99,29 @@ struct PaletteSheet: View {
         } label: {
             HStack(spacing: Space.s) {
                 Image(systemName: command.symbol ?? "circle.fill")
+                    // Said here, because the list's own font grows with the text whatever the column says.
+                    .font(.body)
                     .foregroundStyle(.sageText)
                     .opacity(command.symbol == nil ? 0 : 1)
-                    .frame(width: 24)
-                Text(command.name).foregroundStyle(.ink)
-                Spacer(minLength: Space.xs)
-                if sent {
-                    ProgressView().controlSize(.small)
-                } else {
-                    if entry.pinned {
-                        Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.inkThird)
-                            .accessibilityLabel("Pinned")
+                    .iconColumn(24)
+                Beside(alignment: .center) {
+                    Text(command.name).foregroundStyle(.ink)
+                } second: {
+                    if sent {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        HStack(spacing: Space.xs) {
+                            if entry.pinned {
+                                Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.inkThird)
+                                    .accessibilityLabel("Pinned")
+                            }
+                            // What it is in the terminal, for people who know it by that.
+                            Text(command.hint).font(Type.monoSmall).codeSize().foregroundStyle(.inkThird)
+                        }
                     }
-                    // What it is in the terminal, for people who know it by that.
-                    Text(command.hint).font(Type.monoSmall).foregroundStyle(.inkThird)
-                    if case .pick = command.does {
-                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.inkThird)
-                    }
+                }
+                if !sent, case .pick = command.does {
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.inkThird)
                 }
             }
         }

@@ -50,6 +50,7 @@ struct SessionView: View {
                         .frame(minHeight: 44)
                         .accessibilityIdentifier("cancel-getting")
                 }
+                .barSize()
             }
             ZStack {
                 ConversationPane(
@@ -159,6 +160,7 @@ struct LinkNotice: View {
             case .updateApp: QuietLine(text: "Update KalaReach on this phone to connect.")
             }
         }
+        .barSize()
         .padding(.vertical, link == .connected ? 0 : Space.xxs)
         .frame(maxWidth: .infinity)
         .background(link == .connected ? Color.clear : Color.fill)
@@ -198,6 +200,7 @@ private struct SessionHeader: View {
         // On an iPad the window's own buttons stand in this corner, where they would cover Back.
         .containerCornerOffset(.leading, sizeToFit: true)
         .frame(minHeight: 52)
+        .barSize()
         .background(Color.ground)
         .hairline(.bottom)
     }
@@ -337,7 +340,6 @@ struct PaneSwitch: View {
         }
         .padding(.horizontal, 2)
         .background { Capsule().fill(Color.fill).padding(.vertical, 4) }
-        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .sensoryFeedback(.selection, trigger: pane)
     }
 }

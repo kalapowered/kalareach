@@ -14,6 +14,8 @@ struct Composer: View {
     /// The program's screen isn't there to be seen, so nothing is sent to it.
     let waiting: Bool
     @Binding var focused: Bool
+    /// What stops the work, while the row above with its Stop has made way for the field.
+    var stops: Commands? = nil
 
     @Environment(AppModel.self) private var model
     @State private var cursor = 0
@@ -47,7 +49,10 @@ struct Composer: View {
             if let offer = fileOffer { offerRow(offer) }
             if !store.files.isEmpty || !store.coming.isEmpty { chips }
             HStack(alignment: .bottom, spacing: Space.xs) {
-                addMenu
+                VStack(spacing: 0) {
+                    if let stops { stopButton(stops) }
+                    addMenu
+                }
                 HStack(alignment: .bottom, spacing: Space.xxs) {
                     MessageField(
                         text: $store.draft, cursor: $cursor, focused: $focused, placeholder: placeholder,
@@ -63,17 +68,12 @@ struct Composer: View {
                 }
             }
             if twoButtons {
-                HStack(spacing: Space.xs) {
-                    Button("Interrupt and send") {
-                        model.interrupt(store.ref)
-                        send(.now)
-                    }
-                    .buttonStyle(CapsuleStyle(kind: .quiet, height: 44))
-                    .accessibilityIdentifier("send-now")
-                    Button("Add to queue") { send(.queue) }
-                        .buttonStyle(CapsuleStyle(kind: .primary, height: 44))
-                        .accessibilityIdentifier("send-queue")
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Space.xs) { sends(wide: true, alike: true) }
+                    HStack(spacing: Space.xs) { sends(wide: false) }
+                    VStack(spacing: Space.xs) { sends(wide: true) }
                 }
+                .barSize()
             }
         }
         .padding(.horizontal, Space.s)
@@ -105,6 +105,30 @@ struct Composer: View {
         }
     }
 
+    /// Side by side they are as wide as each other. Where half the phone is too narrow for the first,
+    /// it is as wide as its words.
+    @ViewBuilder
+    private func sends(wide: Bool, alike: Bool = false) -> some View {
+        Button {
+            model.interrupt(store.ref)
+            send(.now)
+        } label: {
+            Text("Interrupt and send")
+        }
+        .buttonStyle(CapsuleStyle(kind: .quiet, height: 44, wide: wide))
+        .layoutPriority(alike ? 0 : 1)
+        .accessibilityIdentifier("send-now")
+        Button { send(.queue) } label: {
+            // The longer words, unseen, so that both fit only where half the width holds them.
+            ZStack {
+                if alike { Text("Interrupt and send").hidden() }
+                Text("Add to queue")
+            }
+        }
+        .buttonStyle(CapsuleStyle(kind: .primary, height: 44))
+        .accessibilityIdentifier("send-queue")
+    }
+
     private func send(_ when: When) {
         if let why = store.send(when: when, to: session) { model.problem = why }
     }
@@ -127,6 +151,24 @@ struct Composer: View {
         }
         .accessibilityLabel("Attach a picture or file")
         .accessibilityIdentifier("attach")
+    }
+
+    /// Over the plus, where a field of two lines leaves room.
+    private func stopButton(_ commands: Commands) -> some View {
+        Button(action: commands.stop) {
+            Image(systemName: "stop.fill")
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(.ink)
+                .frame(width: 36, height: 36)
+                .background(Color.fillStrong, in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle(scale: 0.92))
+        .disabled(commands.stopping)
+        .opacity(commands.stopping ? 0.4 : 1)
+        .accessibilityLabel("Stop")
+        .accessibilityIdentifier("stop")
     }
 
     private var sendButton: some View {
@@ -175,6 +217,7 @@ struct Composer: View {
             }
         }
         .scrollIndicators(.hidden)
+        .barSize()
         .padding(.leading, 52)
     }
 
@@ -214,6 +257,7 @@ struct Composer: View {
             }
         }
         .scrollIndicators(.hidden)
+        .barSize()
         .padding(.leading, 52)
     }
 }
