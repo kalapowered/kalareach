@@ -298,6 +298,14 @@ jobs:
       # out unless asked, and then what the messages say.
       - run: gitleaks git . --redact --no-banner --log-opts="--all --diff-merges=first-parent --text"
       - run: git log --all --format=%B | gitleaks stdin --redact --no-banner
+      # What `kr licences` and the iPhone app say about the work of others in them.
+      - run: |
+          scripts/kr-licences.py
+          apps/ios/licences.py
+          git diff --exit-code --stat -- crates/kr/licences.txt apps/ios/Resources/Licences.txt || {
+              echo "Run scripts/kr-licences.py and apps/ios/licences.py, and commit what they change."
+              exit 1
+          }
       - run: cargo-deny check
       - run: cargo-deny --manifest-path crates/kr-wire/Cargo.toml --config crates/kr-wire/deny.toml check licenses
       - run: cargo-deny --manifest-path plugins/Cargo.toml check
