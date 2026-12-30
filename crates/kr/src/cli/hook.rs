@@ -28,6 +28,7 @@ pub fn run(args: &[String]) -> ExitCode {
 }
 
 fn pass_on(args: &[String]) -> Option<()> {
+    let since = now();
     let agent = args.first()?.clone();
     // Outside a session there is nothing to tell.
     let session = std::env::var("KR_SESSION").ok()?;
@@ -38,7 +39,7 @@ fn pass_on(args: &[String]) -> Option<()> {
     let plugin = plugins::with_id(&agent);
     let (step, about) = match plugin.as_ref().and_then(|plugin| plugin.hooks.as_ref()) {
         Some(rules) => {
-            let (step, about) = hook_rules::read(rules, &id, &event, now())?;
+            let (step, about) = hook_rules::read(rules, &id, &event, since)?;
             (step, Some(Box::new(about)))
         }
         None => (Step::Pass { wait: true, then: None }, None),
