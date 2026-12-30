@@ -332,6 +332,7 @@ async fn computer(
                         record.unsure = false;
                     }
                 });
+                super::tell(shared);
             }
             drop(connect);
             super::let_in_again(shared, id);
@@ -356,6 +357,7 @@ async fn computer(
                     model.machines.retain(|record| record.machine.id != id);
                     model.machines.extend(before);
                 });
+                super::tell(shared);
             }
             Err(match error {
                 _ if full => {

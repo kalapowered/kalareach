@@ -213,6 +213,8 @@ impl Core {
         self.on_runtime(async move {
             account::removed_here(&shared, &machine);
             shared.remove_machine(&machine)?;
+            // The account page no longer has it as added.
+            account::tell(&shared);
             push::forget(&shared, &machine).await;
             Ok(())
         })

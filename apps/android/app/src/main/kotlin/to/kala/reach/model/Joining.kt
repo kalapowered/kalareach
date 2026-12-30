@@ -46,7 +46,14 @@ val AppModel.hasOlderPhone get() = account.hasOlderPhone
 
 /** A computer or a newer phone that joined rises by itself, once. */
 fun AppModel.offerIfNew() {
-    if (join != null) return
+    join?.let { shown ->
+        // A pairing that was still being checked turned out to have worked: nothing is left to offer.
+        val kind = shown.kind
+        if (shown.offered && shown != started && kind is JoinKind.Computer &&
+            account.devices.any { it.id == kind.device.id && it.here }
+        ) join = null
+        return
+    }
     // Before anything else: nothing that came with it is used until this is answered.
     if (account.letIn != null) {
         join = JoinRequest(JoinKind.LetIn)

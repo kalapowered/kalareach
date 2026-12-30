@@ -445,6 +445,7 @@ impl Shared {
         }
         // Now, and not with the next save: the system may end the app before that.
         self.save_outbox();
+        account::tell(self);
     }
 
     // What machines say.
@@ -545,6 +546,9 @@ impl Shared {
         }
         // A pairing whose last step got no answer turns out to have happened: it gets its pass.
         // An updated `kr` may have to hear the person's choice about notifications again.
+        if confirmed {
+            account::tell(self);
+        }
         if confirmed || updated {
             push::retry(self);
         }

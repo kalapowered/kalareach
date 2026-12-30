@@ -106,7 +106,9 @@ pub(super) fn card(shared: &Shared) -> AccountCard {
             let computer = device.kind == "machine";
             let here = if computer {
                 let found = model.machines.iter().find(|record| record.machine.id == device.key);
-                found.is_some_and(|record| !record.removed)
+                // One that hasn't said yet that it has this phone isn't added yet: a comparison
+                // is written down before it ends.
+                found.is_some_and(|record| !record.removed && !record.unsure)
             } else {
                 written.mine.iter().any(|phone| phone.key == device.key)
             };

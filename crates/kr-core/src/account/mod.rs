@@ -225,8 +225,9 @@ fn change(shared: &Shared, change: impl FnOnce(&mut Written)) -> bool {
 }
 
 pub(crate) fn tell(shared: &Shared) {
-    let card = card::card(shared);
+    // Held while the card is made, so that an older card isn't posted after a newer one.
     let mut watchers = lock(&shared.account.watchers);
+    let card = card::card(shared);
     watchers.retain(|watcher| watcher.strong_count() > 0);
     for watcher in watchers.iter().filter_map(Weak::upgrade) {
         watcher.post(AccountNews(card.clone()));

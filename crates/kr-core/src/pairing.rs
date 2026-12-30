@@ -107,6 +107,7 @@ pub(crate) async fn pair(
                     model.machines.retain(|record| record.machine.id != id);
                     model.machines.extend(before);
                 });
+                account::tell(&shared);
             }
             let text = error.to_string();
             Err(match error {
