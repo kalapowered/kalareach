@@ -108,6 +108,8 @@ fn prompt(window: &mut Terminal) {
 
 /// The key that sets the line aside, as `kr main` sends it.
 const SET_ASIDE: &[u8] = b"\x1b[135;0;0;1;0;1_\x1b[135;0;0;0;0;1_";
+/// And the one that throws away what was typed at this prompt.
+const WIPE: &[u8] = b"\x1b[134;0;0;1;0;1_\x1b[134;0;0;0;0;1_";
 
 fn check(shell: &Path) {
     let machine = Machine::start();
@@ -138,7 +140,7 @@ fn check(shell: &Path) {
     phone.until(&format!("\x1b]133;C;cmdline_url=cmd%20%2Fc%20exit%203;aid={session}\x07"));
     phone.until(&format!("\x1b]133;D;3;aid={session}\x07"));
     phone.until(&format!("\x1b]133;A;aid={session}\x07"));
-    phone.until(&format!("\x1b]133;B;aid={session};aside=1\x07"));
+    phone.until(&format!("\x1b]133;B;aid={session};aside=1;wipe=1\x07"));
     phone.type_in(b"cd C:\\Windows\r");
     phone.until("/C%3A/Windows\x07");
 
@@ -148,16 +150,16 @@ fn check(shell: &Path) {
     let run = format!("-c '. {}; ''mod='' + [bool](Get-Module PSReadLine)'\r", start.display());
     phone.type_in(format!("{inner} {run}").as_bytes());
     phone.until("mod=False");
-    phone.until(&format!("\x1b]133;B;aid={session};aside=1\x07"));
+    phone.until(&format!("\x1b]133;B;aid={session};aside=1;wipe=1\x07"));
     phone.type_in(format!("{inner} -NoExit {run}").as_bytes());
     phone.until("mod=True");
-    phone.until(&format!("\x1b]133;B;aid={session};aside=1\x07"));
+    phone.until(&format!("\x1b]133;B;aid={session};aside=1;wipe=1\x07"));
     phone.type_in(b"echo inner\r");
     phone.until(&format!("\x1b]133;C;cmdline_url=echo%20inner;aid={session}\x07"));
-    phone.until(&format!("\x1b]133;B;aid={session};aside=1\x07"));
+    phone.until(&format!("\x1b]133;B;aid={session};aside=1;wipe=1\x07"));
     phone.type_in(b"exit\r");
     phone.until(&format!("\x1b]133;D;0;aid={session}\x07"));
-    phone.until(&format!("\x1b]133;B;aid={session};aside=1\x07"));
+    phone.until(&format!("\x1b]133;B;aid={session};aside=1;wipe=1\x07"));
 
     // A half-typed line makes way for a command from the phone, and comes back after it.
     phone.type_in(b"'ha' + 'lf'");
@@ -166,8 +168,13 @@ fn check(shell: &Path) {
     phone.until(&format!("\x1b]133;S;aid={session}\x07"));
     phone.type_in(b"'from' + 'phone'\r");
     phone.until("fromphone");
-    phone.until(&format!("\x1b]133;B;aid={session};aside=1\x07"));
+    phone.until(&format!("\x1b]133;B;aid={session};aside=1;wipe=1\x07"));
     std::thread::sleep(Duration::from_secs(2));
+    // A Stop takes back what the phone was typing there, and leaves that line.
+    phone.type_in(b" + 'more");
+    std::thread::sleep(Duration::from_secs(1));
+    phone.type_in(WIPE);
+    phone.until(&format!("\x1b]133;W;aid={session}\x07"));
     phone.type_in(b"\r");
     phone.until(&format!("\x1b]133;D;0;aid={session}\x07"));
     assert!(phone.seen[..phone.matched].contains("half\r\n"), "{:?}", phone.seen);
@@ -273,7 +280,7 @@ fn vi_keys(machine: &Machine, shell: &Path, load: &str) {
     let mut phone = Watcher::of(&root, &session);
     phone.type_in(b"'be' + 'fore'\r");
     phone.until(&format!("\x1b]133;D;0;aid={session}\x07"));
-    phone.until(&format!("\x1b]133;B;aid={session};aside=1\x07"));
+    phone.until(&format!("\x1b]133;B;aid={session};aside=1;wipe=1\x07"));
     phone.type_in(b"'ha' + 'lf'");
     // By itself, as from a keyboard: inside other text it is no key on Windows.
     std::thread::sleep(Duration::from_secs(1));
@@ -285,7 +292,15 @@ fn vi_keys(machine: &Machine, shell: &Path, load: &str) {
     phone.until("133;C;cmdline_url=");
     phone.until("fromphone");
     phone.until(&format!("\x1b]133;D;0;aid={session}\x07"));
-    phone.until(&format!("\x1b]133;B;aid={session};aside=1\x07"));
+    phone.until(&format!("\x1b]133;B;aid={session};aside=1;wipe=1\x07"));
+    std::thread::sleep(Duration::from_secs(2));
+    phone.type_in(b"\x1b");
+    std::thread::sleep(Duration::from_secs(1));
+    phone.type_in(WIPE);
+    phone.until(&format!("\x1b]133;W;aid={session}\x07"));
+    phone.type_in(b"\r");
+    phone.until("half\r\n");
+    phone.until(&format!("\x1b]133;B;aid={session};aside=1;wipe=1\x07"));
     phone.type_in(SET_ASIDE);
     phone.until(&format!("\x1b]133;S;aid={session}\x07"));
     phone.type_in(b"exit 0\r");

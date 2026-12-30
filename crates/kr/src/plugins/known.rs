@@ -5,7 +5,7 @@
 
 use super::args::{Args, hold, holds};
 use super::{Plugin, all, for_command};
-use crate::system::{Program, own_args, plain_name, program_meant, program_name};
+use crate::system::{Program, own_args, plain_name, program, program_meant, program_name};
 use kr_plugin_api::manifest::{Role, When};
 use std::path::Path;
 use std::sync::Arc;
@@ -35,6 +35,11 @@ pub fn called(name: &str) -> Option<String> {
 /// A shell, by the name of what runs. A program that took a shell's place with `exec` is none.
 pub fn is_shell(name: &str) -> bool {
     for_shell(name).is_some()
+}
+
+/// Whether the program in front, by its process group, is a shell.
+pub fn runs_shell(front: u32) -> bool {
+    program(front).is_some_and(|program| is_shell(&program.name))
 }
 
 /// The plugin of the shell of this name.

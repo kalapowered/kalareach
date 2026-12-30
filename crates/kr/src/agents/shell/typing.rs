@@ -10,7 +10,6 @@ use crate::agents;
 use crate::hold::{Closed, Desk, TypedIf};
 use crate::hub::{Cx, Done};
 use crate::plugins;
-use crate::system;
 use crate::term::View;
 use kr_wire::{Got, Why};
 use std::time::Duration;
@@ -23,7 +22,7 @@ const AGAIN: Duration = Duration::from_millis(700);
 const ANSWERS: Duration = Duration::from_secs(2);
 /// A shell reads the key only once its prompt is there, and some prompts look at a large repository
 /// first. Both times above begin then.
-const DRAWS: Duration = Duration::from_secs(30);
+pub(super) const DRAWS: Duration = Duration::from_secs(30);
 
 const IN_THE_WAY: &str = "Nothing was sent, because something half-typed stands at the prompt. Open \
                           Terminal to see it.";
@@ -67,8 +66,7 @@ pub(super) struct Asking {
 
 impl Shell {
     /// Types a line at the prompt, or behind the one that is about to be typed there.
-    pub(super) async fn type_at_prompt(&mut self, cx: &Cx, line: Typing) {
-        let Some(mut line) = self.after_half(cx, line) else { return };
+    pub(super) async fn type_at_prompt(&mut self, cx: &Cx, mut line: Typing) {
         // Asked for first, so that nothing half-typed is put aside for a line that can't be typed.
         let reads = self.reads();
         match agents::with_files(&line.text, &line.files, |file| reads.quote(file)) {
@@ -89,8 +87,7 @@ impl Shell {
         let key = reads.aside_keys();
         // A program that the shell runs to pick something has no such key. And a shell that an
         // earlier version set up doesn't answer it: remove `asides` once none of those is open.
-        let shell = |pid| system::program(pid).is_some_and(|it| plugins::is_shell(&it.name));
-        if self.asides == Some(false) || !cx.program().is_none_or(shell) {
+        if self.asides == Some(false) || !cx.program().is_none_or(plugins::runs_shell) {
             return self.type_line(cx, line, &key, None).await;
         }
         let (since, before) = (Instant::now(), cx.desk());
@@ -117,20 +114,19 @@ impl Shell {
     /// Somebody types in a phone's Terminal. What came before the key makes way with the rest, but
     /// what comes from there on would stand in front of the line, or go with a Ctrl-C of ours.
     pub fn typed_beside(&mut self) {
-        self.not_behind(TYPED);
+        (self.wipe, self.theirs) = (None, true);
         self.not_typed(TYPED);
     }
 
     /// The main process ends, and the next one knows nothing of this line.
     pub fn restarts(&mut self) {
-        self.not_behind(RESTARTS);
         self.not_typed(RESTARTS);
     }
 
-    /// When to look again at what the shell says to the key, or to Ctrl-C.
+    /// When to look again at what the shell says to one of our keys.
     pub fn answers_by(&self) -> Option<Instant> {
         let asked = self.asking.as_ref().map(|asking| asking.since + self.patience());
-        asked.into_iter().chain(self.clears_at()).min()
+        asked.into_iter().chain(self.wipes_at()).min()
     }
 
     /// How long the shell has for its answer from `since` on.
@@ -152,7 +148,7 @@ impl Shell {
 
     /// Types what waits for the shell's word once that has come, and gives it back if it doesn't.
     pub async fn go_on(&mut self, cx: &Cx, view: &View) {
-        self.clear_half(cx).await;
+        self.type_wipe(cx).await;
         let (key, patience) = (self.reads().aside_keys(), self.patience());
         let Some(asking) = &mut self.asking else { return };
         let said = match asking.said.take() {
@@ -202,6 +198,10 @@ impl Shell {
             Of::Row(id) if !cx.queued(SHELL_LINES).contains(id) || cx.stops_now() => return,
             Of::Row(id) => cx.waiting(id),
         };
+        if self.run.is_some() {
+            // A program reads by itself since the Stop, and this mustn't be thrown away.
+            self.wipe = None;
+        }
         let reads = self.reads();
         let was_ready = self.ready;
         let starts = self.run.is_none() && self.marked && self.unrun.is_none();

@@ -46,6 +46,7 @@ use crate::hold::{Client, Desk};
 use crate::link::Link;
 use crate::plugins;
 use crate::system;
+use kr_hold::holder::stops;
 use kr_wire::{
     Ask, AskWhat, Call, Event, Got, InstalledApp, Item, Machine, ScreenText, Session, SessionKind,
     SessionState, TermSize, What,
@@ -1023,9 +1024,21 @@ impl Hub {
     /// A phone typed into this session.
     /// `stops`: it was Ctrl-C or its like, asked for at this time.
     pub fn typed_on_a_phone(&self, session: &str, stops: Option<Instant>) {
+        self.typed(session, stops, false);
+    }
+
+    /// Somebody types in a phone's Terminal, which goes in beside everything else.
+    pub fn typed_in_terminal(&self, session: &str, bytes: &[u8]) {
+        // Of all keys only Ctrl-C has a shell drop what stands at its prompt.
+        self.typed(session, stops(bytes).then(Instant::now), bytes != b"\x03");
+    }
+
+    fn typed(&self, session: &str, stops: Option<Instant>, keys: bool) {
         self.live(session, |live| {
             live.phone_typed = now();
             live.phone_stopped |= stops.is_some();
+            // What came before it is dropped with the rest.
+            live.phone_keys = keys || live.phone_keys && stops.is_none();
             live.stopped = live.stopped.max(stops);
             if let Some(hold) = live.hold.as_ref().filter(|_| stops.is_some()) {
                 hold.drop_waiting();
@@ -1036,12 +1049,6 @@ impl Hub {
                 self.list.notify_one();
             }
         });
-    }
-
-    /// Somebody types in a phone's Terminal, which goes in beside everything else.
-    pub fn typed_in_terminal(&self, session: &str, stops: Option<Instant>) {
-        self.live(session, |live| live.phone_keys = true);
-        self.typed_on_a_phone(session, stops);
     }
 
     fn phone_typed(&self, session: &str) -> u64 {

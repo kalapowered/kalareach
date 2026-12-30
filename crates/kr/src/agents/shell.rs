@@ -5,12 +5,12 @@
 //! A command starts only at the mark for it, so a prompt that redraws adds nothing.
 
 mod files;
-mod half;
 pub(super) mod links;
 mod palette;
 mod run;
 mod typing;
 mod waiting;
+mod wipe;
 use typing::{Of, Typing, answer};
 pub use waiting::{Reader, SHELL_LINES, Told};
 
@@ -52,6 +52,8 @@ pub struct Shell {
     marked: bool,
     /// It answers that with a mark. Once it is known.
     asides: Option<bool>,
+    /// It has a key that throws away what was typed at its prompt.
+    wipes: bool,
     /// It shows that a line goes on, and can't put aside what it has of that.
     goes_on: bool,
     /// Lines that wait for that mark.
@@ -66,7 +68,9 @@ pub struct Shell {
     paste: bool,
     app_cursor: bool,
     unrun: Option<Unrun>,
-    half: Option<half::Half>,
+    wipe: Option<wipe::Wipe>,
+    /// Somebody has typed by hand since the last command started.
+    theirs: bool,
     /// The last command has ended, and the shell hasn't begun to draw its prompt yet.
     between: bool,
     /// Its line editor reads at that prompt.
@@ -94,6 +98,9 @@ pub struct Shell {
 struct Stash {
     marked: bool,
     asides: Option<bool>,
+    wipes: bool,
+    /// The prompt is still to be cleaned after a Stop.
+    wiping: bool,
     goes_on: bool,
     ready: bool,
     folder: String,
@@ -188,8 +195,8 @@ impl Shell {
             let before = &bytes[next..place(marked.from).max(next)];
             match &marked.mark {
                 Mark::Started { line } => {
-                    self.goes_on = false;
-                    self.not_behind(typing::STARTED);
+                    (self.goes_on, self.theirs) = (false, false);
+                    self.wipes_later();
                     (self.unrun, self.between, self.ready) = (None, false, false);
                     self.not_typed(typing::STARTED);
                     self.waiting.prompted = None;
@@ -213,7 +220,7 @@ impl Shell {
                     apps::look_again();
                 }
                 Mark::Prompt => {
-                    self.half_way_prompt();
+                    self.wipes_at_prompt();
                     self.add(cx, before, cols);
                     (self.between, self.goes_on) = (false, false);
                     // A line that the shell couldn't read runs nothing, so there is no item of it.
@@ -230,18 +237,27 @@ impl Shell {
                     self.ready = false;
                     self.waiting.typed = None;
                     self.waiting.prompted = Some(Instant::now());
-                    // A prompt while a command is open: another shell has taken this one's place,
-                    // and what waits was not written for it.
-                    if self.run.is_some() {
+                    // A prompt while a command is open: the mark for its end was lost to a Ctrl-C. Or
+                    // another shell has taken this one's place, and what waits was not written for it.
+                    let stopped = self.wipe.is_some();
+                    if self.run.is_some() && !stopped {
                         self.hold_waiting(cx);
                     }
-                    self.end(cx, None);
+                    self.end(cx, stopped.then_some(130));
                     cx.commands(self.palette(cx));
                 }
-                Mark::Ready { asides } => {
+                Mark::Ready { asides, wipes } => {
                     self.reads_key();
                     (self.marked, self.ready, self.asides) = (true, true, Some(*asides));
-                    self.goes_on = false;
+                    (self.wipes, self.goes_on, self.between) = (*wipes, false, false);
+                    if !self.wipes {
+                        // Another shell, from before.
+                        self.wipe = None;
+                    }
+                    continue;
+                }
+                Mark::Wiped => {
+                    self.wiped();
                     continue;
                 }
                 Mark::GoesOn => {
@@ -383,13 +399,17 @@ impl Shell {
 
     /// Somebody else types at the prompt now, and what stands there is theirs. `stops`: they drop it.
     pub fn taken_over(&mut self, stops: bool) {
-        self.half_way(stops);
+        self.theirs |= !stops;
         if self.unrun.take().is_some() {
             // The shell reads on, and needn't draw a new prompt. bash does once it has dropped a line
             // that went on.
             self.ready = !self.goes_on;
         }
         self.goes_on &= !stops;
+        self.wipe = None;
+        if stops {
+            self.wipe_after_stop();
+        }
         self.not_typed(typing::TYPED);
     }
 
@@ -574,15 +594,15 @@ impl Shell {
         if self.run.is_some() || !self.marked && !first {
             return self.type_line(cx, line, b"", None).await;
         }
-        let early = match &self.unrun {
-            _ if first => true,
-            // The shell still has the line before this one, which this isn't the rest of. Where
-            // something was put aside, it comes back in between.
-            Some(before) => !before.more,
-            // It draws the prompt. One that an earlier version set up may not have told of that:
-            // see `asides`.
-            None => self.between || self.asides != Some(false) && !self.ready && !self.goes_on,
-        };
+        let early = self.wipe.is_some()
+            || match &self.unrun {
+                // The shell still has the line before this one, which this isn't the rest of. Where
+                // something was put aside, it comes back in between.
+                Some(before) => !before.more,
+                // It draws the prompt. One that an earlier version set up may not have told of that:
+                // see `asides`.
+                None => self.between || self.asides != Some(false) && !self.ready && !self.goes_on,
+            };
         match line {
             Typing { text, files, of: Of::Phone(done), .. } if early => {
                 self.say_later(cx, None, false, &text, &files, done);
@@ -667,6 +687,10 @@ impl Shell {
             | "shell/tab" | "shell/escape"
                 if self.run.is_none() && self.marked =>
             {
+                if self.theirs {
+                    // Nothing was stopped, and they go on typing.
+                    self.wipe = None;
+                }
                 agents::no(Why::NotNow, "That command has ended.")
             }
             "shell/up" | "shell/down" | "shell/tab" | "shell/escape" => {
@@ -719,6 +743,8 @@ impl Shell {
         serde_json::to_vec(&Stash {
             marked: self.marked,
             asides: self.asides,
+            wipes: self.wipes,
+            wiping: self.wipe.is_some(),
             goes_on: self.goes_on,
             ready: self.ready,
             folder: self.folder.clone(),
@@ -736,6 +762,7 @@ impl Shell {
     pub fn restore(&mut self, cx: &Cx, blob: &[u8]) {
         let Ok(stash) = serde_json::from_slice::<Stash>(blob) else { return };
         (self.marked, self.goes_on, self.ready) = (stash.marked, stash.goes_on, stash.ready);
+        self.wipes = stash.wipes;
         // An earlier version said nothing of it. See `type_at_prompt`.
         self.asides = Some(stash.asides.unwrap_or_default());
         if self.marked && !self.ready {
@@ -752,7 +779,12 @@ impl Shell {
         if let Some(line) = stash.offered {
             self.cut_off(cx, &line);
         }
-        let Some(saved) = stash.run else { return };
+        let Some(saved) = stash.run else {
+            if stash.wiping {
+                self.wipe_after_stop();
+            }
+            return;
+        };
         let mut output = run::Output::new(saved.cols);
         output.raw = BASE64.decode(saved.raw.as_bytes()).unwrap_or_default();
         output.trimmed = saved.trimmed;
@@ -766,6 +798,9 @@ impl Shell {
         let now = Instant::now();
         command.since = now.checked_sub(Duration::from_millis(saved.ran)).unwrap_or(now);
         self.run = Some(run::Run::start(cx, command));
+        if stash.wiping {
+            self.wipe_after_stop();
+        }
     }
 }
 

@@ -10,6 +10,7 @@ use crate::agents::{self, NAME_THE_FILE, unnamed};
 use crate::hold;
 use crate::hub::{Cx, Done, Mail, Queued, now};
 use crate::link::file_ref;
+use crate::plugins::runs_shell;
 use kr_wire::{What, Why};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -154,11 +155,6 @@ impl Waiting {
         }
     }
 
-    /// A line is on its way into the shell itself.
-    pub fn goes_to_shell(&self) -> bool {
-        self.offered.as_ref().is_some_and(|offered| offered.reader.shell && !offered.ran)
-    }
-
     fn listens(&mut self, reader: Reader) -> bool {
         if reader.rests {
             self.deaf = Some((reader.front, false));
@@ -193,10 +189,13 @@ impl Shell {
         // Whoever sent it need not wait for the program: Stop must not queue up behind this.
         self.waiting.unsaved.get_or_insert_default().push(done);
         let free = self.waiting.offered.is_none();
-        // Before its first mark the shell isn't at its prompt, and its start file may ask anything.
-        let behind = self.marked && !cx.queued(SHELL_LINES).is_empty();
-        let mut listens =
-            |reader: &Reader| self.waiting.listens(*reader) && reader.takes(text, behind);
+        let behind = !cx.queued(SHELL_LINES).is_empty();
+        // Just after a Stop a shell is on its way to its prompt, which throws away what stands there.
+        let mut listens = |reader: &Reader| {
+            self.waiting.listens(*reader)
+                && reader.takes(text, behind)
+                && (reader.asks || !self.ends() || !(reader.shell || runs_shell(reader.program)))
+        };
         match reader.filter(|reader| free && listens(reader)) {
             Some(reader) if reader.blind => {
                 show(cx, &line);
@@ -450,7 +449,7 @@ impl Shell {
             .unrun
             .as_ref()
             .is_some_and(|line| line.more && line.since.elapsed() >= LATE_EDITOR);
-        let held = self.unrun.is_some() && !goes_on || self.asking.is_some() || self.half.is_some();
+        let held = self.unrun.is_some() && !goes_on || self.asking.is_some() || self.wipe.is_some();
         let busy = self.run.is_some() || held || self.waiting.offered.is_some();
         let late = self.waiting.prompted.is_some_and(|at| at.elapsed() >= LATE_EDITOR);
         // Without our lines it never says that it is at its prompt.

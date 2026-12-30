@@ -13,15 +13,18 @@ pub enum Mark {
     /// The shell is about to draw its prompt (OSC 133 A).
     Prompt,
     /// The prompt is there and the person can type (OSC 133 B). `asides`: this shell says when it
-    /// has put aside what stands there.
+    /// has put aside what stands there. `wipes`: and when it has thrown it away.
     Ready {
         asides: bool,
+        wipes: bool,
     },
     /// The shell waits for the rest of a line, and can't put aside what it has of it (OSC 133 P with
     /// `k=s`, or B with `more=1`).
     GoesOn,
     /// The shell has put aside what stood at its prompt, for a line from a phone (OSC 133 S).
     Aside,
+    /// The shell has thrown away what was typed at its prompt, after a Stop from a phone (OSC 133 W).
+    Wiped,
     /// A command starts, with its line if the shell gave it (OSC 133 C).
     Started {
         line: Option<String>,
@@ -83,6 +86,7 @@ pub fn shell(osc: &str) -> Option<ShellMark<'_>> {
     let mut again = false;
     let mut silent = false;
     let mut asides = false;
+    let mut wipes = false;
     let mut typed = false;
     let mut ps1 = false;
     let mut more = false;
@@ -94,6 +98,7 @@ pub fn shell(osc: &str) -> Option<ShellMark<'_>> {
             Some(("again", _)) => again = true,
             Some(("said", _)) => silent = true,
             Some(("aside", _)) => asides = true,
+            Some(("wipe", _)) => wipes = true,
             Some(("typed", _)) => typed = true,
             Some(("ps1", value)) => ps1 = value == "1",
             Some(("more", _)) => more = true,
@@ -109,9 +114,10 @@ pub fn shell(osc: &str) -> Option<ShellMark<'_>> {
     }
     let mark = match letter {
         "A" => Mark::Prompt,
-        "B" if !more => Mark::Ready { asides },
+        "B" if !more => Mark::Ready { asides, wipes },
         "B" | "P" if more => Mark::GoesOn,
         "S" => Mark::Aside,
+        "W" => Mark::Wiped,
         "C" => Mark::Started { line },
         "D" => Mark::Ended { exit },
         "E" => Mark::OutputOver,

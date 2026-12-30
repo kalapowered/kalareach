@@ -358,7 +358,7 @@ fn marks_split_over_reads_and_from_elsewhere() {
         \x1b]133;D;130;aid=here\x1b\\\x1b]7;file://here/Users/me/My%20Things\x07";
     let expected = [
         Mark::Prompt,
-        Mark::Ready { asides: false },
+        Mark::Ready { asides: false, wipes: false },
         Mark::Started { line: Some("ssh box \"x;y\"".into()) },
         Mark::Ended { exit: Some(130) },
         Mark::Folder("/Users/me/My Things".into()),
@@ -418,7 +418,7 @@ fn knows_whether_something_stands_at_the_prompt() {
         view.output(b"above\r\n\x1b]133;A;aid=here\x07~/work $ ");
         assert!(!view.at_prompt());
         let marks = view.output(b"\x1b]133;B;aid=here;aside=1\x07");
-        assert_eq!(marks[0].mark, Mark::Ready { asides: true });
+        assert_eq!(marks[0].mark, Mark::Ready { asides: true, wipes: false });
         assert!(view.at_prompt());
         view.output("half 名".as_bytes());
         assert!(!view.at_prompt());
@@ -451,7 +451,7 @@ fn bash_says_where_a_line_goes_on_and_where_a_command_is_over() {
         view.output(bytes.as_bytes()).into_iter().map(|marked| marked.mark).collect()
     };
     let mut view = View::new(SIZE, 0, "here");
-    let ready = || Mark::Ready { asides: true };
+    let ready = || Mark::Ready { asides: true, wipes: false };
     let first = "\x1b]133;A;aid=here\x07$ \x1b]133;B;aid=here;aside=1;ps1=1\x07";
     assert_eq!(marks(&mut view, first), [Mark::Prompt, ready()]);
     assert_eq!(marks(&mut view, "echo \\\r\n\x1b]133;P;k=s;aid=here\x07> "), [Mark::GoesOn]);

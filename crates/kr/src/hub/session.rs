@@ -656,6 +656,19 @@ impl Cx {
         self.hold.info().await.map_or(true, |info| system::line_mode(&info.tty))
     }
 
+    /// Whether a shell reads key by key at this moment, as its line editor does: not while it runs
+    /// something or draws its prompt. Also false where somebody has typed and the session's task has
+    /// not heard of it yet.
+    pub async fn edits(&self) -> bool {
+        let Ok(info) = self.hold.info().await else { return false };
+        let typed = self.hub.live(&self.session, |live| live.phone_keys || live.phone_stopped);
+        if typed != Some(false) || info.desk.typed > self.desk().typed {
+            return false;
+        }
+        let shell = info.front == 0 || info.front == info.shell || plugins::runs_shell(info.front);
+        shell && (cfg!(windows) || !system::line_mode(&info.tty))
+    }
+
     /// Types these bytes for one program, and only while it is the one that reads: false once it
     /// isn't, and then nothing of them is left for what comes after it.
     pub async fn type_to(&self, program: u32, bytes: &[u8]) -> Result<bool, hold::Closed> {
@@ -1284,6 +1297,7 @@ impl Task {
                 }
                 Mark::OutputOver
                 | Mark::Aside
+                | Mark::Wiped
                 | Mark::GoesOn
                 | Mark::Title(_)
                 | Mark::Bell
@@ -1598,7 +1612,8 @@ impl Task {
             self.shell.hold_waiting(&self.cx);
             self.shell.taken_over(true);
             self.waits.overtaken();
-        } else if keys && let Front::Shell(shell) = &mut self.shell {
+        }
+        if keys && let Front::Shell(shell) = &mut self.shell {
             shell.typed_beside();
         }
     }

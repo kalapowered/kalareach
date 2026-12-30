@@ -149,12 +149,21 @@ impl Shell {
     /// Typed at its prompt, this puts what is on the line aside until the next prompt. No keyboard
     /// has the key.
     pub fn aside_keys(&self) -> Vec<u8> {
+        self.keys(|facts| &facts.aside_keys)
+    }
+
+    /// Typed at its prompt after a Stop, this throws away what was typed there.
+    pub fn wipe_keys(&self) -> Vec<u8> {
+        self.keys(|facts| &facts.wipe_keys)
+    }
+
+    fn keys(&self, of: impl Fn(&Facts) -> &BTreeMap<String, String>) -> Vec<u8> {
         let system = match plugins::here() {
             Os::Mac => "mac",
             Os::Linux => "linux",
             Os::Windows => "windows",
         };
-        let keys = |facts: &Facts| facts.aside_keys.get(system).cloned();
+        let keys = |facts: &Facts| of(facts).get(system).cloned();
         let usual = || keys(usual()?.shell.as_ref()?);
         keys(self.facts()).or_else(usual).unwrap_or_default().into_bytes()
     }

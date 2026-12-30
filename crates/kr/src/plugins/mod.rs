@@ -25,7 +25,7 @@ pub use keys::bytes as key_bytes;
 pub use known::is_picker;
 pub use known::{
     around, called, command_name, for_shell, in_package, is_pager, is_shell, led,
-    named_after_agent, panes_of, script_of, shows, slow, stays, waits,
+    named_after_agent, panes_of, runs_shell, script_of, shows, slow, stays, waits,
 };
 pub use module::Module;
 

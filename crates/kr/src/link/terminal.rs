@@ -17,7 +17,6 @@ use super::phones::Caller;
 use super::stream::failure;
 use crate::hold::{Client, From, News, Screen};
 use crate::hub::Hub;
-use kr_hold::holder::stops;
 use kr_net::iroh::endpoint::{Connection, SendStream};
 use kr_net::{Frames, send, send_term};
 use kr_wire::term::{self, Term};
@@ -127,7 +126,7 @@ pub async fn run(
     let typed = {
         let (hub, session) = (hub.clone(), session.clone());
         move |bytes: &[u8]| {
-            hub.typed_in_terminal(&session, stops(bytes).then(Instant::now));
+            hub.typed_in_terminal(&session, bytes);
         }
     };
     let typing = tokio::spawn(type_in(from, client, seen, typed));

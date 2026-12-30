@@ -2778,6 +2778,9 @@ async fn what_was_sent_before_a_stop_does_not_run_after_it() {
     shell.shows("KeyboardInterrupt").await;
     // A program that reads nothing has 5 s to, and the Stop doesn't wait for that.
     assert!(asked.elapsed() < Duration::from_secs(4), "{:?}", asked.elapsed());
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let said = plain(&shell.shows(">>>").await.rows.join("\n"));
+    assert_eq!((said.matches("KeyboardInterrupt").count(), said.contains("57990")), (1, false));
     // The person is told, and what comes after the Stop goes in.
     let refused = || {
         let all = shell.phone.refused.lock().unwrap().clone().unwrap_or_default();
@@ -2846,7 +2849,7 @@ async fn both_lines(before: bool) {
     for name in ["marks.zsh", "marks.bash", "marks.fish"].iter().filter(|_| before) {
         let file = machine.home.join(name);
         let lines = std::fs::read_to_string(&file).unwrap();
-        std::fs::write(&file, lines.replace(";aside=1", "")).unwrap();
+        std::fs::write(&file, lines.replace(";aside=1;wipe=1", "")).unwrap();
     }
     let (shell, _talk, _watch) = start(&mut machine).await;
     shell.prompt().await;
@@ -2922,6 +2925,198 @@ async fn a_line_is_not_joined_to_half_a_line_of_the_desk() {
     shell.say("kala", Vec::new());
     let done = shell.done(line).await;
     assert!(done.output.contains("got-y-kala"), "{}", done.output);
+}
+
+/// A key of ours, typed after each Stop, has the shell throw away what stands at its prompt. With any
+/// keys, and whatever half a line looks like.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_stop_leaves_at_the_prompt_is_thrown_away() {
+    const KEY: &[u8] = b" \x1b[201~\x1b[57990u";
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    let terminal = shell.terminal();
+    let pause = || tokio::time::sleep(Duration::from_millis(700));
+    let vi = match shell.name.as_str() {
+        "zsh" => "bindkey -v",
+        "fish" => "fish_vi_key_bindings",
+        _ => "set -o vi",
+    };
+    for keys in ["", vi] {
+        if !keys.is_empty() {
+            shell.run(keys).await;
+        }
+        // The last two: in the middle of a paste, and where letters are commands.
+        for (round, half) in ["echo ha", "echo \x1b[200~ha\rl", "echo ha\x1b"].iter().enumerate() {
+            terminal.type_in(half.as_bytes().to_vec());
+            pause().await;
+            terminal.type_in(KEY.to_vec());
+            pause().await;
+            let next = format!("echo whole{round}{}", keys.len());
+            terminal.type_in(format!("{next}\r").into_bytes());
+            assert_eq!(shell.done(&next).await.output.trim(), &next[5..]);
+            shell.over(&next).await;
+        }
+    }
+}
+
+/// Stop, while the prompt after the command takes its time. The command's card closes, and the next
+/// line runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_after_a_stop_runs_behind_a_slow_prompt() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    let slow = match shell.name.as_str() {
+        "zsh" => {
+            "slow() { sleep 1 }; precmd_functions=(slow $precmd_functions); setopt promptsubst; \
+             PROMPT='$(sleep 2; echo >>~/drawn)$ '"
+        }
+        "fish" => "function __kr_their_prompt; sleep 3; echo >>~/drawn; echo -n '$ '; end",
+        _ => "PS1='$(sleep 3; echo >>~/drawn)$ '",
+    };
+    let drawn = || std::fs::read(machine.home.join("drawn")).map_or(0, |lines| lines.len());
+    shell.run(slow).await;
+    let next = async |name: String| {
+        shell.say(&format!("touch {name}"), Vec::new());
+        shell.done(&format!("touch {name}")).await;
+        assert!(machine.home.join("work").join(&name).exists());
+        shell.back().await;
+        // The mark for the end comes before a prompt that has been drawn.
+        tokio::time::sleep(Duration::from_millis(3500)).await;
+    };
+    for round in 0..2 {
+        // The shell itself is in front, so the next line goes into it.
+        let line = match shell.name.as_str() {
+            "fish" => format!("while true; end; : {round}"),
+            // bash can miss a Ctrl-C between two commands of its own that take no time.
+            "bash" => format!("sleep 30 & wait; : {round}"),
+            _ => format!("while :; do :; done; : {round}"),
+        };
+        shell.begin(&line).await;
+        let before = drawn();
+        shell.say("echo second", Vec::new());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        shell.press("ctrl+c");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        shell.say(&format!("echo behind-{round}"), Vec::new());
+        shell.done(&line).await;
+        shell.done(&format!("echo behind-{round}")).await;
+        assert_eq!(drawn(), before + 1, "nothing ended the prompt between the two");
+        shell.back().await;
+        tokio::time::sleep(Duration::from_millis(3500)).await;
+
+        // And one that comes while the prompt is made, which it ends.
+        let line = format!("echo soon-{round}");
+        shell.say(&line, Vec::new());
+        let printed = || {
+            shell.items().into_iter().find_map(|item| match item.what {
+                What::Ran { title, output, .. } if title == line => {
+                    output.contains("soon").then_some(())
+                }
+                _ => None,
+            })
+        };
+        wait("it ran", printed).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        shell.press("ctrl+c");
+        let asked = Instant::now();
+        shell.done(&line).await;
+        // The end of the command is known at once in most shells, and in zsh with the prompt.
+        assert!(asked.elapsed() < Duration::from_millis(3500), "{:?}", asked.elapsed());
+        // What comes at the same moment as the Stop would count as sent before it.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        next(format!("next-{round}")).await;
+    }
+    assert!(
+        !shell.items().iter().any(|item| {
+            matches!(&item.what, What::Ran { title, .. } if title == "echo second")
+        })
+    );
+}
+
+/// A function that cleans up on Ctrl+C gets one of them for one Stop, however long it goes on. The
+/// line that is sent then waits for its end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_function_with_its_own_trap_gets_one_ctrl_c_for_one_stop() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let busy = "\nbusy() { trap 'echo int >>ints' INT; t=$((SECONDS+5)); \
+                while [ $SECONDS -lt $t ]; do :; done; trap - INT; }\n";
+    for file in [".zshrc", ".bashrc"] {
+        let lines = std::fs::read_to_string(machine.home.join(file)).unwrap();
+        std::fs::write(machine.home.join(file), lines + busy).unwrap();
+    }
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    if shell.name == "fish" {
+        // There Ctrl+C ends a function whatever it has trapped.
+        return;
+    }
+    shell.prompt().await;
+    shell.begin("busy").await;
+    shell.say("touch second", Vec::new());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    shell.press("ctrl+c");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    shell.say("touch third", Vec::new());
+    shell.done("busy").await;
+    shell.done("touch third").await;
+    let work = machine.home.join("work");
+    assert_eq!(std::fs::read_to_string(work.join("ints")).unwrap(), "int\n");
+    assert!(!work.join("second").exists(), "it was sent before the Stop");
+}
+
+/// A shell whose marks for a command are gone seems to be at its prompt while a program runs. That
+/// one gets one Ctrl+C for one Stop, and no key of ours.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_gets_no_key_after_a_stop() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell
+        .run(match shell.name.as_str() {
+            "zsh" => "preexec_functions=()",
+            "fish" => "functions -e __kr_command",
+            _ => "trap - DEBUG; PS0=",
+        })
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let terminal = shell.terminal();
+    terminal.type_in(b"python3 -c 'import sys, tty; tty.setraw(0); print(\"up\"); print(repr(sys.stdin.read(3)))'\r".to_vec());
+    let drawn = || String::from_utf8_lossy(&shell.phone.drawn.lock().unwrap()).into_owned();
+    wait("python reads", || drawn().contains("\nup").then_some(())).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    terminal.type_in(b"\x03".to_vec());
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    terminal.type_in(b"ab".to_vec());
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(drawn().contains(r"'\x03ab'"), "{:?}", drawn());
+}
+
+/// Half a line stands at the desk's prompt and makes way for a command from the phone. A Stop of that
+/// leaves it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_leaves_the_half_line_of_the_desk() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.run("echo first").await;
+    let terminal = shell.terminal();
+    terminal.type_in(b"echo desk-half".to_vec());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let line = if shell.name == "fish" { "while true; end" } else { "while true; do true; done" };
+    shell.begin(line).await;
+    shell.say("touch second", Vec::new());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    shell.press("ctrl+c");
+    shell.done(line).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    terminal.type_in(b"-end\r".to_vec());
+    assert_eq!(shell.done("echo desk-half-end").await.output.trim(), "desk-half-end");
 }
 
 /// The shell waits for the rest of a line. Stop on its card drops the line, and what waited behind
