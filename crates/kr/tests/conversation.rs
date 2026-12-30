@@ -2163,6 +2163,23 @@ async fn a_line_is_not_typed_behind_what_stands_at_the_prompt() {
     assert_eq!(shell.done("echo half-a-word").await.output.trim(), "half-a-word");
     shell.back().await;
 
+    if shell.name == "zsh" {
+        // A value that the phone has the shell edit isn't the desk's line.
+        shell.run("x=value").await;
+        terminal.type_in(b"echo half-".to_vec());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        shell.say("vared x", Vec::new());
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        terminal.type_in(b"2\r".to_vec());
+        shell.done("vared x").await;
+        shell.back().await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        terminal.type_in(b"desk\r".to_vec());
+        assert_eq!(shell.done("echo half-desk").await.output.trim(), "half-desk");
+        shell.back().await;
+        assert_eq!(shell.run("echo $x").await.output.trim(), "value2");
+    }
+
     // What waits behind a message of two lines runs after both, also in a shell that takes them one
     // by one.
     shell.begin("sleep 2").await;

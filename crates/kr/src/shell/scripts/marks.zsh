@@ -84,8 +84,8 @@ __kr_line_ready() {
   local typed=$PREBUFFER$BUFFER
   # What was put aside is back. Where more is to be read already, such as the second line of what a
   # phone sent, that would be added to it, and so would the rest of a loop that a phone sends line by
-  # line: so it comes back at the prompt after this one.
-  if [[ -n $__kr_put && -n $BUFFER ]]; then
+  # line: so it comes back at the prompt after this one. What `vared` edits is another one.
+  if [[ -n $__kr_put && -n $BUFFER && $CONTEXT != vared ]]; then
     if (( PENDING )) || [[ $CONTEXT != start ]]; then
       zle .push-line -n 1
     else
