@@ -40,6 +40,8 @@ KILL = signal.SIGTERM if WINDOWS else signal.SIGKILL
 TOUCH = "New-Item" if WINDOWS else "touch"
 COUNT = "1..500" if WINDOWS else "seq 1 500"
 PYTHON = "python" if WINDOWS else "python3"
+# Codex on Windows runs a line in PowerShell or in cmd, which has no `sleep`.
+SLEEP = 'python -c "import time; time.sleep({})"' if WINDOWS else "sleep {}"
 # Before a line that sets a variable, which PowerShell doesn't take after `&&`.
 THEN = ";" if WINDOWS else " &&"
 PROVIDER = os.environ.get("KR_ROUND_CODEX_PROVIDER")
@@ -577,7 +579,7 @@ def plan(r):
 
 
 def queue(r):
-    r.say("Run the command: sleep 8 && echo x > q.md. Then reply with exactly one word: PLUM")
+    r.say(f"Run the command: {SLEEP.format(8)} && echo x > q.md. Then reply with exactly one word: PLUM")
     r.working()
     assert r.session()["can_queue"]
     r.say("Reply with exactly one word: KIWI")
@@ -608,7 +610,7 @@ def queue_while_asked(r):
 
 def stop(r):
     before = len(r.items())
-    r.say("Run the command: sleep 60")
+    r.say(f"Run the command: {SLEEP.format(60)}")
     wait("the command", lambda: r.find("ran", lambda i: i["state"] == "running", before), 60)
     started = time.time()
     r.press("codex/stop")
@@ -621,7 +623,7 @@ def held(r):
     say so, and then it goes once."""
     before = len(r.items())
     # Not the same as in stop: Codex would wait for that one, which still runs.
-    r.say("Run the command: sleep 70")
+    r.say(f"Run the command: {SLEEP.format(70)}")
     wait("the command", lambda: r.find("ran", lambda i: i["state"] == "running", before), 60)
     for word in ("MANGO", "PAPAYA"):
         r.say(f"Reply with exactly one word: {word}")
@@ -652,7 +654,7 @@ def held(r):
 
 def send_now(r):
     before = len(r.items())
-    r.say("Run the command: sleep 45")
+    r.say(f"Run the command: {SLEEP.format(45)}")
     wait("the command", lambda: r.find("ran", lambda i: i["state"] == "running", before), 60)
     r.say("Never mind that. Reply with exactly one word: FIG", when="now")
     r.wrote("FIG", before, 40)
