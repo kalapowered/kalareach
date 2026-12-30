@@ -7,14 +7,14 @@ use super::commands::Back;
 use super::fit::{self, Fit};
 use super::history::redraw;
 use super::modes::Modes;
-use super::replies::only_the_terminal;
+use super::replies::{dark, only_the_terminal};
 use super::tty::{self, Event, Events, Raw};
 use crate::paths;
 #[cfg(unix)]
 use crate::system;
 use kr_hold::proto::Msg;
 use kr_hold::{Conn, Ended, From, Sender};
-use kr_vt::Cutter;
+use kr_vt::{Cutter, dark_variable};
 use kr_wire::TermSize;
 use std::io;
 #[cfg(unix)]
@@ -87,6 +87,11 @@ pub fn show(session: &str, fresh: bool, back: Option<&Back>) -> io::Result<Over>
     if let Some((size, pixels)) = tty::size() {
         fit.asks(size);
         sender.fits(size, pixels)?;
+    }
+    // Some terminals say it by themselves. We never ask: an answer that comes late is typed at a
+    // prompt.
+    if let Some(dark) = std::env::var("COLORFGBG").ok().as_deref().and_then(dark_variable) {
+        sender.ground(dark)?;
     }
     // Asked after the size was said, so it has the size that the session took from it.
     let info = conn.info().ok();
@@ -414,6 +419,7 @@ impl Drawing {
 enum Say {
     Input(u64, Vec<u8>),
     Fits(TermSize, (u16, u16)),
+    Ground(bool),
 }
 
 fn say(mut sender: Sender, said: mpsc::Receiver<Say>) {
@@ -422,6 +428,7 @@ fn say(mut sender: Sender, said: mpsc::Receiver<Say>) {
         let _ = match what {
             Say::Input(number, bytes) => sender.input(number, &bytes),
             Say::Fits(size, pixels) => sender.fits(size, pixels),
+            Say::Ground(dark) => sender.ground(dark),
         };
     }
 }
@@ -435,6 +442,7 @@ fn type_in(
 ) {
     let mut number = 0;
     let mut buffer = vec![0; 64 * 1024];
+    let mut cutter = Cutter::default();
     loop {
         match events.next(&mut buffer) {
             Event::Resized => {
@@ -457,6 +465,10 @@ fn type_in(
             Event::Gone => tty::leave_now(1),
             Event::Typed(length) => {
                 let bytes = &buffer[..length];
+                // What the terminal tells a program about its ground is news for the phones too.
+                if let Some(dark) = dark(&mut cutter, bytes) {
+                    let _ = holder.send(Say::Ground(dark));
+                }
                 let counted = if only_the_terminal(bytes) {
                     0
                 } else {

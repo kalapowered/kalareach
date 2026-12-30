@@ -3,7 +3,7 @@
 //! Tells what a person did from what their terminal said by itself. Only the person counts: an
 //! answer to a program's question must not take the size back from a phone.
 
-use kr_vt::{Control, Cutter, Piece};
+use kr_vt::{Control, Cutter, Piece, dark_answer};
 
 /// Nothing in these bytes was done by a person.
 pub fn only_the_terminal(typed: &[u8]) -> bool {
@@ -15,6 +15,18 @@ pub fn only_the_terminal(typed: &[u8]) -> bool {
     });
     // A lone ESC or Alt+[ is still held, and is a key.
     all && cutter.held().is_empty()
+}
+
+/// Whether the terminal is dark, if it says so in these bytes. What it says may be cut in two, so
+/// `cutter` is the same for all that is typed.
+pub fn dark(cutter: &mut Cutter, typed: &[u8]) -> Option<bool> {
+    let mut dark = None;
+    cutter.feed(typed, |piece| {
+        if let Piece::Sequence(sequence) = piece {
+            dark = dark_answer(sequence).or(dark);
+        }
+    });
+    dark
 }
 
 fn by_itself(sequence: &[u8]) -> bool {
@@ -51,6 +63,19 @@ fn by_itself(sequence: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ground_is_read_from_among_other_answers() {
+        let mut cutter = Cutter::default();
+        let mut dark = |typed: &[u8]| dark(&mut cutter, typed);
+        assert_eq!(dark(b"\x1b[?62c\x1b]11;rgb:1e1e/1e1e/1e1e\x07\x1b[1;1R"), Some(true));
+        assert_eq!(dark(b"\x1b]10;rgb:0/0/0\x07]11;rgb:0/0/0"), None);
+        // In two parts, and behind a key that looks like the start of one.
+        assert_eq!(dark(b"\x1b]11;rgb:ffff/ff"), None);
+        assert_eq!(dark(b"ff/ffff\x1b\\"), Some(false));
+        assert_eq!(dark(b"\x1b]"), None);
+        assert_eq!(dark(b"\x1b]11;rgb:0/0/0\x07"), Some(true));
+    }
 
     #[test]
     fn a_key_counts_and_an_answer_does_not() {
