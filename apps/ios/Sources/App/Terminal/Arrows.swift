@@ -10,11 +10,12 @@ struct Arrows: View {
     let press: (TerminalController.Arrow) -> Void
     /// Set while a finger holds an arrow: a row that scrolls stays put then.
     @Binding var held: Bool
+    /// The same word that greys the arrows, asked before every key: what is sent while the computer
+    /// can't be reached is kept by the core and arrives all at once.
+    let reachable: () -> Bool
     /// Across the whole width, each as wide as the next.
     var wide = false
 
-    /// A grey row takes no key. The hold is a recogniser of its own, so it is asked here.
-    @Environment(\.isEnabled) private var enabled
     @State private var holds = 0
     /// The arrow that the latest finger is on.
     @State private var holding: TerminalController.Arrow?
@@ -58,7 +59,7 @@ struct Arrows: View {
     }
 
     private func begin(_ direction: TerminalController.Arrow) {
-        guard enabled else { return }
+        guard reachable() else { return }
         held = true
         holding = direction
         holds += 1
@@ -68,7 +69,7 @@ struct Arrows: View {
         repeating?.cancel()
         repeating = Task {
             try? await Task.sleep(for: .milliseconds(150))
-            while !Task.isCancelled {
+            while !Task.isCancelled, reachable() {
                 press(direction)
                 sent = true
                 try? await Task.sleep(for: .milliseconds(80))
@@ -78,7 +79,7 @@ struct Arrows: View {
 
     /// One step for every 14 points across and every 28 up or down.
     private func move(_ direction: TerminalController.Arrow, _ by: CGSize) {
-        guard holding == direction else { return }
+        guard holding == direction, reachable() else { return }
         if dragged == nil {
             guard hypot(by.width, by.height) > 6 else { return }
             repeating?.cancel()
@@ -103,7 +104,7 @@ struct Arrows: View {
         guard holding == direction else { return }
         repeating?.cancel()
         // Lifted before anything repeated: that was a slow tap.
-        if lifted, !sent, dragged == nil { press(direction) }
+        if lifted, !sent, dragged == nil, reachable() { press(direction) }
         released = .now
         held = false
     }

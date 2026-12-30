@@ -45,6 +45,18 @@ extension Screens {
         shot("k6-wheel")
     }
 
+    /// A finger still on an arrow when the computer goes sends nothing more.
+    func testHeldArrowStopsWhenTheComputerGoes() {
+        open("link-drops")
+        notNow()
+        tap("session-shell")
+        tap("pane-terminal")
+        XCTAssertTrue(exists("arrow-down"))
+        app.buttons["arrow-down"].press(forDuration: 9)
+        let title = app.descendants(matching: .any).matching(identifier: "session-title").firstMatch
+        XCTAssertFalse(title.label.contains("typed while away"), "arrows went on after the row turned grey")
+    }
+
     func testDictatedLinesLetGoOfCtrl() {
         open("demo", extra: ["-dictate", "echo one\necho two\n"])
         notNow()

@@ -115,6 +115,23 @@ final class FakeWorld {
         return joining
     }
 
+    private var dropped: Date?
+
+    /// In "link-drops" the computer goes while a terminal is open. A key that comes after that shows
+    /// in the machine's name, where a test can read it.
+    func dropLink() {
+        cards[0].link = .connecting(since: FakeData.ago(0))
+        dropped = .now
+        publish()
+    }
+
+    func typedIntoTerminal() {
+        // The app hears of the drop a moment later, so a key right after it is not counted.
+        guard scenario == "link-drops", let dropped, Date.now.timeIntervalSince(dropped) > 0.5 else { return }
+        cards[0].machine.name = "typed while away"
+        publish()
+    }
+
     private func publish() {
         listener?.machines(machines: cards)
         for (key, conversation) in conversations {

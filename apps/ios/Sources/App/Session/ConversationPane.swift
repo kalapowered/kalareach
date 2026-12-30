@@ -185,7 +185,7 @@ struct ConversationPane: View {
                     .transition(.opacity)
             }
             if store.screen != nil {
-                Arrows(press: press, held: $arrowHeld, wide: true)
+                Arrows(press: press, held: $arrowHeld, reachable: { store.link == .connected }, wide: true)
                     .disabled(store.link != .connected)
                     .opacity(store.link == .connected ? 1 : 0.4)
                     .padding(.horizontal, Space.s)

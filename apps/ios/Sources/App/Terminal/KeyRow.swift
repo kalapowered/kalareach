@@ -40,7 +40,7 @@ struct KeyRow: View {
                 key("tab", "Tab") { terminal.press("\t") }
                 key("⇧tab", "Shift Tab") { terminal.press("\u{1B}[Z") }
                 stick("ctrl", "Control", terminal.ctrl) { terminal.tap(ctrl: true) }
-                Arrows(press: { terminal.press($0) }, held: $held)
+                Arrows(press: { terminal.press($0) }, held: $held) { terminal.reachable() }
                 // Enter and Shift Tab answer a dialog and change an agent's mode without the keyboard.
                 key("⏎", "Enter") { terminal.press("\r") }
                 stick("alt", "Alt", terminal.alt) { terminal.tap(ctrl: false) }
