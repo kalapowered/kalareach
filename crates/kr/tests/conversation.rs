@@ -228,7 +228,14 @@ impl Shell {
         let front = self.now().front;
         let (machine, session) = (self.machine.clone(), self.session.clone());
         let value = value.map(str::to_owned);
-        self.core.run(machine, session, front, command.to_owned(), value).await.expect(command);
+        let ran = self.core.run(machine, session, front, command.to_owned(), value).await;
+        assert!(ran.is_ok(), "{command}: {ran:?} with {}", self.screen());
+    }
+
+    /// What the phone shows of the program, for a wait that fails.
+    fn screen(&self) -> String {
+        let screen = self.phone.screen.lock().unwrap().clone();
+        format!("{:?}", screen.map(|screen| (screen.title, screen.status, screen.rows)))
     }
 
     fn press(&self, key: &str) {
@@ -317,11 +324,22 @@ impl Shell {
 
     /// The screen once one of its rows holds `wanted`.
     async fn shows(&self, wanted: &str) -> ScreenText {
-        wait(&format!("{wanted:?} on the screen"), || {
-            let screen = self.phone.screen.lock().unwrap().clone()?;
-            screen.rows.iter().any(|row| plain(row).contains(wanted)).then_some(screen)
-        })
-        .await
+        let started = Instant::now();
+        loop {
+            let screen = self.phone.screen.lock().unwrap().clone();
+            if let Some(screen) = &screen
+                && screen.rows.iter().any(|row| plain(row).contains(wanted))
+            {
+                return screen.clone();
+            }
+            // What was there instead says why.
+            assert!(
+                started.elapsed() < SOON,
+                "waited too long for {wanted:?} on the screen: {}",
+                self.screen()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     async fn upload(&self, from: &Path, name: &str) -> Attachment {
