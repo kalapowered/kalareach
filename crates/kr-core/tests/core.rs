@@ -980,6 +980,29 @@ async fn older_items_that_come_after_a_new_start_are_left_out() {
     assert_eq!(places(), [19]);
 }
 
+/// A text that an agent is writing comes piece by piece. One that doesn't fit, or is older than what
+/// is there, changes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_text_grows_piece_by_piece() {
+    let fake = Fake::start().await;
+    let phone = paired("grows", &fake).await;
+    let _talk =
+        phone.core.watch_conversation(fake.id.clone(), SESSION.into(), phone.screen.clone());
+    fake.put(What::Wrote { text: "One".into(), writing: true });
+    let last = || match phone.screen.items.lock().unwrap().last().map(|item| item.what.clone()) {
+        Some(What::Wrote { text, writing: true }) => text,
+        _ => String::new(),
+    };
+    wait("the first piece", || last() == "One").await;
+    fake.more(2, 3, ", två");
+    wait("the second piece", || last() == "One, två").await;
+    fake.more(3, 3, " again");
+    fake.late(What::Wrote { text: "One, 2222".into(), writing: true });
+    fake.more(2, 9, " old");
+    fake.more(4, 9, " and three");
+    wait("the last piece", || last() == "One, två and three").await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_removed_machine_hears_of_it_later_and_nothing_else() {
     let fake = Fake::start().await;

@@ -721,6 +721,16 @@ impl Shared {
                     self.save_soon();
                 }
             }
+            Event::More { session, epoch, item, rev, after, text } => {
+                let key = (machine.to_owned(), session);
+                if let Some(talk) = self.model().talks.get_mut(&key)
+                    && talk.epoch == epoch
+                {
+                    talk.take_more(&item, rev, after, &text);
+                    lock(&self.changed_talks).insert(key);
+                }
+                self.save_soon();
+            }
             Event::Screen { session, screen } => {
                 if let Some(talk) = self.model().talks.get_mut(&(machine.to_owned(), session)) {
                     talk.screen = Some(screen.clone());

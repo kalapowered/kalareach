@@ -140,7 +140,10 @@ impl Talk {
         // One from before what is here would pass for its start, and what lies between would never be
         // asked for. It comes when the person reads back to it.
         let start = self.items.first().filter(|_| self.older).map_or(0, |first| first.place);
-        let items: Vec<Item> = items.into_iter().filter(|item| item.place >= start).collect();
+        let items: Vec<Item> = items
+            .into_iter()
+            .filter(|item| item.place >= start && self.put(item.clone()))
+            .collect();
         let mut said = Vec::new();
         for item in &items {
             if let What::Said { text, .. } | What::Ran { title: text, .. } = &item.what
@@ -148,7 +151,6 @@ impl Talk {
             {
                 said.push(text.clone());
             }
-            self.put(item.clone());
         }
         let older = self.older;
         if fresh || !items.is_empty() {
@@ -159,6 +161,21 @@ impl Talk {
         said
     }
 
+    /// What was written since, behind the text that is here. Where it doesn't fit it is left out:
+    /// the whole text comes when it is finished.
+    pub(crate) fn take_more(&mut self, id: &str, rev: u64, after: u64, more: &str) {
+        let Some(item) = self.items.iter_mut().rfind(|item| item.id == id) else { return };
+        let What::Wrote { text, .. } = &mut item.what else { return };
+        if item.rev >= rev || text.len() as u64 != after {
+            return;
+        }
+        text.push_str(more);
+        item.rev = rev;
+        self.rev = self.rev.max(rev);
+        let (items, older) = (vec![item.clone()], self.older);
+        self.tell(|| TalkNews::Items { items: items.clone(), fresh: false, older });
+    }
+
     /// Which conversation it is, and where what is here of it starts.
     pub(crate) fn start(&self) -> (String, Option<u64>) {
         (self.epoch.clone(), self.items.first().map(|item| item.place))
@@ -166,18 +183,21 @@ impl Talk {
 
     /// Items from before the first one, which the person asked for.
     pub(crate) fn take_older(&mut self, items: Vec<Item>, older: bool) {
-        for item in &items {
-            self.put(item.clone());
-        }
+        let items: Vec<Item> = items.into_iter().filter(|item| self.put(item.clone())).collect();
         self.older = older;
         self.tell(|| TalkNews::Items { items: items.clone(), fresh: false, older });
     }
 
-    fn put(&mut self, item: Item) {
+    /// False for one that is here newer already: what was on its way can come after what replaced it.
+    fn put(&mut self, item: Item) -> bool {
         if let Some(at) = self.items.iter().rposition(|held| held.id == item.id) {
+            if self.items[at].rev > item.rev {
+                return false;
+            }
             self.items.remove(at);
         }
         let at = self.items.partition_point(|held| held.place < item.place);
         self.items.insert(at, item);
+        true
     }
 }

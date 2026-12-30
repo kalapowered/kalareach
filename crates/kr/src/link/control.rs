@@ -12,7 +12,7 @@ use super::stream::failure;
 use crate::hub::{Looking, Now, Times, Who};
 use kr_net::iroh::endpoint::{Connection, SendStream};
 use kr_net::{Frames, send};
-use kr_wire::{Call, Event, Got, Hello, Removal, Request, Why, closed};
+use kr_wire::{Call, Event, Got, Hello, Item, Removal, Request, What, Why, closed};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
@@ -69,7 +69,8 @@ pub async fn run(
     }
     tokio::spawn(write(connection.clone(), to, queue));
     let (follows, commands) = mpsc::channel(16);
-    tokio::spawn(feed(link.clone(), caller.clone(), out.clone(), changes, commands));
+    let grows = hello.wire >= kr_wire::MORE;
+    tokio::spawn(feed(link.clone(), caller.clone(), grows, out.clone(), changes, commands));
     // Nothing may hold up the reading: a request's time counts from when it is read.
     let (typing, typed) = mpsc::unbounded_channel();
     tokio::spawn(in_order(link.clone(), caller.clone(), out.clone(), typed));
@@ -283,16 +284,73 @@ async fn done(link: &Link, caller: &Caller, key: Option<String>, times: Times, c
     }
 }
 
-/// A conversation that the phone follows, and how far it has it.
+/// A conversation that the phone follows.
 struct Followed {
     _looking: Looking,
+    has: Has,
+}
+
+/// How far the phone has a conversation.
+struct Has {
     epoch: String,
     rev: u64,
+    /// What an agent is writing, as the phone has it.
+    writing: Option<Item>,
+}
+
+impl Has {
+    /// What of a change goes to the phone. `grows`: it can take a text piece by piece.
+    fn next(&mut self, event: Event, grows: bool) -> Option<Event> {
+        let Event::Items { session, epoch, fresh, items, .. } = &event else { return Some(event) };
+        let newest = items.iter().map(|item| item.rev).max();
+        if *fresh || self.epoch != *epoch {
+            self.writing = None;
+            self.epoch.clone_from(epoch);
+            self.rev = newest.unwrap_or(0);
+        } else if newest.is_some_and(|rev| rev <= self.rev) {
+            // From before it was followed, which brought this and what came after it.
+            return None;
+        } else {
+            self.rev = self.rev.max(newest.unwrap_or(0));
+        }
+        let had = self.writing.take_if(|had| items.iter().any(|item| item.id == had.id));
+        let writes = |item: &&Item| matches!(item.what, What::Wrote { writing: true, .. });
+        let Some(item) = items.last().filter(|_| grows).filter(writes) else { return Some(event) };
+        self.writing = Some(item.clone());
+        if let (Some(had), [_]) = (had, items.as_slice())
+            && let Some((after, text)) = more(&had, item)
+        {
+            let (session, epoch) = (session.clone(), epoch.clone());
+            return Some(Event::More {
+                session,
+                epoch,
+                item: item.id.clone(),
+                rev: item.rev,
+                after,
+                text,
+            });
+        }
+        Some(event)
+    }
+}
+
+/// Where nothing but that is new in an item: what was written since, and the length of the text
+/// that it goes behind. The time of each piece doesn't count: the finished text brings its own.
+fn more(had: &Item, item: &Item) -> Option<(u64, String)> {
+    let (What::Wrote { text: before, .. }, What::Wrote { text, .. }) = (&had.what, &item.what)
+    else {
+        return None;
+    };
+    let mut rest = had.clone();
+    (rest.rev, rest.at, rest.what) = (item.rev, item.at, item.what.clone());
+    let text = text.strip_prefix(before.as_str()).filter(|_| rest == *item)?;
+    Some((before.len() as u64, text.to_owned()))
 }
 
 async fn feed(
     link: Link,
     caller: Caller,
+    grows: bool,
     out: mpsc::Sender<Out>,
     mut changes: broadcast::Receiver<Event>,
     mut commands: mpsc::Receiver<Command>,
@@ -317,8 +375,8 @@ async fn feed(
                         // does no harm, and never not at all.
                         let items = hub.items(&session, &epoch, after);
                         let screen = hub.screen(&session);
-                        let entry = Followed { _looking: looking, epoch, rev: after };
-                        followed.insert(session.clone(), entry);
+                        let has = Has { epoch, rev: after, writing: None };
+                        followed.insert(session.clone(), Followed { _looking: looking, has });
                         let screen = screen.map(|screen| Event::Screen { session, screen });
                         let reply = Event::Reply { id, got: Got::Done };
                         [Some(reply), items, screen].into_iter().flatten().collect()
@@ -353,8 +411,8 @@ async fn feed(
                     changes = again;
                     let removals = link.inner.phones.removals();
                     let mut events = vec![welcome(&caller, now, removals)];
-                    for (session, held) in &followed {
-                        events.extend(hub.items(session, &held.epoch, held.rev));
+                    for (session, Followed { has, .. }) in &followed {
+                        events.extend(hub.items(session, &has.epoch, has.rev));
                         let screen = hub.screen(session);
                         let session = session.clone();
                         events.extend(screen.map(|screen| Event::Screen { session, screen }));
@@ -365,20 +423,54 @@ async fn feed(
             },
         };
         for event in events {
-            if let Event::Items { session, epoch, items, .. } = &event
-                && let Some(held) = followed.get_mut(session)
-            {
-                let newest = items.iter().map(|item| item.rev).max();
-                if held.epoch != *epoch {
-                    held.epoch.clone_from(epoch);
-                    held.rev = newest.unwrap_or(0);
-                } else {
-                    held.rev = held.rev.max(newest.unwrap_or(0));
-                }
-            }
+            let held = match &event {
+                Event::Items { session, .. } => followed.get_mut(session),
+                _ => None,
+            };
+            let event = match held {
+                Some(held) => held.has.next(event, grows),
+                None => Some(event),
+            };
+            let Some(event) = event else { continue };
             if out.send(Out::Event(event)).await.is_err() {
                 return;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_what_was_written_since_goes_to_the_phone() {
+        let item = |text: &str, rev| {
+            let what = What::Wrote { text: text.to_owned(), writing: true };
+            Item { id: "a".into(), rev, place: 7, at: 1000 + rev, what, from: None }
+        };
+        let had = item("Två", 1);
+        assert_eq!(more(&had, &item("Två and three", 2)), Some((4, " and three".to_owned())));
+        assert_eq!(more(&had, &item("One and two", 2)), None, "it reads differently");
+        let elsewhere = Item { from: Some("/w".into()), ..item("Två, see [it](it)", 2) };
+        assert_eq!(more(&had, &elsewhere), None, "more than the text is new");
+    }
+
+    /// A phone follows a text that is being written, while changes from before that still wait.
+    #[test]
+    fn a_change_that_the_phone_has_already_is_left_out() {
+        let change = |text: &str, rev, fresh| {
+            let what = What::Wrote { text: text.to_owned(), writing: true };
+            let item = Item { id: "a".into(), rev, place: 7, at: 1000, what, from: None };
+            let (session, epoch) = ("s".into(), "e".into());
+            Event::Items { session, epoch, fresh, older: false, items: vec![item] }
+        };
+        let mut has = Has { epoch: "e".into(), rev: 90, writing: None };
+        // It has more than there is, as after a crash: it starts again.
+        assert_eq!(has.next(change("One, two", 5, true), true), Some(change("One, two", 5, true)));
+        assert_eq!(has.next(change("One", 4, false), true), None);
+        let more = has.next(change("One, two, three", 6, false), true);
+        assert!(matches!(more, Some(Event::More { after: 8, rev: 6, .. })), "{more:?}");
+        assert_eq!(has.rev, 6);
     }
 }

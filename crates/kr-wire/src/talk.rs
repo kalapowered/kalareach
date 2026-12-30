@@ -310,6 +310,17 @@ pub enum Event {
         older: bool,
         items: Vec<Item>,
     },
+    /// What an agent has written since, to go behind the text of an item that is `writing`. The
+    /// whole text again with every few words would be megabytes a minute.
+    More {
+        session: String,
+        epoch: String,
+        item: String,
+        rev: u64,
+        /// The length in bytes of the text that this goes behind.
+        after: u64,
+        text: String,
+    },
     Screen {
         session: String,
         screen: ScreenText,

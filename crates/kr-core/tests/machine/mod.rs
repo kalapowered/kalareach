@@ -251,6 +251,32 @@ impl Fake {
         Event::Items { session, epoch, fresh: true, older: true, items }
     }
 
+    /// What was said of the first item before, which comes late.
+    pub fn late(&self, what: What) {
+        let item = Item { what, ..self.state.lock().unwrap().items[0].clone() };
+        let _ = self.events.send(Event::Items {
+            session: SESSION.into(),
+            epoch: "e1".into(),
+            fresh: false,
+            older: false,
+            items: vec![item],
+        });
+    }
+
+    /// The newest item is an agent's text and gets longer.
+    pub fn more(&self, rev: u64, after: u64, text: &str) {
+        let state = self.state.lock().unwrap();
+        let item = state.items.last().expect("an item");
+        let _ = self.events.send(Event::More {
+            session: SESSION.into(),
+            epoch: "e1".into(),
+            item: item.id.clone(),
+            rev,
+            after,
+            text: text.into(),
+        });
+    }
+
     fn welcome(&self, pairing: String) -> Event {
         let machine = Machine {
             id: self.id.clone(),
