@@ -766,6 +766,7 @@ async fn a_phone_follows_a_real_shell() {
             all
         });
     assert!(joined.contains(&address), "{screen:?}");
+    assert!(!screen.edits, "a tap opens the address");
     shell.say("q", Vec::new());
     shell.back().await;
 
@@ -1228,7 +1229,8 @@ async fn a_phone_follows_a_real_shell() {
     shell.offers("vim/save").await;
     shell.say("i", Vec::new());
     shell.say("from the phone", Vec::new());
-    shell.shows("from the phone").await;
+    let screen = shell.shows("from the phone").await;
+    assert!(screen.edits, "a tap places the cursor");
     shell.button("vim/save", None).await;
     shell.shows("written").await;
     shell.button("vim/save-quit", None).await;
@@ -1597,6 +1599,7 @@ async fn an_editor_inside_another_program_is_known_by_what_it_draws() {
         shell.offers("nano/save").await;
         let screen = shell.shows("second line").await;
         assert_eq!((screen.title.as_str(), screen.rows.len()), ("notes.txt", 2), "{wanted}");
+        assert!(screen.edits);
         // On another computer it has no file of this one.
         let more = shell.upload(&work.join("more.txt"), "more.txt").await;
         let more_at = more.file.path.clone();

@@ -190,6 +190,10 @@ pub struct ScreenText {
     pub status: String,
     /// The rows, counted in `rows`, whose line goes on in the next one.
     pub wraps: Vec<u32>,
+    /// It is a file that the person writes in, so a tap places the cursor and opens no address. An
+    /// older machine leaves it out.
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    pub edits: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

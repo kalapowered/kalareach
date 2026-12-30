@@ -23,7 +23,7 @@ pub fn of(view: &View) -> ScreenText {
     // menu above them out of sight.
     rows.truncate(used.max(cursor.map_or(0, |_| usize::from(row))) + 1);
     let wraps = goes_on(view, rows.len());
-    ScreenText { title: String::new(), rows, cursor, status: String::new(), wraps }
+    ScreenText { rows, cursor, wraps, ..ScreenText::default() }
 }
 
 /// A pager talks on its last line. That goes under the page, and the page, which has no cursor to

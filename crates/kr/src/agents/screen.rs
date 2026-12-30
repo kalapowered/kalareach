@@ -73,7 +73,9 @@ impl Screen {
         self.app_cursor = view.app_cursor();
         self.paste = view.bracketed_paste();
         let pager = plugins::is_pager(&self.program);
-        cx.show_screen(self.pid, if pager { text::paged(view) } else { text::of(view) });
+        let mut screen = if pager { text::paged(view) } else { text::of(view) };
+        screen.edits = self.edits(view);
+        cx.show_screen(self.pid, screen);
     }
 
     /// Looked up each time, so that a newer plugin counts at once.

@@ -433,8 +433,10 @@ impl Follower {
             let drawn = self.state().drawn.clone().filter(|(drawn, _)| drawn == picture);
             // None: the next picture is on its way to the module, or the first of them is to come.
             if let Some((_, whole)) = drawn {
-                let rows = show.screen.as_ref().and_then(|shown| rows(shown, whole));
-                rows.into_iter().for_each(|rows| cx.show_screen(self.process.pid, rows));
+                if let Some(mut rows) = show.screen.as_ref().and_then(|shown| rows(shown, whole)) {
+                    rows.edits = self.module.manifest.screen.edits;
+                    cx.show_screen(self.process.pid, rows);
+                }
             }
         }
     }
@@ -472,7 +474,7 @@ fn rows(shown: &Shown, whole: ScreenText) -> Option<ScreenText> {
     let goes_on = |row: &u32| *wraps && (*row as usize) >= first && (*row as usize) < last;
     let wraps = whole.wraps.into_iter().filter(goes_on).map(|row| row - first as u32).collect();
     let (title, status) = (title.clone(), status.clone());
-    Some(ScreenText { title, rows, cursor: spot, status, wraps })
+    Some(ScreenText { title, rows, cursor: spot, status, wraps, ..ScreenText::default() })
 }
 
 /// Whether what runs is somewhere else than the session's own terminal, as in a pane.
