@@ -204,8 +204,11 @@ fn changes(
         wants(&one_line(detail))
     } else {
         let moved = |line: &str| line.split(" -> ").map(named).collect::<Vec<_>>().join(" → ");
-        let names = detail.lines().map(moved).collect::<Vec<_>>().join(", ");
-        format!("{}: {}", wants(title), one_line(&names))
+        // Why it is asked comes after an empty line.
+        let (files, why) = detail.split_once("\n\n").unwrap_or((detail, ""));
+        let names = files.lines().map(moved).collect::<Vec<_>>().join(", ");
+        let why = if why.is_empty() { String::new() } else { format!(". {}", one_line(why)) };
+        format!("{}: {}{why}", wants(title), one_line(&names))
     };
     let head = format!("{head}\n{}", ask.changed);
     let lines = change::lines(diff);
@@ -634,6 +637,12 @@ mod tests {
                     tides/a.rs:\n-a\n+b\n/etc/b:\n+c";
         assert_eq!(note.body, body);
         assert_eq!((note.what, note.cut_ok), (allowed(), false));
+        // Why it is asked is told after them.
+        let why = "/Users/riley/tides/a.rs\n\nA hook says: This is in use.";
+        let note = ask(&machine(), &edit(why, "+b", false));
+        let body = "Wants to change a file: tides/a.rs. A hook says: This is in use.\n\
+                    1 line added\n+b";
+        assert_eq!(note.body, body);
     }
 
     #[cfg(unix)]

@@ -77,8 +77,10 @@ impl Follow {
             tokio::spawn(unless_at_desk(cx, desk.typed, me, from, event.clone(), hook));
             return;
         }
-        // The dialog of one with a terminal of its own isn't on this screen.
-        if self.behind.is_some() || !ask::has_reason(event) {
+        // The dialog of one with a terminal of its own isn't on this screen, and for a subagent
+        // in the background there is none.
+        let no_dialog = self.behind.is_some() || event["agent_id"].is_string();
+        if no_dialog || !ask::has_reason(event) {
             self.ask_phones(from, event, hook);
             return;
         }
@@ -88,11 +90,12 @@ impl Follow {
 
     /// The desk shows one question at a time, so why it asks the others comes to light later.
     pub(super) fn look_for_reasons(&mut self) {
-        if self.asks.values().all(|open| open.read) {
+        let unread = |open: &Open| !open.read && open.agent.is_none();
+        if self.behind.is_some() || !self.asks.values().any(unread) {
             return;
         }
         let rows = self.screen.rows();
-        for open in self.asks.values_mut().filter(|open| !open.read) {
+        for open in self.asks.values_mut().filter(|open| unread(open)) {
             let Some(why) = ask::reason(&rows, &open.tool, &open.input) else { continue };
             open.read = true;
             if let Some(news) = open.news.as_ref().filter(|_| !why.is_empty()) {

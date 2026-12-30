@@ -247,7 +247,8 @@ fn wanted(title: &str, detail: &str) -> String {
         && file.is_absolute()
         && let Some(name) = file.file_name()
     {
-        let more = match lines.count() {
+        // Why it is asked comes after an empty line.
+        let more = match lines.take_while(|line| !line.is_empty()).count() {
             0 => String::new(),
             more => format!(" and {more} more"),
         };
@@ -1130,6 +1131,8 @@ mod tests {
         assert_eq!(wanted("Run a command", "npm install\nnpm test"), "npm install");
         assert_eq!(wanted("Write a file", "/home/riley/notes.txt"), "Write notes.txt");
         assert_eq!(wanted("Edit files", "/w/a.rs\n/w/b.rs"), "Edit a.rs and 1 more");
+        // The reason isn't another file.
+        assert_eq!(wanted("Change a file", "/w/a.rs\n\nA hook says: No."), "Change a.rs");
         assert_eq!(wanted("Start on this plan", "1. Look\n2. Do"), "Start on this plan");
         assert_eq!(wanted("Search the web", "rust"), "Search the web: rust");
     }
