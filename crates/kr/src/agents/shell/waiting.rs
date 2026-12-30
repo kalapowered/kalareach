@@ -366,9 +366,8 @@ impl Shell {
         (at > Instant::now() && self.waits_for_prompt(cx)).then_some(at)
     }
 
-    /// Types the first line that waits, if the shell is at its prompt and reads. Says whether it did.
-    /// Something else with a prompt may have taken the place of the shell.
-    pub async fn type_waiting(&mut self, cx: &Cx, other: bool) -> bool {
+    /// Types the first line that waits, if the shell is at its prompt and reads.
+    pub async fn type_waiting(&mut self, cx: &Cx) {
         // A line that goes on by design brings no prompt: the next one is its rest.
         let goes_on = self
             .unrun
@@ -377,28 +376,21 @@ impl Shell {
         let held = self.unrun.is_some() && !goes_on || self.asking.is_some() || self.half.is_some();
         let busy = self.run.is_some() || held || self.waiting.offered.is_some();
         let late = self.waiting.prompted.is_some_and(|at| at.elapsed() >= LATE_EDITOR);
-        // Without our lines it never says that it is at its prompt.
-        let silent = !self.marked && (self.overdue || other);
-        if !(self.ready || late || goes_on || silent) || busy {
-            return false;
+        if !(self.ready || late || goes_on) || busy {
+            return;
         }
-        let Some(id) = cx.queued(SHELL_LINES).into_iter().next() else { return false };
-        let Some(message) = cx.waiting(&id) else { return false };
+        let Some(id) = cx.queued(SHELL_LINES).into_iter().next() else { return };
+        let Some(message) = cx.waiting(&id) else { return };
         let Line { id, text, files } = line(id, &message);
         // zsh says that it reads and only then turns on bracketed paste, without which the first
         // of two lines runs at once and its program gets the second. A shell that answers the key
         // reads by then: remove this with `asides`.
         let old = self.asides == Some(false);
         if old && !self.paste && !late && !goes_on && text.contains('\n') {
-            return false;
+            return;
         }
-        let line = Typing { text, files, of: Of::Row(id), own: false };
-        match silent {
-            true => self.type_line(cx, line, b"").await,
-            // As any line at the prompt: what reads there is the shell that drew it.
-            false => self.type_at_prompt(cx, line).await,
-        }
-        true
+        // As any line at the prompt: what reads there is the shell that drew it.
+        self.type_at_prompt(cx, Typing { text, files, of: Of::Row(id), own: false }).await;
     }
 
     /// Gives the line that is being offered its row, if it has none yet.
