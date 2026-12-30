@@ -131,6 +131,11 @@ impl Waiting {
         }
     }
 
+    /// A line is on its way into the shell itself.
+    pub fn goes_to_shell(&self) -> bool {
+        self.offered.as_ref().is_some_and(|offered| offered.reader.shell && !offered.ran)
+    }
+
     fn listens(&self, reader: Reader) -> bool {
         reader.may_ask || !matches!(self.deaf, Some((front, false)) if front == reader.front)
     }
@@ -345,7 +350,7 @@ impl Shell {
             .unrun
             .as_ref()
             .is_some_and(|line| line.more && line.since.elapsed() >= LATE_EDITOR);
-        let held = self.unrun.is_some() && !goes_on || self.asking.is_some();
+        let held = self.unrun.is_some() && !goes_on || self.asking.is_some() || self.half.is_some();
         let busy = self.run.is_some() || held || self.waiting.offered.is_some();
         let late = self.waiting.prompted.is_some_and(|at| at.elapsed() >= LATE_EDITOR);
         if !(self.ready || late || goes_on) || busy {

@@ -6,6 +6,7 @@
 
 mod block;
 mod files;
+mod half;
 pub(super) mod links;
 mod palette;
 mod run;
@@ -66,6 +67,7 @@ pub struct Shell {
     paste: bool,
     app_cursor: bool,
     unrun: Option<Unrun>,
+    half: Option<half::Half>,
     /// The last command has ended, and the shell hasn't begun to draw its prompt yet.
     between: bool,
     /// Its line editor reads at that prompt.
@@ -224,6 +226,7 @@ impl Shell {
             match &marked.mark {
                 Mark::Started { line } => {
                     self.goes_on = false;
+                    self.not_behind(typing::STARTED);
                     (self.unrun, self.between, self.ready) = (None, false, false);
                     self.not_typed(typing::STARTED);
                     self.waiting.prompted = None;
@@ -247,6 +250,7 @@ impl Shell {
                     apps::look_again();
                 }
                 Mark::Prompt => {
+                    self.half_way_prompt();
                     self.add(cx, before, cols);
                     (self.between, self.goes_on) = (false, false);
                     // A line that the shell couldn't read runs nothing, so there is no item of it.
@@ -416,6 +420,7 @@ impl Shell {
 
     /// Somebody else types at the prompt now, and what stands there is theirs. `stops`: they drop it.
     pub fn taken_over(&mut self, stops: bool) {
+        self.half_way(stops);
         if self.unrun.take().is_some() {
             // The shell reads on, and needn't draw a new prompt. bash does once it has dropped a line
             // that went on.

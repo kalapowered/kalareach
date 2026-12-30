@@ -65,6 +65,7 @@ pub(super) struct Asking {
 impl Shell {
     /// Types a line at the prompt, or behind the one that is about to be typed there.
     pub(super) async fn type_at_prompt(&mut self, cx: &Cx, line: Typing) {
+        let Some(line) = self.after_half(cx, line) else { return };
         if let Some(asking) = &mut self.asking {
             asking.behind.push(line);
             return;
@@ -106,12 +107,14 @@ impl Shell {
 
     /// The main process ends, and the next one knows nothing of this line.
     pub fn restarts(&mut self) {
+        self.not_behind(RESTARTS);
         self.not_typed(RESTARTS);
     }
 
-    /// When to look again at what the shell says to the key.
+    /// When to look again at what the shell says to the key, or to Ctrl-C.
     pub fn answers_by(&self) -> Option<Instant> {
-        Some(self.asking.as_ref()?.since + self.patience())
+        let asked = self.asking.as_ref().map(|asking| asking.since + self.patience());
+        asked.into_iter().chain(self.clears_at()).min()
     }
 
     /// How long the shell has for its answer from `since` on.
@@ -132,7 +135,8 @@ impl Shell {
     }
 
     /// Types what waits for the shell's word once that has come, and gives it back if it doesn't.
-    pub async fn go_on(&mut self, view: &View) {
+    pub async fn go_on(&mut self, cx: &Cx, view: &View) {
+        self.clear_half(cx).await;
         let (key, patience) = (set_aside(&self.reads()), self.patience());
         let Some(asking) = &mut self.asking else { return };
         let said = match asking.said.take() {
@@ -215,7 +219,7 @@ impl Shell {
 }
 
 /// Says why a line wasn't typed.
-fn give_back(cx: &Cx, line: Typing, why: Got) {
+pub(super) fn give_back(cx: &Cx, line: Typing, why: Got) {
     match line.of {
         Of::Phone(done) => answer(cx, done, why),
         // The second line of a message before it, in a shell that takes no paste as one: so this one

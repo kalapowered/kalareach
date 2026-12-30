@@ -1845,6 +1845,8 @@ impl Task {
         // Whoever asked may be gone, and that is fine.
         match mail {
             Mail::Tried { id, told } => {
+                // A Stop that ended the try has to find the line on its way.
+                self.stopped();
                 // Whether the program that was offered the line is still the one in front, and
                 // whether it asks for a password by now, which the next line must not answer.
                 self.look_in_front().await;
@@ -1935,7 +1937,7 @@ impl Task {
                 if let Front::Shell(shell) = &mut self.shell {
                     shell.show_offered(&cx);
                     shell.restarts();
-                    shell.go_on(&self.view).await;
+                    shell.go_on(&self.cx, &self.view).await;
                 }
                 self.save().await;
                 let _ = done.send(());
@@ -2197,7 +2199,7 @@ impl Task {
     /// has said that nothing else stands there.
     async fn type_waiting(&mut self) {
         if let Front::Shell(shell) = &mut self.shell {
-            shell.go_on(&self.view).await;
+            shell.go_on(&self.cx, &self.view).await;
         }
         if self.command.is_none()
             && self.over.is_none()
