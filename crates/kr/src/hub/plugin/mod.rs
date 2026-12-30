@@ -65,6 +65,8 @@ pub struct Follower {
     shell: u32,
     runtime: Handle,
     state: Mutex<State>,
+    /// Whoever holds this may not ask for `state`: the instance's own thread tells its first news
+    /// with `state` held, and needs this for it.
     instance: Mutex<Option<Instance>>,
     /// Held while a message that waits is changed, so that what the instance is told of them and
     /// what it did itself come in one order.
@@ -263,6 +265,7 @@ impl Cx {
             was_front: front.is_some(),
             card: left.as_ref().and_then(|left| left.card.clone()),
             saved: left.map(|left| (left.format, left.blob)),
+            hears: true,
             desk: desk(&self.desk()),
             ..State::default()
         };
@@ -286,8 +289,11 @@ impl Cx {
         let mut instance = lock(&follower.instance);
         drop(all);
         *instance = host::start(&follower);
-        follower.state().hears = instance.is_some();
+        let started = instance.is_some();
         drop(instance);
+        if !started {
+            follower.state().hears = false;
+        }
         if front.is_some() {
             follower.gets_parcel();
         }
@@ -394,12 +400,12 @@ impl Follower {
             let lately = state.renewed.is_some_and(|at| at.elapsed() < RENEWS);
             state.runs && !works && open + state.sending.len() == 0 && !types && !lately
         };
-        if quiet
-            && let Some(instance) = &*lock(&self.instance)
-            && instance.memory() > MUCH
-        {
+        let holds_much = || lock(&self.instance).as_ref().is_some_and(|it| it.memory() > MUCH);
+        if quiet && holds_much() {
             self.state().renewed = Some(Instant::now());
-            instance.renew();
+            if let Some(instance) = &*lock(&self.instance) {
+                instance.renew();
+            }
         }
     }
 
