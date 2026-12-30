@@ -28,6 +28,9 @@ const ITS_FAULT: Duration = Duration::from_secs(20);
 /// An instance that has passed on a process's hooks is asked again after this: the program in front
 /// may show by then what that process does.
 const AGAIN: Duration = Duration::from_secs(2);
+/// An instance that has a hook for so long and asks nobody because of it has lost it. Reading a long
+/// conversation first takes a slow computer a part of this.
+const LOST: Duration = Duration::from_secs(60);
 
 /// A hook that the instance has.
 pub struct Waiting {
@@ -368,8 +371,17 @@ impl Follower {
             let Some(pid) = all.first().map(|(told, ..)| told.pid) else { return };
             let module = follower.module();
             let mut others = follower.cx.hub.plugins.of(&follower.cx.session);
-            others.retain(|one| one.module().id == module.id && one.state().hears);
-            let takes = others.iter().find(|one| one.state().also.contains_key(&pid));
+            // Not back to this one: it may have been given a new hook of that process since.
+            others.retain(|one| {
+                let ours = Arc::ptr_eq(one, &follower);
+                !ours && one.module().id == module.id && one.state().hears
+            });
+            let started = kr_hold::started(pid);
+            let also = |one: &State| {
+                let since = one.also.get(&pid);
+                since.is_some_and(|since| started.is_none_or(|started| started == *since))
+            };
+            let takes = others.iter().find(|one| also(&one.state()));
             // Its process may have ended by now, as after a goodbye.
             match takes.or_else(|| others.iter().find(|one| one.process.pid == pid)) {
                 Some(one) => {
