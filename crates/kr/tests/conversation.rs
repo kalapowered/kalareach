@@ -605,8 +605,9 @@ async fn a_phone_follows_a_real_shell() {
     assert_eq!(done.output.trim(), "left");
 
     // Each part of this line is a new program in front. Stop ends the line, also with what the
-    // phone saw a program ago.
-    let line = "sleep 0.7; sleep 0.7; sleep 0.7; sleep 0.7; sleep 0.7; sleep 0.7; sleep 0.7";
+    // phone saw a program ago. zsh drops a Ctrl-C that comes just as one program follows another,
+    // so they change well away from 2.7 seconds, when the second one is seen and stopped.
+    let line = "sleep 2; sleep 4; sleep 1";
     shell.start_program(line).await;
     let seen = shell.now().front;
     wait("another program", || (shell.now().front > seen).then_some(())).await;
