@@ -27,6 +27,8 @@ pub(crate) const STEP: Duration = Duration::from_secs(8);
 const SECOND: Duration = Duration::from_secs(4);
 /// How long a reply may take before the connection is asked whether it still works.
 const QUIET: Duration = Duration::from_secs(4);
+/// More bytes than what only keeps a connection open brings in that time or in a step.
+const BUSY: u64 = 1_000;
 /// The longest pause between two tries, short enough that a computer which woke up is there again
 /// in a moment. There are tries only while the app is in front.
 const PAUSE: Duration = Duration::from_secs(1);
@@ -387,6 +389,8 @@ impl Actor {
 
         let mut heard = Instant::now();
         let mut asked: Option<Instant> = None;
+        // How much had come by then.
+        let mut before = 0;
         let mut arrived = 0;
         let mut beat = interval(Duration::from_secs(1));
         let mut received = (0, Instant::now());
@@ -608,10 +612,13 @@ impl Actor {
                         arrived = events.arrived();
                         heard = Instant::now();
                         asked = None;
-                    } else if asked.is_some() {
+                    } else if asked.is_some() && bytes_in(&connection) <= before + BUSY {
                         end = Some(End::Lost);
+                    } else if asked.is_some() {
+                        // The reply stands behind what the terminals get.
+                        (asked, before) = (Some(Instant::now()), bytes_in(&connection));
                     } else {
-                        asked = Some(Instant::now());
+                        (asked, before) = (Some(Instant::now()), bytes_in(&connection));
                         let (ping, sent) = self.ping(&mut to).await;
                         // While anything arrives, the computer is there and only slow.
                         if received.1.elapsed() + PAUSE >= QUIET {
@@ -789,6 +796,28 @@ pub(crate) async fn arriving(events: &mut Frames) -> Option<Event> {
             Err(_) => return None,
         }
     }
+}
+
+/// What a piece of work on this connection comes to, waited for as long as the connection is busy: on
+/// a slow line an answer stands behind all that was sent before it, and to ask again would only have
+/// that sent twice. Nothing once a step has passed without it.
+pub(crate) async fn unless_idle<T>(
+    connection: &Connection,
+    work: impl Future<Output = Option<T>>,
+) -> Option<T> {
+    tokio::pin!(work);
+    loop {
+        let before = bytes_in(connection);
+        match timeout(STEP, &mut work).await {
+            Ok(done) => return done,
+            Err(_) if bytes_in(connection) > before + BUSY => {}
+            Err(_) => return None,
+        }
+    }
+}
+
+fn bytes_in(connection: &Connection) -> u64 {
+    connection.stats().udp_rx.bytes
 }
 
 /// A connection to the machine. The first try keeps its full time for a slow network.

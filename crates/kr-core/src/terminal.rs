@@ -7,7 +7,7 @@
 use crate::machines::MachineLink;
 use crate::model::now;
 use crate::quiet::Quiet;
-use crate::remote::Remote;
+use crate::remote::{Remote, unless_idle};
 use crate::shared::Shared;
 use crate::store::random_name;
 use kr_net::iroh::endpoint::{Connection, SendStream};
@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
-use tokio::time::{sleep, sleep_until, timeout};
+use tokio::time::{sleep, sleep_until};
 
 /// Under a flood the view draws this often at most, with everything that came in between.
 const DRAW: Duration = Duration::from_millis(8);
@@ -33,7 +33,6 @@ const TYPED_AHEAD: usize = 1024 * 1024;
 const PIECE: usize = 64 * 1024;
 /// Input that has waited this long was typed at a screen that has changed since.
 const STALE: Duration = Duration::from_secs(10);
-const STEP: Duration = Duration::from_secs(8);
 /// A new size is settled when no other came for this long, so a window that is being dragged is
 /// fetched once.
 const SETTLED: Duration = Duration::from_millis(150);
@@ -318,7 +317,7 @@ async fn stream(connection: &Connection, open: &Open) -> Option<(SendStream, Fra
 
 /// Opens a second stream and reads it as far as the screen, while the first one goes on.
 async fn fetch(connection: Connection, open: Open) -> Option<Fetched> {
-    let (to, mut from, opened) = timeout(STEP, stream(&connection, &open)).await.ok()??;
+    let (to, mut from, opened) = unless_idle(&connection, stream(&connection, &open)).await?;
     let Opened::Terminal { size } = opened else { return None };
     let mut size = drawable(size);
     loop {
@@ -502,8 +501,8 @@ impl Terminal {
         if self.redraw.take().is_some() {
             self.next = None;
         }
-        match timeout(STEP, stream(connection, &self.opening(self.next))).await {
-            Ok(Some((to, from, Opened::Terminal { size }))) => {
+        match unless_idle(connection, stream(connection, &self.opening(self.next))).await {
+            Some((to, from, Opened::Terminal { size })) => {
                 self.told = drawable(size);
                 if self.size.is_none() {
                     self.size = Some(self.told);
@@ -513,7 +512,7 @@ impl Terminal {
                 }
                 Ok((to, from))
             }
-            Ok(Some((_, _, Opened::No { failure }))) if failure.why == Why::Gone => {
+            Some((_, _, Opened::No { failure })) if failure.why == Why::Gone => {
                 let _ = self.show.send(Show::Ended).await;
                 Err(Over::Done)
             }
