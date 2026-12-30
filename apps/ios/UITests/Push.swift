@@ -120,8 +120,7 @@ final class PushRound: XCTestCase {
             count.tap()
             Thread.sleep(forTimeInterval: 1)
         }
-        guard notification.exists else { return nil }
-        notification.swipeLeft()
+        guard swipeLeft(notification) else { return nil }
         let view = board.buttons["View"].firstMatch
         if view.waitForExistence(timeout: 3) { view.tap() }
         let button = board.buttons[name].firstMatch
@@ -141,11 +140,20 @@ final class PushRound: XCTestCase {
         return nil
     }
 
+    /// A notification can go at any moment, and a swipe at one that went ends the whole test: this
+    /// swipes where it was last seen.
+    private func swipeLeft(_ notification: XCUIElement) -> Bool {
+        guard let frame = try? notification.snapshot().frame else { return false }
+        let screen = board.coordinate(withNormalizedOffset: .zero)
+        screen.withOffset(CGVector(dx: frame.maxX - 30, dy: frame.midY))
+            .press(forDuration: 0.05,
+                   thenDragTo: screen.withOffset(CGVector(dx: frame.minX + 60, dy: frame.midY)))
+        return true
+    }
+
     /// Out of the way, so that the next round's outcome is its own.
     private func clear(_ notification: XCUIElement) {
-        // It can go before this reaches it, and a swipe at nothing fails the whole test.
-        guard notification.exists else { return }
-        notification.swipeLeft()
+        guard swipeLeft(notification) else { return }
         // A stack of them says "Clear All".
         let clear = board.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Clear'")).firstMatch
         if clear.waitForExistence(timeout: 3) { clear.tap() }
