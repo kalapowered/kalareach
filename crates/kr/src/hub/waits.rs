@@ -9,6 +9,7 @@ use crate::agents::opencode::screen as opencode;
 use crate::agents::terminal_card::{Offer, TerminalCard};
 use crate::hub::Cx;
 use crate::plugins;
+use crate::shells::Shell;
 use crate::system;
 pub use crate::term::Asked;
 use crate::term::{Seen, View, asked, cmd_reads_line, read_as_line};
@@ -179,7 +180,9 @@ impl Waits {
                 }
                 // What gives its program a terminal of its own keeps this one raw.
                 let whole = plugins::terminal_of(name).is_some() && read_as_line(&asked.text)
-                    || name == "cmd" && cmd_reads_line(&asked.text) && !system::has_started(pid);
+                    || Shell::called(name).is_some_and(|it| it.facts().answers_with_enter)
+                        && cmd_reads_line(&asked.text)
+                        && !system::has_started(pid);
                 let offer = Offer {
                     keys: asked.keys,
                     typed: asked.typed,

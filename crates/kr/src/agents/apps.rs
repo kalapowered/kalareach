@@ -8,26 +8,22 @@ pub use find::{command, follow, look_again, program, seen, usual_folders};
 
 use crate::paths;
 use crate::plugins::{self, Plugin};
-use crate::shell;
+use crate::shell::{self, SHIMS};
+use crate::shells::Shell;
 use crate::system::Program;
 use std::sync::Arc;
 
 /// The line that starts a program, by id: what its plugin's `start` says, with `value` as what the
-/// person chose or wrote. `word` makes the program one word for the shell that reads the line, and
-/// `quote` does the same for what was written, such as a file name.
-pub fn start_line(
-    id: &str,
-    value: &str,
-    word: impl FnOnce(String) -> String,
-    quote: fn(&str) -> String,
-) -> Option<String> {
+/// person chose or wrote, written for the shell that reads the line.
+pub fn start_line(id: &str, value: &str, shell: &Shell) -> Option<String> {
     let app = plugins::with_id(id)?;
     let mut value: String = value.chars().filter(|c| !c.is_control()).collect();
     // A choice is part of the line as the plugin wrote it, such as `compose up`.
-    if app.start.ask.is_some() && !value.is_empty() {
-        value = quote(&value);
+    if app.ask.is_some() && !value.is_empty() {
+        value = shell.quote(&value)?;
     }
-    let line = app.start.line.replace("{command}", &word(to_type(&app))).replace("{value}", &value);
+    let line =
+        app.start.replace("{command}", &shell.to_run(&to_type(&app))?).replace("{value}", &value);
     Some(line.trim_end().to_owned())
 }
 

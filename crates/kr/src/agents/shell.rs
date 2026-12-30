@@ -4,7 +4,6 @@
 //!
 //! A command starts only at the mark for it, so a prompt that redraws adds nothing.
 
-mod block;
 mod files;
 mod half;
 pub(super) mod links;
@@ -16,13 +15,13 @@ use typing::{Of, Typing, answer};
 pub use waiting::{Reader, SHELL_LINES, Told};
 
 use crate::agents::aliases::{self, Alias};
-use crate::agents::{self, NAME_THE_FILE, apps, quoter, screen, to_run, unnamed};
+use crate::agents::{self, NAME_THE_FILE, apps, screen, unnamed};
 use crate::hub::{Cx, Done};
 use crate::paths;
 use crate::plugins;
+use crate::shells::{self, Marks};
 use crate::system;
 use crate::term::{Mark, Marked, Place, View, key_bytes};
-use block::Block;
 use data_encoding::BASE64;
 use kr_wire::{Got, PaletteCommand, SessionKind, What, Why};
 use serde::{Deserialize, Serialize};
@@ -57,10 +56,8 @@ pub struct Shell {
     goes_on: bool,
     /// Lines that wait for that mark.
     asking: Option<typing::Asking>,
-    /// The shell is cmd, which reads quotes and folders in its own way. Once it is known.
-    cmd: Option<bool>,
-    /// The program that the shell is, such as `zsh`. Once it is known.
-    name: String,
+    /// The session's own shell. Once it is known.
+    own: Option<shells::Shell>,
     /// By now a shell with our lines would have printed a mark.
     overdue: bool,
     /// It isn't at its first prompt yet, so a line waits for that.
@@ -83,15 +80,13 @@ pub struct Shell {
     seen: u64,
     /// One of the agents is in front.
     agent: bool,
-    /// A program is in front that shows its own screen.
-    covered: bool,
     files: files::Files,
     /// By the kind of shell that knows them: the session's own, and others started inside it.
     /// What was saved before the last start of the main process is under the empty name, until a
     /// shell says its own again.
     aliases: BTreeMap<String, Vec<Alias>>,
     /// The kind of the one that is in front, if it is not the session's own.
-    inner: Option<String>,
+    inner: Option<shells::Shell>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -132,96 +127,50 @@ struct Saved {
 /// How long a line typed at the prompt may neither start a command nor bring a new prompt before
 /// the shell is taken to hold it.
 pub const UNRUN: Duration = Duration::from_millis(2500);
-/// What bash and zsh say of a line that they refuse, unlike what a line that ran may report.
 pub const STUCK: &str = "Nothing was sent, because the shell still has the line before this one. Tap \
                      Stop on its card to drop that line.";
-const REFUSES: [&str; 5] =
-    ["syntax error", "parse error", "event not found", "unexpected", "unmatched"];
-
-/// What the shell said about a line that it didn't run, as in "bash: syntax error near unexpected
-/// token `)'". A login shell signs with a "-" before its name. fish has nothing else to say there.
-fn refusal(said: &str, shell: &str) -> Option<String> {
-    let says = format!("{shell}: ");
-    let why = said.lines().rev().find_map(|row| row.trim_start_matches('-').strip_prefix(&says))?;
-    let why = why.trim();
-    let refused = shell == "fish" || REFUSES.iter().any(|words| why.contains(words));
-    Some(why.to_owned()).filter(|why| refused && !why.is_empty())
-}
-
-/// A line that goes on by design: what is sent after it is the rest of it.
-fn asks_for_more(line: &str) -> bool {
-    ["&&", "||", "|", "\\"].iter().any(|end| line.trim_end().ends_with(end))
-}
 
 /// A line that a phone typed at the prompt and that hasn't run.
 struct Unrun {
     since: Instant,
     /// It goes on by design, so what is sent next belongs to it.
     more: bool,
-    /// So does everything after that, until this is closed.
-    block: Block,
+    /// What was typed since the prompt.
+    typed: String,
     /// What the shell has printed since.
     said: run::Output,
 }
 
-/// What says which start files a shell reads, and so which aliases it knows.
-fn kind(name: &str) -> String {
-    let name = name.to_ascii_lowercase();
-    if name == "pwsh" { "powershell".to_owned() } else { name }
-}
-
-/// Whether this button types a line at the prompt.
-pub fn is_line(command: &str) -> bool {
-    ["shell/continue", "shell/history", "shell/folder"].contains(&command)
-        || ["start/", "alias/"].iter().any(|kind| command.starts_with(kind))
-}
-
 impl Shell {
-    pub fn new() -> Shell {
-        Shell::default()
-    }
-
-    pub fn name(&self) -> &str {
-        &self.name
+    /// The session's own, once it is known.
+    pub fn own(&self) -> Option<&shells::Shell> {
+        self.own.as_ref()
     }
 
     /// `process` is the shell that runs in this session.
     pub fn runs_in(&mut self, process: u32) {
         // Also what that shell has turned into since, as after `exec fish`.
         if let Some(program) = system::program(process)
-            && (self.cmd.is_none() || plugins::is_shell(&program.name))
+            && (self.own.is_none() || plugins::is_shell(&program.name))
         {
-            self.name = program.name.to_ascii_lowercase();
-            self.cmd = Some(self.name == "cmd");
+            self.own = Some(shells::Shell::reading(&program.name));
         }
     }
 
-    /// The kind of the shell that a line typed now would be read by.
-    fn reads(&self) -> String {
-        self.inner.clone().unwrap_or_else(|| kind(&self.name))
+    /// The shell that a line typed now would be read by.
+    pub fn reads(&self) -> shells::Shell {
+        let known = self.inner.as_ref().or(self.own.as_ref());
+        known.cloned().unwrap_or_else(|| shells::Shell::reading(""))
     }
 
-    /// The line that goes to a folder.
-    fn go(&self, folder: &str) -> String {
-        let reads = self.reads();
-        let quoted = quoter(&reads)(folder);
-        match reads.as_str() {
-            // Also to another drive.
-            "cmd" => format!("cd /d {quoted}"),
-            // PowerShell takes brackets for wildcards otherwise.
-            "powershell" => format!("cd -LiteralPath {quoted}"),
-            _ => format!("cd {quoted}"),
-        }
+    /// What the shell said about the line that it didn't run.
+    fn refused(&self, line: &Unrun) -> Option<String> {
+        self.own.as_ref()?.refused(&line.said.text())
     }
 
-    /// What is in front of the shell, said before the output that it prints and once it has come.
-    /// A screen of ours that waits to be sent would go out after its own, and stay if that one
-    /// draws only once.
-    pub fn under(&mut self, agent: bool, covered: bool) {
-        (self.agent, self.covered) = (agent, covered);
-        if covered && let Some(live) = &self.live {
-            live.forget();
-        }
+    /// Said before the output that an agent in front of the shell prints.
+    pub fn under(&mut self, agent: bool) {
+        self.agent = agent;
     }
 
     /// `at` is the offset of the first byte.
@@ -270,14 +219,14 @@ impl Shell {
                     // A line that the shell couldn't read runs nothing, so there is no item of it.
                     // What the shell said about it is all there is to show.
                     if let Some(line) = self.unrun.take()
-                        && let Some(why) = refusal(&line.said.text(), &self.name)
+                        && let Some(why) = self.refused(&line)
                     {
                         let text = format!("Not run: {why}");
                         let id = format!("refused-{}", marked.from);
                         cx.put(id, What::Note { text, bad: true });
                     }
-                    // cmd marks only its prompts and not its commands, so its screen goes on showing.
-                    self.marked |= self.reads() != "cmd";
+                    // Where only prompts are marked, the screen goes on showing.
+                    self.marked |= self.reads().marks() != Marks::Prompts;
                     self.ready = false;
                     self.waiting.typed = None;
                     self.waiting.prompted = Some(Instant::now());
@@ -345,23 +294,24 @@ impl Shell {
 
     /// The aliases of the session's own shell are also what a new session can start with.
     pub fn aliases(&mut self, cx: &Cx, from: &str, inner: bool, aliases: Vec<Alias>) {
-        let from = kind(from);
+        let from = shells::Shell::reading(from);
         if !inner {
             cx.offer_aliases(aliases.clone());
-        } else if from == kind(&self.name) {
+        } else if Some(&from) == self.own.as_ref() {
             // It has read the same start files, so those of the outer one stand.
             return;
         }
-        self.aliases.insert(from, aliases);
+        self.aliases.insert(from.id().to_owned(), aliases);
     }
 
     /// Those of the session's own shell.
     fn own_aliases(&self) -> Option<&Vec<Alias>> {
-        self.aliases.get(&kind(&self.name)).or_else(|| self.aliases.get(""))
+        let own = self.own.as_ref().and_then(|own| self.aliases.get(own.id()));
+        own.or_else(|| self.aliases.get(""))
     }
 
-    pub fn at_shell(&mut self, inner: Option<&str>) -> bool {
-        let inner = inner.map(kind).filter(|inner| *inner != kind(&self.name));
+    pub fn at_shell(&mut self, inner: Option<shells::Shell>) -> bool {
+        let inner = inner.filter(|inner| Some(inner) != self.own.as_ref());
         let changed = inner != self.inner;
         self.inner = inner;
         changed
@@ -370,7 +320,7 @@ impl Shell {
     /// Those of the shell that a line would be typed into now.
     fn aliases_now(&self) -> &[Alias] {
         let list = match &self.inner {
-            Some(inner) => self.aliases.get(inner),
+            Some(inner) => self.aliases.get(inner.id()),
             None => self.own_aliases(),
         };
         list.map_or(&[], Vec::as_slice)
@@ -421,7 +371,7 @@ impl Shell {
     /// or shows what it made of a "!!" before it runs that.
     pub fn unrun(&self) -> Option<(Instant, Option<String>)> {
         let line = self.unrun.as_ref()?;
-        Some((line.since, refusal(&line.said.text(), &self.name)))
+        Some((line.since, self.refused(line)))
     }
 
     /// The shell holds a line that a phone typed and that never ran, so whatever is typed next
@@ -463,20 +413,14 @@ impl Shell {
     /// What the person is told about a shell that has printed no mark at all.
     fn silent(&self) -> String {
         let mut says = "This shell doesn't tell KalaReach what it does. Open Terminal".to_owned();
-        // Git Bash is the only one of these three Unix shells that kr sets up on Windows.
-        let has_lines: &[&str] = if cfg!(windows) {
-            &["bash", "pwsh", "powershell"]
-        } else {
-            &["zsh", "bash", "fish", "pwsh", "powershell"]
-        };
-        if has_lines.contains(&self.name.as_str()) {
+        if let Some(own) = self.own.as_ref().filter(|own| own.marks() == Marks::Commands) {
             // Without our lines a Unix shell doesn't find `kr` either.
             let kr = paths::bin();
             let home = std::env::home_dir().unwrap_or_default();
             let kr = match kr.strip_prefix(&home) {
                 _ if cfg!(windows) => "kr".to_owned(),
                 Ok(rest) => format!("~/{}", rest.display()),
-                Err(_) => quoter(&kind(&self.name))(&kr.to_string_lossy()),
+                Err(_) => own.quote(&kr.to_string_lossy()).unwrap_or_else(|| "kr".to_owned()),
             };
             says.push_str(&format!(", or run {kr} setup on the computer"));
         }
@@ -558,7 +502,7 @@ impl Shell {
                 return;
             }
         }
-        if self.covered || view.full_screen() {
+        if view.full_screen() {
             return;
         }
         if !self.live
@@ -605,11 +549,11 @@ impl Shell {
     }
 
     /// Starts pico again with a file, once it was left for that. Gives the line it typed.
-    pub async fn reopen(&mut self, cx: &Cx, command: &str, file: &str) -> String {
-        let line = format!("{command} {}", quoter(&self.reads())(file));
+    pub async fn reopen(&mut self, cx: &Cx, command: &str, file: &str) -> Option<String> {
+        let line = format!("{command} {}", self.reads().quote(file)?);
         // Nobody waits to hear of it: nano is there to be seen.
         self.say(cx, &line, &[], oneshot::channel().0).await;
-        line
+        Some(line)
     }
 
     /// Types the line and submits it. While a command runs, it goes to that command.
@@ -674,13 +618,11 @@ impl Shell {
     fn line_of(&self, command: &str, value: Option<&str>) -> Option<String> {
         match (command, value) {
             ("shell/history", Some(line)) => return Some(line.to_owned()),
-            ("shell/folder", Some(folder)) => return Some(self.go(folder)),
+            ("shell/folder", Some(folder)) => return self.reads().go_to(folder),
             _ => {}
         }
         if let Some(app) = command.strip_prefix("start/") {
-            let reads = self.reads();
-            let word = |program: String| to_run(&program, &reads);
-            return apps::start_line(app, value.unwrap_or_default(), word, quoter(&reads));
+            return apps::start_line(app, value.unwrap_or_default(), &self.reads());
         }
         // Its name and Enter, as if the person had typed it.
         let name = command.strip_prefix("alias/")?;
@@ -699,18 +641,14 @@ impl Shell {
             return Err(agents::no(Why::NotNow, &text));
         }
         // An alias of the person's may do more than start it.
-        let aliases = self.aliases_now();
+        let (aliases, reads) = (self.aliases_now(), self.reads());
         let alias = |word: &str| {
-            let starts = |alias: &Alias| alias.agent && alias.only_starts(&agent.app);
+            let starts = |alias: &Alias| alias.agent && alias.only_starts(&agent.app, &reads);
             aliases.iter().find(|alias| alias.name == word && starts(alias))
         };
-        let reads = self.reads();
         let start = match agent.typed.split(' ').find_map(alias) {
             Some(alias) => Some(alias.name.clone()),
-            None => {
-                let word = |program: String| to_run(&program, &reads);
-                apps::start_line(&agent.app, "", word, quoter(&reads))
-            }
+            None => apps::start_line(&agent.app, "", &reads),
         };
         let start = start.ok_or_else(agents::not_now)?;
         let past = aliases::past(aliases, &start, &agent.app, &reads);
@@ -842,7 +780,3 @@ fn is_agent(line: &str) -> bool {
     let name = first.rsplit(['/', '\\']).next().unwrap_or(first);
     plugins::for_command(name).is_some_and(|app| app.program.agent)
 }
-
-#[cfg(test)]
-#[path = "shell/quoting.rs"]
-mod quoting;

@@ -29,17 +29,15 @@ pub use claude::Claude;
 pub use codex::Codex;
 pub use opencode::OpenCode;
 pub use screen::Screen;
-pub use shell::links::look as look_for_web_apps;
-pub use shell::{Reader, SHELL_LINES, STUCK, Shell, Told, UNRUN};
+use shell::Shell;
+pub use shell::{Reader, SHELL_LINES, STUCK, Told, UNRUN};
 pub use typing::{
-    NAME_THE_FILE, mention, plain, quoter, to_run, type_in, type_to, typed, unnamed, unread,
-    with_files,
+    NAME_THE_FILE, NOT_WRITTEN, mention, type_in, type_to, typed, unnamed, with_files,
 };
 
-use crate::hub::{Cx, Done, Hook, InFront};
-use crate::plugins::{self, module};
-use crate::stand_in;
-use crate::system::Program;
+use crate::hub::{Cx, Done, Hook};
+use crate::shells;
+use crate::system::{self, Program};
 use crate::term::{Marked, View};
 use kr_wire::{Does, Failure, Got, PaletteCommand, PickChoice, Spot, When, Why};
 use std::ffi::OsString;
@@ -131,7 +129,7 @@ impl Front {
 
     /// Which shell is in front: `inner` names one started inside the session's shell. True when
     /// that changed.
-    pub fn at_shell(&mut self, inner: Option<&str>) -> bool {
+    pub fn at_shell(&mut self, inner: Option<shells::Shell>) -> bool {
         match self {
             Front::Shell(shell) => shell.at_shell(inner),
             _ => false,
@@ -335,6 +333,126 @@ pub fn for_program(cx: &Cx, program: &Program, full_screen: bool, shell: u32) ->
 pub fn from_screen(program: &Program, full_screen: bool) -> Option<Front> {
     let shows = full_screen || plugins::shows(program);
     shows.then(|| Front::Screen(Box::new(Screen::new(program.pid, &program.name))))
+}
+
+/// A shell or a file transfer on another computer, or a plain shell as somebody else or in a
+/// container. Whatever goes on there, it is the person that it listens to, also in a shell that
+/// turns nothing on that would say so.
+///
+/// macOS keeps the arguments of another person's program, such as `sudo`, to itself. Then the
+/// `line` that started it says them.
+pub fn waits_on_the_person(program: &Program, line: Option<&str>) -> bool {
+    let mut args: Vec<&str> = program.args.iter().skip(1).map(String::as_str).collect();
+    if program.args.is_empty() {
+        let mut words = line.unwrap_or_default().split_whitespace();
+        if words.next() != Some(program.name.as_str()) {
+            return false;
+        }
+        args = words.collect();
+    }
+    match program.name.as_str() {
+        "ssh" | "mosh" | "mosh-client" | "telnet" | "ftp" | "sftp" => reads_itself(program),
+        "su" => shell_as(&args),
+        "sudo" | "doas" => sudo_shell(&args),
+        "docker" | "podman" | "kubectl" => {
+            args.iter().any(|arg| matches!(*arg, "exec" | "run")) && ends_in_a_shell(&args)
+        }
+        _ => false,
+    }
+}
+
+/// `su` without a command to run.
+fn shell_as(args: &[&str]) -> bool {
+    let command = |arg: &&str| {
+        ["-c", "--command", "--session-command"].iter().any(|flag| arg.starts_with(flag))
+    };
+    !args.iter().any(command)
+}
+
+/// `sudo -s`, `sudo -i`, `sudo su` or `sudo bash`, and not `sudo make`.
+fn sudo_shell(args: &[&str]) -> bool {
+    let long_with_a_value =
+        ["user", "group", "prompt", "host", "other-user", "close-from", "chdir", "role", "type"];
+    let (mut at, mut asks_for_one) = (0, false);
+    while let Some(arg) = args.get(at).filter(|arg| arg.starts_with('-')) {
+        at += 1;
+        if let Some(long) = arg.strip_prefix("--") {
+            asks_for_one |= matches!(long, "shell" | "login");
+            at += usize::from(long_with_a_value.contains(&long));
+            continue;
+        }
+        // Flags may share one dash, as in `-iu`. One that takes a value takes the rest of the word,
+        // or the next word.
+        for (place, flag) in arg.char_indices().skip(1) {
+            asks_for_one |= matches!(flag, 's' | 'i');
+            if "ugUpChrtTDR".contains(flag) {
+                at += usize::from(place + 1 == arg.len());
+                break;
+            }
+        }
+    }
+    match args.get(at..).unwrap_or_default() {
+        [] => asks_for_one,
+        ["su", rest @ ..] => shell_as(rest),
+        command => ends_in_a_shell(command) && is_a_shell(command[0]),
+    }
+}
+
+/// The last words are a shell and its options, with no script: `exec -it web sh`.
+fn ends_in_a_shell(args: &[&str]) -> bool {
+    let Some(at) = args.iter().rposition(|arg| is_a_shell(arg)) else { return false };
+    // Right after an option such a word is what the option is set to: `find -name sh`.
+    let alone =
+        ["--", "-i", "-t", "-it", "-ti", "--interactive", "--tty", "--rm", "-l", "--latest"];
+    let set = at
+        .checked_sub(1)
+        .is_some_and(|before| args[before].starts_with('-') && !alone.contains(&args[before]));
+    !set && args[at + 1..].iter().all(|arg| arg.starts_with('-'))
+}
+
+fn is_a_shell(word: &str) -> bool {
+    shells::Shell::called(word.rsplit('/').next().unwrap_or(word)).is_some()
+}
+
+/// A program that reads what the person types in its own way, without taking the whole screen:
+/// shells somewhere else or as somebody else, and prompts such as a debugger's.
+fn reads_itself(program: &Program) -> bool {
+    let args: Vec<&str> = program.args.iter().skip(1).map(String::as_str).collect();
+    let has = |all: &[&str]| args.iter().any(|arg| all.contains(arg));
+    let plain = || args.iter().filter(|arg| !arg.starts_with('-')).count();
+    match program.name.as_str() {
+        "ssh" => !runs_a_command(&args),
+        "mosh" | "mosh-client" | "telnet" | "ftp" | "sftp" | "irb" | "ghci" | "julia" | "R"
+        | "iex" | "erl" | "gdb" | "lldb" | "bc" => true,
+        "su" => shell_as(&args),
+        "sh" | "dash" => plain() == 0,
+        "sudo" | "doas" => has(&["-s", "-i", "su", "--shell", "--login"]),
+        "docker" | "podman" | "kubectl" => {
+            has(&["compose"]) && has(&["exec", "run"])
+                || has(&["exec", "run", "attach"])
+                    && has(&["-it", "-ti", "-i", "-t", "--interactive", "--tty", "--stdin"])
+        }
+        "mysql" | "mariadb" | "redis-cli" | "mongosh" => !has(&["-e", "--execute", "--eval"]),
+        name => system::is_picker(name, &program.args),
+    }
+}
+
+/// `ssh host make` runs one command there. `ssh host` opens a shell.
+fn runs_a_command(args: &[&str]) -> bool {
+    let mut plain = 0;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.strip_prefix('-') {
+            Some("t" | "tt") => return false,
+            // These take the next argument as their value.
+            Some(flag) if flag.len() == 1 && "bcDEeFIiJLlmOopPQRSWw".contains(flag) => {
+                args.next();
+            }
+            Some(_) => {}
+            None => plain += 1,
+        }
+    }
+    plain > 1
 }
 
 /// A button that runs when it is tapped.

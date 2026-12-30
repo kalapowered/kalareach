@@ -6,7 +6,7 @@
 
 use super::Shell;
 use super::typing::{Of, Typing};
-use crate::agents::{self, NAME_THE_FILE, quoter, unnamed};
+use crate::agents::{self, NAME_THE_FILE, unnamed};
 use crate::hold;
 use crate::hub::{Cx, Done, Mail, Queued, now};
 use crate::link::file_ref;
@@ -222,9 +222,12 @@ impl Shell {
 
     /// Types a line for `reader` and nobody else, and says what came of it.
     fn offer(&mut self, cx: &Cx, line: Line, reader: Reader, shown: bool) {
-        let bytes = self.bytes(&line);
-        let typed = agents::with_files(&line.text, &line.files, quoter(&self.reads()));
-        let typed = typed.trim().to_owned();
+        let Some((typed, bytes)) = self.written(&line) else {
+            if !shown {
+                show(cx, &line);
+            }
+            return keep_from(cx, &line.id, agents::NOT_WRITTEN);
+        };
         let (id, taken_back) = (line.id.clone(), self.waiting.taken_back);
         if let Some(run) = &self.run {
             run.offers(&bytes);
@@ -484,13 +487,13 @@ impl Shell {
         }
     }
 
-    /// The line as keys, with the Enter that submits it.
-    fn bytes(&self, line: &Line) -> Vec<u8> {
-        let write = quoter(&self.reads());
-        let mut bytes =
-            agents::typed(&agents::with_files(&line.text, &line.files, write), self.paste);
+    /// The line as the shell names its command, and as keys with the Enter that submits it.
+    fn written(&self, line: &Line) -> Option<(String, Vec<u8>)> {
+        let reads = self.reads();
+        let text = agents::with_files(&line.text, &line.files, |file| reads.quote(file))?;
+        let mut bytes = agents::typed(&text, self.paste);
         bytes.push(b'\r');
-        bytes
+        Some((text.trim().to_owned(), bytes))
     }
 }
 

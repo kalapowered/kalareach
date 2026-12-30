@@ -18,6 +18,7 @@ mod push;
 mod really;
 mod setup;
 mod shell;
+mod shells;
 mod stand_in;
 mod system;
 mod term;

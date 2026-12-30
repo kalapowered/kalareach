@@ -4,14 +4,11 @@
 //! shell put that aside, and only once the shell says that it has, the line follows. Otherwise the
 //! two could run as one.
 
-use super::block::Block;
 use super::waiting::{SHELL_LINES, keep, keep_rest};
-use super::{Shell, Unrun, asks_for_more, run};
-use crate::agents::{self, quoter};
-use crate::hold::{Closed, TypedIf};
+use super::{Shell, Unrun, run};
+use crate::agents;
 use crate::hub::{Cx, Done};
-use crate::plugins;
-use crate::shell::set_aside;
+use crate::shells;
 use crate::system;
 use crate::term::View;
 use kr_wire::{Got, Why};
@@ -81,15 +78,15 @@ impl Shell {
         if self.goes_on {
             return give_back(cx, line, agents::no(Why::NotNow, IN_THE_WAY));
         }
-        let key = set_aside(&self.reads());
+        let key = self.reads().aside_keys();
         // A program that the shell runs to pick something has no such key. And a shell that an
         // earlier version set up doesn't answer it: remove `asides` once none of those is open.
-        let shell = |pid| system::program(pid).is_some_and(|it| plugins::is_shell(&it.name));
+        let shell = |pid| system::program(pid).as_ref().and_then(shells::Shell::of).is_some();
         if self.asides == Some(false) || !cx.program().is_none_or(shell) {
-            return self.type_line(cx, line, &key, None).await;
+            return self.type_line(cx, line, key).await;
         }
-        let (since, keys) = (Instant::now(), cx.desk().keys);
-        let refused = Some(agents::type_in(cx, &key).await).filter(|got| *got != Got::Done);
+        let since = Instant::now();
+        let refused = Some(agents::type_in(cx, key).await).filter(|got| *got != Got::Done);
         let (cx, behind) = (cx.clone(), Vec::new());
         let (twice, paste) = (false, self.paste);
         self.asking = Some(Asking { cx, line, behind, since, twice, keys, paste, said: refused });
@@ -148,7 +145,7 @@ impl Shell {
     /// Types what waits for the shell's word once that has come, and gives it back if it doesn't.
     pub async fn go_on(&mut self, cx: &Cx, view: &View) {
         self.clear_half(cx).await;
-        let (key, patience) = (set_aside(&self.reads()), self.patience());
+        let (key, patience) = (self.reads().aside_keys(), self.patience());
         let Some(asking) = &mut self.asking else { return };
         let said = match asking.said.take() {
             Some(said) => said,
@@ -195,20 +192,25 @@ impl Shell {
             Of::Row(id) if !cx.queued(SHELL_LINES).contains(id) || cx.stops_now() => return,
             Of::Row(id) => cx.waiting(id),
         };
+        let reads = self.reads();
+        let Some(text) = agents::with_files(&line.text, &line.files, |file| reads.quote(file))
+        else {
+            return give_back(cx, line, agents::no(Why::Other, agents::NOT_WRITTEN));
+        };
         let was_ready = self.ready;
         let starts = self.run.is_none() && self.marked && self.unrun.is_none();
         if self.run.is_none() && self.marked {
             // Wide enough that nothing the shell says about a line is broken in two.
             let said = || run::Output::new(200);
             let since = Instant::now();
-            let new = || Unrun { since, more: false, block: Block::default(), said: said() };
+            let new = || Unrun { since, more: false, typed: String::new(), said: said() };
             let unrun = self.unrun.get_or_insert_with(new);
             unrun.since = since;
-            unrun.block.read(&line.text);
-            unrun.more = unrun.block.open() || !unrun.block.quoted() && asks_for_more(&line.text);
+            unrun.typed.push_str(&line.text);
+            unrun.typed.push('\n');
+            unrun.more = reads.open(&unrun.typed);
             (self.ready, self.waiting.prompted) = (false, None);
         }
-        let text = agents::with_files(&line.text, &line.files, quoter(&self.reads()));
         let mut bytes = keys.to_vec();
         bytes.extend(agents::typed(&text, self.paste));
         bytes.push(b'\r');

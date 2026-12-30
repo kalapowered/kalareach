@@ -35,7 +35,7 @@ pub use awake::{Awake, keep_awake, on_battery_now};
 pub use env::environment;
 pub use folders::{aside, ask_for_folders, why_no_folder};
 #[cfg(target_os = "linux")]
-pub use linux::{listening, local_ports, name_process, new_groups, parents, variable};
+pub use linux::{exe, listening, local_ports, name_process, new_groups, parents, variable};
 #[cfg(target_os = "macos")]
 pub use mac::{in_front, listeners, name_window, rename, variable, window_name};
 pub use names::{name as program_name, own_args, plain as plain_name, shows_another};

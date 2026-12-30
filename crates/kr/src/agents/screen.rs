@@ -8,11 +8,10 @@ pub mod reopen;
 pub mod text;
 mod way;
 
-use crate::agents::{
-    self, NAME_THE_FILE, button, codex, fill, pick, plain, quoter, typed, unnamed,
-};
+use crate::agents::{self, NAME_THE_FILE, button, codex, fill, pick, typed, unnamed};
 use crate::hub::{Cx, Done};
 use crate::plugins::{self, Plugin};
+use crate::shells::{Shell, plain};
 use crate::system;
 use crate::term::{Mark, Marked, View, key_bytes};
 use kr_wire::{Got, PaletteCommand, PickChoice, SessionKind, Spot, When, Why};
@@ -350,14 +349,17 @@ impl Screen {
                 if unnamed(text, files) {
                     return agents::no(Why::NotNow, "Answer nano first, then send the file.");
                 }
-                bytes.extend(typed(&agents::with_files(text, files, str::to_owned), false));
+                let named = agents::with_files(text, files, |path| Some(path.to_owned()));
+                bytes.extend(typed(&named.unwrap_or_default(), false));
                 bytes.push(b'\r');
             }
             None => {
                 if !agent && unnamed(text, files) {
                     return agents::no(Why::Unsupported, NAME_THE_FILE);
                 }
-                let words = self.words(text, files, agent);
+                let Some(words) = self.words(text, files, agent) else {
+                    return agents::no(Why::Other, agents::NOT_WRITTEN);
+                };
                 bytes.extend(typed(&words, self.paste));
                 if plugin.is_none_or(|plugin| !plugin.screen.text) {
                     // Enter goes by itself a moment later, as from a person: Codex and others
@@ -383,23 +385,23 @@ impl Screen {
 
     /// The words with the files that they name written for what reads them. An agent reads the
     /// paths it is given, so it gets those that aren't named too.
-    fn words(&self, text: &str, files: &[String], agent: bool) -> String {
-        let write = login_quoter();
-        let mut words = agents::with_files(text, files, write);
+    fn words(&self, text: &str, files: &[String], agent: bool) -> Option<String> {
+        let login = Shell::login();
+        let mut words = agents::with_files(text, files, |path| login.quote(path))?;
         if agent {
             for path in files {
-                if words.contains(&write(path)) {
+                let quoted = login.quote(path)?;
+                if words.contains(&quoted) {
                     continue;
                 }
                 if !words.is_empty() {
                     // Without pastes a new line would send each on its own.
                     words.push(if self.paste { '\n' } else { ' ' });
                 }
-                let path = if plain(path) { path.clone() } else { write(path) };
-                words.push_str(&path);
+                words.push_str(if plain(path) { path } else { &quoted });
             }
         }
-        words
+        Some(words)
     }
 
     /// Words for a Codex that runs without us. They are typed only while it rests, so that no
@@ -416,7 +418,11 @@ impl Screen {
             return;
         }
         // An empty line at the end would be typed for nothing, and its Enter sends without it.
-        let mut words = self.words(text, files, true).trim_end().to_owned();
+        let Some(words) = self.words(text, files, true) else {
+            let _ = done.send(agents::no(Why::Other, agents::NOT_WRITTEN));
+            return;
+        };
+        let mut words = words.trim_end().to_owned();
         if let Some(why) = codex::menus::cant_type(&words) {
             cx.say_on_screen(why);
             let _ = done.send(agents::no(Why::Unsupported, why));
@@ -870,11 +876,6 @@ fn box_is_empty(view: &View) -> bool {
 /// break between them. It takes only what stands before the cursor, and nothing where nothing does.
 fn erase(words: &str) -> Vec<u8> {
     vec![0x15; 2 * words.split(['\n', '\r']).count()]
-}
-
-fn login_quoter() -> fn(&str) -> String {
-    let shell = system::login_shell();
-    quoter(&shell.file_name().unwrap_or_default().to_string_lossy())
 }
 
 /// A tab ends at every fourth column or every eighth, as it is set up, and shows as spaces. One

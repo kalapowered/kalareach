@@ -25,22 +25,6 @@ mod windows;
 #[cfg(windows)]
 pub use windows::{add, forget_policy, has_lines, refresh, remove, shells, write_files};
 
-/// Typed into the shell's prompt, this puts what is on the line aside until the next prompt. It is
-/// a key that no keyboard has: one from the private range, in the one form that fish reads too. On
-/// Windows it is F24 for PowerShell, going down and up as a pseudoconsole is told a key, and for
-/// Git Bash the same key as elsewhere with each character spelled out, so that the pseudoconsole
-/// hands it over whole. `reads` is the shell at the prompt.
-pub fn set_aside(reads: &str) -> Vec<u8> {
-    const KEY: &[u8] = b"\x1b[57999u";
-    if !cfg!(windows) {
-        KEY.to_vec()
-    } else if reads != "bash" {
-        b"\x1b[135;0;0;1;0;1_\x1b[135;0;0;0;0;1_".to_vec()
-    } else {
-        KEY.iter().flat_map(|byte| format!("\x1b[0;0;{byte};1;0;1_").into_bytes()).collect()
-    }
-}
-
 /// Whether the shell that a new session runs has our lines, which put the shims first on its PATH.
 pub fn login_joins() -> bool {
     let login = crate::system::login_shell();

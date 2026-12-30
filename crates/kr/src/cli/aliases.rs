@@ -7,6 +7,7 @@
 use crate::agents::aliases;
 use crate::hub::ToMain;
 use crate::hub::client::Main;
+use crate::shells::Shell;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::process::ExitCode;
@@ -14,7 +15,7 @@ use std::process::ExitCode;
 /// More than any shell's aliases take.
 const PRINTED: u64 = 1 << 20;
 /// The end of the history says enough about what a person uses.
-const HISTORY: u64 = 4 << 20;
+const HISTORY: u64 = 1 << 20;
 
 pub fn run(args: &[String]) -> ExitCode {
     let _ = hand_over(args);
@@ -27,7 +28,8 @@ fn hand_over(args: &[String]) -> Option<()> {
     let mut printed = Vec::new();
     std::io::stdin().take(PRINTED).read_to_end(&mut printed).ok()?;
     let history = args.get(1).and_then(|file| end_of(file)).unwrap_or_default();
-    let aliases = aliases::read(&shell, &String::from_utf8_lossy(&printed), &history);
+    let aliases =
+        aliases::read(&Shell::reading(&shell), String::from_utf8_lossy(&printed).into(), history);
     let mut main = Main::connect().ok()?;
     // A shell that was started inside the session's own says so.
     let inner = args.get(2).is_some_and(|word| word == "inner");

@@ -124,7 +124,8 @@ pub async fn send(
 fn input(text: &str, files: &[String]) -> (Vec<Value>, Vec<String>) {
     let (pictures, others): (Vec<String>, Vec<String>) =
         files.iter().cloned().partition(|path| items::file(path).mime.starts_with("image/"));
-    let mut words = with_files(text, &others, str::to_owned);
+    let written = with_files(text, &others, |path| Some(path.to_owned()));
+    let mut words = written.unwrap_or_default();
     for path in others {
         if !words.contains(&path) {
             if !words.is_empty() {

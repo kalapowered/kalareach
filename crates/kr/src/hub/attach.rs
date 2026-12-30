@@ -6,6 +6,7 @@
 use super::session::{Cx, Mail, Start, Task, now};
 use super::{Hub, Live, stash, talk};
 use crate::hold::{Client, From, Screen};
+use crate::shells::Shell;
 use crate::term::View;
 use crate::{paths, system};
 use kr_wire::{Session, SessionKind, SessionState, What};
@@ -212,13 +213,16 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
     };
     let (mail, letters) = mpsc::channel(64);
     let wake = Arc::new(Notify::new());
-    let command = resumed.as_ref().and_then(|resumed| Some(resumed.command.as_ref()?.0.clone()));
+    let command = resumed.as_ref().and_then(|resumed| Some(resumed.command.as_ref()?.0.as_str()));
+    let shell = system::program(info.shell).as_ref().and_then(Shell::of);
+    let shell = shell.unwrap_or_else(Shell::login);
+    let starts = command.map(|line| shell.split(line).programs());
     hub.add(Live {
         info: session,
         state,
         line,
         ran,
-        command: command.unwrap_or_default(),
+        starts: starts.unwrap_or_default(),
         password: None,
         talk: conversation,
         screen: None,

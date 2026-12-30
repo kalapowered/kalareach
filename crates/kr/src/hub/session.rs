@@ -6,15 +6,14 @@
 use super::list::Agent;
 use super::password::{self, Asker, Question};
 use super::waits::{self, Waits};
-use super::{AskTicket, Hub, Queued, Times, attach, plugin, ran, stash};
-use crate::agents::aliases::{self, Alias};
+use super::{AskTicket, Hub, Queued, Times, attach, ran, stash};
+use crate::agents::aliases::Alias;
 use crate::agents::screen::reopen::{Arrival, Reopen};
-use crate::agents::screen::text;
-use crate::agents::{self, Front, Shell};
+use crate::agents::{self, Front};
 use crate::change::Files;
 use crate::hold::{self, Client, Desk, News};
 use crate::paths;
-use crate::plugins::{self, module};
+use crate::shells::{Marks, Shell};
 use crate::system::{self, Program};
 use crate::term::{Mark, Marked, View, key_bytes};
 use kr_hold::holder::{WINDOW_DUE, stops};
@@ -345,7 +344,7 @@ impl Cx {
     pub fn goes_on_in(&self, folder: Option<&str>, app: &str, name: &str, opens: &str) {
         self.hub.update(&self.session, |live| {
             live.untouched = false;
-            let typed = aliases::begins(&live.command).collect::<Vec<_>>().join(" ");
+            let typed = live.starts.clone();
             live.agent = Some(Agent {
                 app: app.to_owned(),
                 name: name.to_owned(),
@@ -831,7 +830,7 @@ impl Task {
         wake: Arc<Notify>,
         start: Start,
     ) -> Task {
-        let mut shell = Front::Shell(Box::new(Shell::new()));
+        let mut shell = Front::Shell(Box::default());
         let now = Instant::now();
         let mut task_number = 1;
         let mut command = None;
@@ -1098,7 +1097,7 @@ impl Task {
             && let Front::Shell(shell) = &mut self.shell
         {
             let line = shell.reopen(&self.cx, &reopen.command, &reopen.file).await;
-            self.arriving = Some((line, reopen.arrival));
+            self.arriving = line.map(|line| (line, reopen.arrival));
         }
         if self.view.full_screen() || self.view.reads_lines() {
             self.opened();
@@ -1168,11 +1167,12 @@ impl Task {
                     let whole = line.as_deref().unwrap_or_default();
                     let line = whole.lines().next().unwrap_or_default().trim().to_owned();
                     self.arriving.take_if(|(ours, _)| *ours != line);
+                    let starts = self.reads().split(&line).programs();
                     let since = now();
                     self.cx.hub.update(&self.cx.session, |live| {
                         live.state = SessionState::Working { since };
                         live.line.clone_from(&line);
-                        live.command.clone_from(&line);
+                        live.starts.clone_from(&starts);
                         if !ran::leaves(whole) {
                             live.ran = ran::shown(whole);
                         }
@@ -1482,7 +1482,7 @@ impl Task {
         let shell = self.own_shell();
         let (pid, name) = match &self.program {
             Some(program) => (program.pid, program.name.as_str()),
-            None => (self.shell_pid, shell.as_str()),
+            None => (self.shell_pid, shell.kind()),
         };
         let front = may.then(|| waits::Front { pid, name, tty: &self.tty, codex, opencode, unrun });
         self.waits.look(&self.cx, &self.view, front, answer);
@@ -1651,7 +1651,7 @@ impl Task {
         let shell = info.as_ref().ok().and_then(|info| system::program(info.shell));
         let alone = info.as_ref().is_ok_and(|info| {
             // With anything else in it, or a program that took the shell's place, it stays.
-            info.alone && shell.as_ref().is_some_and(|shell| plugins::is_shell(&shell.name))
+            info.alone && shell.as_ref().and_then(Shell::of).is_some()
         });
         // As the holder has it now: a window may have come, typed and gone since the task heard.
         let desk_typed = info.as_ref().map_or(self.desk.typed, |info| info.desk.typed);
@@ -1688,9 +1688,10 @@ impl Task {
         // marks don't say that is in doubt once somebody has typed since its last prompt, in a
         // window or on a phone. The marks of a shell that ran inside another are not its own.
         let says = self.marked
-            && shell.is_some_and(|shell| {
-                matches!(shell.name.as_str(), "bash" | "zsh" | "fish" | "pwsh" | "powershell")
-            });
+            && shell
+                .as_ref()
+                .and_then(Shell::of)
+                .is_some_and(|it| it.facts().marks == Marks::Commands);
         let typed = desk_typed.max(self.cx.hub.phone_typed(&self.cx.session));
         // Where cmd's screen can tell, it says more than when something was typed last: a terminal
         // sends bytes of its own just after a prompt is drawn, and cmd shows each line of a batch
@@ -1764,11 +1765,9 @@ impl Task {
         }
         // What the question led to runs before the prompt: an update, an editor.
         let modes = system::modes(&self.tty);
-        let panes = |name: &str| plugins::for_command(name).is_some_and(|one| one.program.panes);
-        let prompts = |name: &str| plugins::is_shell(name) || panes(name);
+        let prompts = |name: &str| Shell::called(name).is_some() || name == "tmux";
         let runs = self.program.as_ref().is_some_and(|program| !prompts(&program.name))
-            || modes.is_some_and(|now| now.lines)
-                && ["bash", "zsh", "fish"].contains(&self.own_shell().as_str());
+            || modes.is_some_and(|now| now.lines) && self.own_shell().facts().edits;
         if self.view.full_screen() {
             return self.asks_first.is_some() && runs;
         }
@@ -1853,9 +1852,9 @@ impl Task {
             }
         }
         // A command of a shell inside the session's shell leaves that shell the one to type into.
-        let inner = program.as_ref().filter(|program| plugins::is_shell(&program.name));
+        let inner = program.as_ref().and_then(Shell::of);
         if (info.front == info.shell || inner.is_some())
-            && self.shell.at_shell(inner.map(|program| program.name.as_str()))
+            && self.shell.at_shell(inner)
             && self.over.is_none()
         {
             self.shell.shown(&self.cx, &self.view);
@@ -2073,7 +2072,7 @@ impl Task {
             // which one without our lines, as Git Bash and Command Prompt, never does.
             _ if !self.marked && self.shell.shows_screen() => "Terminal".to_owned(),
             // The session's own shell, which needn't be the person's: Git Bash's on Windows.
-            _ => self.own_shell(),
+            _ => self.own_shell().kind().to_owned(),
         };
         let kind = match known {
             Some(app) if app.program.agent => SessionKind::Agent,
@@ -2600,27 +2599,21 @@ impl Task {
         let _ = done.send(got);
     }
 
-    /// The session's own shell by its name, which need not be the one that a login starts.
-    fn own_shell(&self) -> String {
+    /// The shell that a line typed now would be read by.
+    fn reads(&self) -> Shell {
         match &self.shell {
-            Front::Shell(shell) if !shell.name().is_empty() => {
-                system::plain_name(shell.name()).to_owned()
-            }
-            _ => shell_name(),
+            Front::Shell(shell) => shell.reads(),
+            _ => Shell::login(),
         }
     }
 
-    /// Something stands on the phones' screens before the shell's first prompt, for long enough that
-    /// what a person sends may be the answer to it.
-    fn shows_first(&self) -> bool {
-        let Front::Shell(shell) = &self.shell else { return false };
-        // Words that are followed by nothing are how a program asks. With none there, one that
-        // reads all the same is what the start file has ended in.
-        shell.shows_screen()
-            && self.last_output.elapsed() >= SEEN
-            && (self.view.cursor().1 > 0 || shell.is_overdue())
-            // Without our lines it may be the prompt, where this must not jump what waits.
-            && (self.start_file_runs() || self.has_our_lines())
+    /// The session's own shell, which need not be the one that a login starts.
+    fn own_shell(&self) -> Shell {
+        let known = match &self.shell {
+            Front::Shell(shell) => shell.own().cloned(),
+            _ => None,
+        };
+        known.unwrap_or_else(Shell::login)
     }
 
     /// The program of the command that runs, as one that a line can be offered to.
@@ -2732,13 +2725,6 @@ fn short(line: &str) -> String {
         Some((end, _)) => format!("{}…", &line[..end]),
         None => line.to_owned(),
     }
-}
-
-fn shell_name() -> String {
-    let shell = system::login_shell();
-    let name = shell.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
-    // The apps know a shell by its name, and "pwsh.exe" is none of theirs.
-    system::plain_name(&name).to_owned()
 }
 
 async fn at(when: Option<Instant>) {
