@@ -342,7 +342,7 @@ class Walk:
         # In the first three minutes after a start a window waits up to ten seconds for a `kr` that
         # says nothing, as for one that is slow for a good reason. The times here are those of any
         # later moment.
-        self.guest("up=$(cut -d. -f1 /proc/uptime); [ $up -ge 180 ] || sleep $((181 - up))")
+        time.sleep(max(0, 181 - int(self.guest("cut -d. -f1 /proc/uptime"))))
         slow = []
         for name, breaking in cases:
             self.guest(f"rm -f {kr}; {breaking}")
