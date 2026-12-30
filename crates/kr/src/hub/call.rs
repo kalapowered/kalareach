@@ -7,6 +7,7 @@ use super::{Hub, Who, settings, start};
 use crate::agents::{self, no};
 use crate::{paths, system};
 use kr_wire::{Call, Got, MachineSettings, SessionState, Why};
+use std::collections::HashSet;
 use std::sync::Arc;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -99,8 +100,11 @@ pub(super) async fn call(
 fn folders(recent: Vec<String>, like: &str) -> Vec<String> {
     if !like.starts_with('~') && !std::path::Path::new(like).has_root() {
         let like = like.to_lowercase();
+        let mut known = HashSet::new();
         return recent
             .into_iter()
+            // On Windows one folder can be written in two ways.
+            .filter(|folder| !cfg!(windows) || known.insert(folder.to_lowercase()))
             .filter(|folder| folder.to_lowercase().contains(&like))
             .take(FOLDERS)
             .collect();
@@ -168,4 +172,16 @@ impl Hub {
 
 fn gone() -> Got {
     no(Why::Gone, "This session has ended.")
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::folders;
+
+    #[test]
+    fn a_folder_is_listed_once_however_it_is_written() {
+        let recent = [r"C:\WINDOWS\system32", r"C:\code", r"C:\Windows\System32"];
+        let listed = folders(recent.map(str::to_owned).to_vec(), "");
+        assert_eq!(listed, [r"C:\WINDOWS\system32", r"C:\code"]);
+    }
 }
