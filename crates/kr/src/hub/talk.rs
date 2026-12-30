@@ -526,7 +526,7 @@ impl Talk {
 }
 
 /// Stands where rows are missing that the terminal still has.
-pub fn older_elsewhere() -> What {
+fn older_elsewhere() -> What {
     What::Note { text: "Older messages are only in the terminal.".to_owned(), bad: false }
 }
 

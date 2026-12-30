@@ -134,13 +134,6 @@ pub struct AskTicket {
 }
 
 impl AskTicket {
-    /// Waits for the first answer from a phone or from `kr`.
-    pub async fn reply(&mut self) -> Option<Reply> {
-        let reply = self.reply.as_mut()?.await.ok();
-        self.reply = None;
-        reply
-    }
-
     /// The way that the first answer comes, for whoever keeps the ticket elsewhere.
     pub fn answers(&mut self) -> Option<oneshot::Receiver<Reply>> {
         self.reply.take()
@@ -495,7 +488,7 @@ mod tests {
 
     /// Takes the answer and is done with the ticket at once.
     async fn take(mut ticket: AskTicket) {
-        ticket.reply().await.expect("an answer").taken();
+        ticket.answers().unwrap().await.expect("an answer").taken();
     }
 
     fn phone(id: &str) -> Who {
@@ -628,7 +621,7 @@ mod tests {
         let hub = hub();
         let mut ticket = ask(&hub);
         let asker = tokio::spawn(async move {
-            let reply = ticket.reply().await.expect("an answer");
+            let reply = ticket.answers().unwrap().await.expect("an answer");
             tokio::task::yield_now().await;
             reply.taken();
         });
@@ -648,7 +641,7 @@ mod tests {
         let hub = hub();
         let mut ticket = ask(&hub);
         let asker = tokio::spawn(async move {
-            ticket.reply().await.expect("an answer").unsure();
+            ticket.answers().unwrap().await.expect("an answer").unsure();
         });
         let first = hub.answer(&phone("1"), "a", ALLOW).await;
         asker.await.unwrap();
