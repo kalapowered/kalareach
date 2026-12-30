@@ -3962,45 +3962,87 @@ async fn a_stop_that_comes_too_late_holds_what_waits() {
     assert!(!machine.home.join("work/three").exists(), "a held line ran");
 }
 
-/// The main process is killed just after a phone has heard that its lines arrived. The next one has
-/// them, and only the person sends them.
+const UNTIL_GO: &str = "sh -c 'while [ ! -e go ]; do sleep 0.1; done'";
+
+/// The main process is killed or updated while lines wait for the end of a command. That still runs
+/// after it, so nothing was typed meanwhile: they run once, in their order.
 #[tokio::test(flavor = "multi_thread")]
-async fn lines_that_wait_outlive_the_main_process() {
+async fn lines_go_on_waiting_when_the_main_process_starts_again() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.run("echo zero").await;
+    let (ran, go) = (machine.home.join("work/ran"), machine.home.join("work/go"));
+    let arrived = || shell.core.unconfirmed().is_empty().then_some(());
+    for (name, killed) in [("a", true), ("b", false)] {
+        shell.start_program(UNTIL_GO).await;
+        for number in 1..=2 {
+            shell.say(&format!("echo {name}{number} >> ran"), Vec::new());
+            wait("it arrived", arrived).await;
+        }
+        // Until neither is being offered to the program any more.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        match killed {
+            true => machine.kill(),
+            false => machine.restart(),
+        }
+        shell.say(&format!("echo {name}3 >> ran"), Vec::new());
+        wait("it arrived", arrived).await;
+        std::fs::write(&go, "").unwrap();
+        let last = format!("{name}3\n");
+        let text = || std::fs::read_to_string(&ran).unwrap_or_default();
+        wait("all of them", || text().ends_with(&last).then_some(())).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let all: String = (1..=3).map(|number| format!("{name}{number}\n")).collect();
+        assert_eq!(text(), all);
+        std::fs::remove_file(&ran).unwrap();
+        std::fs::remove_file(&go).unwrap();
+        shell.over(&format!("echo {name}3 >> ran")).await;
+    }
+}
+
+/// The command that lines wait for ends while no main process runs. The last one may have typed the
+/// first of them, so only the person sends them.
+#[tokio::test(flavor = "multi_thread")]
+async fn lines_that_may_have_run_meanwhile_are_not_typed_again() {
     let mut machine = Machine::start();
     start_files(&machine.home);
     let (shell, talk, _watch) = start(&mut machine).await;
     shell.prompt().await;
     shell.run("echo zero").await;
-    let work = machine.home.join("work");
-    // One alone is still being offered to the program then, and has no row yet.
-    for (name, lines) in [("one", vec!["touch one"]), ("two", vec!["cd ..", "touch work/two"])] {
-        shell.start_program("sleep 9").await;
-        for line in &lines {
-            shell.say(line, Vec::new());
-            wait("it arrived", || shell.core.unconfirmed().is_empty().then_some(())).await;
-        }
-        // A row can be here a moment before the machine's word for it.
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        // What the phone says before it knows of that may count on those lines.
-        *shell.phone.refused.lock().unwrap() = Some(Vec::new());
-        machine.kill();
-        shell.say("touch work/behind behind", Vec::new());
-        let refused = || shell.phone.refused.lock().unwrap().as_ref()?.first().cloned();
-        talk.cancel(wait("refused", refused).await.0);
-        let mut held = Vec::new();
-        for line in &lines {
-            held.push(wait("held", || shell.waits(line).filter(|row| row.2)).await.0);
-        }
-        shell.back().await;
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        assert!(!work.join(name).exists(), "a line ran by itself");
-        assert!(!work.join("behind").exists(), "a line ran without the one before it");
-        for (line, id) in lines.iter().zip(&held) {
-            shell.row("held/send", id).await;
-            assert_eq!(shell.done(line).await.state, RunState::Good);
-        }
-        assert!(work.join(name).exists(), "it didn't run");
+    shell.start_program(UNTIL_GO).await;
+    let lines = ["cd ..", "touch work/two"];
+    for line in lines {
+        shell.say(line, Vec::new());
+        wait("it arrived", || shell.core.unconfirmed().is_empty().then_some(())).await;
     }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    // What the phone says before it knows of that may count on those lines.
+    *shell.phone.refused.lock().unwrap() = Some(Vec::new());
+    machine.kill_and(|home| {
+        std::fs::write(home.join("work/go"), "").unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+    });
+    shell.say("touch work/behind behind", Vec::new());
+    let refused = || shell.phone.refused.lock().unwrap().as_ref()?.first().cloned();
+    talk.cancel(wait("refused", refused).await.0);
+    let mut held = Vec::new();
+    for line in lines {
+        held.push(wait("held", || shell.waits(line).filter(|row| row.2)).await.0);
+    }
+    let why = format!("why-{}", held[0]);
+    wait("why", || shell.items().iter().any(|item| item.id == why).then_some(())).await;
+    shell.back().await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let work = machine.home.join("work");
+    assert!(!work.join("two").exists(), "a line ran by itself");
+    assert!(!work.join("behind").exists(), "a line ran without the one before it");
+    for (line, id) in lines.iter().zip(&held) {
+        shell.row("held/send", id).await;
+        assert_eq!(shell.done(line).await.state, RunState::Good);
+    }
+    assert!(work.join("two").exists(), "it didn't run");
 }
 
 /// A message of two lines comes while a loop of the shell's own runs, which ends a moment later.

@@ -44,10 +44,8 @@ const MAY_HAVE: &str = "Your message may have gone in as the answer to a passwor
                         if it is still to run when this command is over.";
 const CUT_OFF: &str = "Your message may have gone in already: KalaReach was stopped at that moment. Tap Send \
                        if it is still to run when this command is over.";
-const LOOK_FIRST: &str = "Not sent yet: no prompt of your shell has come so far. Look at the screen, then \
-                          tap Send, and it is typed there.";
-const MORE: &str = "Not sent yet: what runs now may ask something else next. Tap Send, and it is typed at \
-                    your shell's prompt.";
+const STARTED_AGAIN: &str = "Your message may have run already: KalaReach was started again at that moment. Look, \
+                             then tap Send if it is still to run.";
 /// A prompt whose editor never says that it reads, as where a start file writes over the mark, is
 /// taken to read by then.
 const LATE_EDITOR: Duration = Duration::from_millis(1500);
@@ -416,9 +414,25 @@ impl Shell {
         self.waiting.cut_off = true;
     }
 
-    /// Whether lines waited, or one was being offered, when an earlier main process ended.
-    pub fn was_cut_off(&self, cx: &Cx) -> bool {
-        self.waiting.cut_off || !cx.queued(SHELL_LINES).is_empty()
+    /// The command that ran when an earlier main process stopped, if lines waited then. Empty if
+    /// one of them may have been typed.
+    pub fn waited(&self, cx: &Cx) -> Option<String> {
+        let waited = self.waiting.cut_off || !cx.queued(SHELL_LINES).is_empty();
+        let run = self.run.as_ref().filter(|_| !self.waiting.cut_off);
+        waited.then(|| run.map(|run| run.command().id.clone()).unwrap_or_default())
+    }
+
+    pub fn still_runs(&self, id: &str) -> bool {
+        self.run.as_ref().is_some_and(|run| run.command().id == id)
+    }
+
+    /// One of the lines that wait may have gone in already. So only the person sends any of them.
+    pub fn hold_waited(&mut self, cx: &Cx) {
+        // The one that was being offered says so itself.
+        if let Some(first) = cx.queued(SHELL_LINES).first().filter(|_| !self.waiting.cut_off) {
+            keep_from(cx, first, STARTED_AGAIN);
+        }
+        self.hold_waiting(cx);
     }
 
     /// The line that a program is being offered right now.

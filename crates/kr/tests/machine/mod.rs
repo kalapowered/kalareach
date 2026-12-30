@@ -75,8 +75,15 @@ impl Machine {
     /// Ends it as a crash does, without a word, and starts the next one.
     #[allow(dead_code, reason = "only the conversation tests use it")]
     pub fn kill(&mut self) {
+        self.kill_and(|_| {});
+    }
+
+    /// The same, and does `between` while no main process runs.
+    #[allow(dead_code, reason = "only the conversation tests use it")]
+    pub fn kill_and(&mut self, between: impl FnOnce(&Path)) {
         self.main.kill().unwrap();
         self.main.wait().unwrap();
+        between(&self.home);
         self.turn_on();
     }
 

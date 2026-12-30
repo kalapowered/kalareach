@@ -86,6 +86,8 @@ pub struct Parts {
     pub startup: Option<String>,
     /// What was on its way there. Nobody knows whether it arrived.
     pub starting: Option<String>,
+    /// When somebody last typed at the desk.
+    pub typed: u64,
     /// Where the shell's process was at its last prompt.
     pub prompt_in: Option<String>,
     /// The prompt is on a full screen that a command left on.
@@ -125,6 +127,8 @@ pub struct Resumed {
     pub over: Option<(String, Vec<u8>)>,
     pub startup: Option<String>,
     pub starting: Option<String>,
+    /// Nothing from a version that didn't keep this.
+    pub typed: Option<u64>,
     pub prompt_in: Option<String>,
     pub left_full: bool,
     pub plugins: Vec<Left>,
@@ -161,6 +165,8 @@ struct Head {
     fed: bool,
     #[serde(default)]
     starting: Option<String>,
+    #[serde(default)]
+    typed: Option<u64>,
     #[serde(default)]
     restored: Option<bool>,
     #[serde(default)]
@@ -206,6 +212,7 @@ pub fn pack(parts: &Parts, kept: Kept) -> Option<Vec<u8>> {
         number: kept.number,
         startup: parts.startup.clone(),
         starting: parts.starting.clone(),
+        typed: Some(parts.typed),
         restored: kept.restored,
         phone_typed: kept.phone_typed,
         hidden: kept.hidden,
@@ -301,6 +308,7 @@ fn unpack(blob: &[u8]) -> Option<Unpacked> {
             over,
             startup: head.startup,
             starting: head.starting,
+            typed: head.typed,
             prompt_in: head.prompt_in,
             left_full: head.left_full,
             plugins,

@@ -796,6 +796,9 @@ pub(super) struct Task {
     startup_at: Option<Instant>,
     /// It is on its way into the terminal.
     starting: Option<String>,
+    /// The command that ran when the last main process stopped, if lines waited for its end. Empty
+    /// if one of them may have been typed since.
+    waited: Option<String>,
     /// The line of the question that the start file asks.
     asks_first: Option<String>,
     /// A program that takes seconds to start, was typed here and hasn't come to the front yet, and
@@ -867,6 +870,7 @@ impl Task {
         // So that a move while no main process looked is still seen.
         let mut prompt_in = None;
         let mut left_full = false;
+        let mut desk = Desk::default();
         let hidden = cx.hub.live(&cx.session, |live| live.hidden).unwrap_or_default();
         if let Some(resumed) = start.resumed {
             // The number of one that has ended may be another's by now, and that one is new.
@@ -897,6 +901,8 @@ impl Task {
                 );
                 cx.put("start-unsure", What::Note { text, bad: false });
             }
+            // An earlier version didn't say. It held what waited when somebody typed.
+            desk.typed = resumed.typed.unwrap_or(u64::MAX);
             prompt_in = resumed.prompt_in.map(PathBuf::from);
             left_full = resumed.left_full;
         }
@@ -911,7 +917,7 @@ impl Task {
             wake,
             view: start.view,
             size: start.size,
-            desk: Desk::default(),
+            desk,
             shell,
             over: None,
             program: None,
@@ -932,6 +938,7 @@ impl Task {
             startup,
             startup_at,
             starting: None,
+            waited: None,
             asks_first: None,
             due: None,
             last_output: now,
@@ -965,11 +972,16 @@ impl Task {
             if self.ends_when_left && info.desk.window {
                 self.recheck = Some(Instant::now() + WINDOW_DUE + Duration::from_millis(500));
             }
+            if info.desk.typed > 0 {
+                // What stands at the prompt may be theirs.
+                self.shell.taken_over(false);
+            }
             self.at_the_desk(info.desk);
             self.tty = info.tty;
-            // Its name is said from the first word on.
             if let Front::Shell(shell) = &mut self.shell {
+                // Its name is said from the first word on.
                 shell.runs_in(info.shell);
+                self.waited = shell.waited(&self.cx);
             }
             // A question may have been open before this task came, whoever typed before that.
             self.question.over();
@@ -977,21 +989,10 @@ impl Task {
             // As may another question, with nothing new printed.
             self.waits.printed();
         }
-        // A line that waited when the main process stopped may have been typed by then. Only the
-        // person knows whether to send it.
-        let waited = matches!(&self.shell, Front::Shell(shell) if shell.was_cut_off(&self.cx));
-        self.shell.hold_waiting(&self.cx);
-        // What a phone still has for the shell may count on such a line, as `rm` does on a `cd`. So
-        // it is refused, and stays on the phone until the person has seen this.
-        if waited && self.resume.is_none() {
-            self.number += 1;
-            if let Some(command) = &mut self.command {
-                command.front = self.number;
-            }
-        }
         self.describe();
         loop {
             self.stopped();
+            self.go_on_waiting();
             self.type_waiting().await;
             self.keep_lines().await;
             let (answers_by, types_at) = match &self.shell {
@@ -1065,6 +1066,28 @@ impl Task {
         }
     }
 
+    /// Lines that waited when the last main process stopped go on waiting if the command before
+    /// them still runs: no prompt came since, where one could have been typed.
+    fn go_on_waiting(&mut self) {
+        let caught_up = self.view.offset() >= self.old;
+        let decided = |command: &mut String| caught_up || command.is_empty();
+        let Some(command) = self.waited.take_if(decided) else { return };
+        let Front::Shell(shell) = &mut self.shell else { return };
+        if shell.still_runs(&command) {
+            return;
+        }
+        shell.hold_waited(&self.cx);
+        // What a phone still has for the shell may count on such a line, as `rm` does on a `cd`. So
+        // it is refused, and stays on the phone until the person has seen this.
+        if self.resume.is_none() && self.over.is_none() {
+            self.number += 1;
+            if let Some(command) = &mut self.command {
+                command.front = self.number;
+            }
+            self.describe();
+        }
+    }
+
     fn front(&mut self) -> &mut Front {
         self.over.as_mut().unwrap_or(&mut self.shell)
     }
@@ -1113,6 +1136,12 @@ impl Task {
 
     async fn output(&mut self, offset: u64, bytes: &[u8]) {
         let end = offset + bytes.len() as u64;
+        if offset > self.view.offset()
+            && let Some(command) = &mut self.waited
+        {
+            // Nobody knows what ended in what is missing.
+            command.clear();
+        }
         self.view.skip_to(offset);
         self.view.dark(self.cx.hub.dark());
         let marks = self.view.output(bytes);
@@ -2196,6 +2225,7 @@ impl Task {
             over,
             startup: self.startup.clone(),
             starting: self.starting.clone(),
+            typed: self.desk.typed,
             // A folder whose name isn't text can't be written down as it is.
             prompt_in: self.prompt_in.as_ref().map(|at| at.to_string_lossy().into_owned()),
             left_full: self.left_full,
@@ -2689,10 +2719,14 @@ impl Task {
         if let Front::Shell(shell) = &mut self.shell {
             shell.go_on(&self.cx, &self.view).await;
         }
-        let asks_to_look = self.asks_to_look.take();
-        let waits = matches!(&self.shell, Front::Shell(shell) if shell.waits_for_prompt(&self.cx));
-        if !waits || self.command.is_some() || self.question.open().is_some() {
-            return;
+        if self.command.is_none()
+            && self.waited.is_none()
+            && self.over.is_none()
+            && self.question.open().is_none()
+            && (!self.view.full_screen() || self.left_full)
+            && let Front::Shell(shell) = &mut self.shell
+        {
+            shell.type_waiting(&self.cx).await;
         }
         // Of a start file that ends in tmux no prompt comes: the prompts are in there.
         let front = self.program.as_ref().map_or(self.shell_pid, |program| program.pid);
