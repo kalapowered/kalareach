@@ -6,6 +6,7 @@ package to.kala.reach.ui.terminal
 
 import android.content.Context
 import android.view.KeyEvent
+import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 
 /**
@@ -23,3 +24,13 @@ class KeysFirst(context: Context) : FrameLayout(context) {
 /** A chord of Ctrl or Alt: in a terminal it is the program's. */
 fun chord(event: KeyEvent): Boolean =
     (event.isCtrlPressed || event.isAltPressed) && !event.isMetaPressed && !KeyEvent.isModifierKey(event.keyCode)
+
+/**
+ * A Japanese, Chinese or Korean keyboard is up. It builds a word from several keys and can only do
+ * so where the word stays open to change until it is chosen.
+ */
+fun buildsWords(keyboards: InputMethodManager): Boolean {
+    val subtype = keyboards.currentInputMethodSubtype ?: return false
+    val language = subtype.languageTag.ifEmpty { subtype.locale }.substringBefore('-').substringBefore('_')
+    return language in setOf("ja", "ko", "zh", "yue")
+}

@@ -10,6 +10,7 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import android.os.Looper
 import android.view.WindowInsets
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -37,9 +38,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,7 +71,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import org.connectbot.terminal.ComposeController
 import org.connectbot.terminal.SelectionController
 import org.connectbot.terminal.Terminal
 import org.connectbot.terminal.TerminalEmulator
@@ -225,12 +233,34 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
         val fits = TermSize(cols.toUShort(), rows.toUShort())
 
         val view = LocalView.current
-        // The terminal has the focus: what an attached keyboard types is for it.
+        var composer by remember(emulator) { mutableStateOf<ComposeController?>(null) }
+        // The terminal has the focus: what an attached keyboard types is for it. A word that is still
+        // being built stays with the on-screen keyboard, which holds its own copy of it.
         var typing by remember { mutableStateOf(false) }
         val window = remember(view) { generateSequence(view.parent) { it.parent }.filterIsInstance<KeysFirst>().firstOrNull() }
         DisposableEffect(window) {
-            window?.first = { typing && chord(it) }
+            window?.first = { typing && composer?.getComposedText().isNullOrEmpty() && chord(it) }
             onDispose { window?.first = null }
+        }
+        val lifecycle = LocalLifecycleOwner.current
+        LaunchedEffect(composer) {
+            val composer = composer ?: return@LaunchedEffect
+            val keyboards = context.getSystemService(InputMethodManager::class.java)
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                // The keyboard's language changes without a word to the app, so it is asked.
+                val words = flow {
+                    while (true) {
+                        emit(buildsWords(keyboards))
+                        delay(400)
+                    }
+                }
+                // Ctrl or Alt held in the key row is for one letter, typed as it is.
+                combine(words, snapshotFlow { mods.bits != 0 }) { builds, held -> builds to held }
+                    .collect { (builds, held) ->
+                        val wanted = builds && !(held && composer.getComposedText().isEmpty())
+                        if (wanted != composer.isComposeModeActive) composer.toggleComposeMode()
+                    }
+            }
         }
         // Only while the screen is in front: a shown session gets no push, and an answer from a
         // notification brings the connection up while the app is away.
@@ -341,6 +371,7 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
                         foregroundColor = p.ttyText,
                         keyboardEnabled = true,
                         onSelectionControllerAvailable = { selection = it },
+                        onComposeControllerAvailable = { composer = it },
                         showSoftKeyboard = keyboard,
                         focusRequester = focus,
                         onTerminalTap = { keyboard = true },
