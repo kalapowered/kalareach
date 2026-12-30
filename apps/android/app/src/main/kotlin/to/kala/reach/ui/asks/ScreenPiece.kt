@@ -149,11 +149,11 @@ private class Stays : NestedScrollConnection {
     }
 }
 
-/** A choice is taken by somebody who had all of the question before them. */
+/** What stands above the choices or the keys, and how far it was read. */
 private class Reading(
     val scroll: ScrollState,
+    /** Its start and its end were in view. */
     val whole: Boolean,
-    val fromTop: Boolean,
     above: State<Boolean>,
     /** Where the row with the cursor stands, once it was laid out. */
     val cursor: MutableState<Int?>,
@@ -185,7 +185,7 @@ private fun reading(words: String): Reading {
             top && bottom
         }
     }
-    return Reading(scroll, top && bottom, top, remember(scroll) { derivedStateOf { scroll.value > 0 } }, cursor)
+    return Reading(scroll, top && bottom, remember(scroll) { derivedStateOf { scroll.value > 0 } }, cursor)
 }
 
 @Composable
@@ -203,7 +203,8 @@ fun ScreenPiece(model: AppModel, open: OpenAsk, what: AskWhat.InTerminal, compac
     val numbered = choices.isNotEmpty()
     val words = remember(what.rows, what.text, numbered) { if (numbered) wordsAbove(what.rows, what.text) else "" }
     val shown = remember(what.rows) { unframed(what.rows) }
-    // What has to be read before anything is taken: the words above a menu, or else the screen.
+    // The words above a numbered menu have to be read before a choice is taken. Without one the line that
+    // asks stands right above the keys, and what comes before it is there for who wants it.
     val read = reading(if (numbered) words else shown.joinToString("\n"))
     val cursor = if (numbered) null else shown.indexOfLast { it.trimStart().firstOrNull()?.let(CURSORS::contains) == true }.takeIf { it >= 0 }
     // The sheet lies over every screen, so it goes out of the way of a page that a link opens.
@@ -243,10 +244,10 @@ fun ScreenPiece(model: AppModel, open: OpenAsk, what: AskWhat.InTerminal, compac
                 color = kala.inkSecond,
             )
         }
-        val held = !read.whole && (numbered || what.keys.any { it !in MOVES })
-        if (held && read.long) {
+        val free = read.whole || !numbered
+        if (!free && read.long) {
             Text(
-                stringResource(if (read.fromTop) R.string.scroll_down_first else R.string.scroll_up_first), Modifier.padding(top = Space.xs).testTag("ask-cut"),
+                stringResource(R.string.scroll_up_first), Modifier.padding(top = Space.xs).testTag("ask-cut"),
                 style = Type.footnoteStrong, color = kala.amberText,
             )
         }
@@ -254,12 +255,12 @@ fun ScreenPiece(model: AppModel, open: OpenAsk, what: AskWhat.InTerminal, compac
         key(what.seen, what.keys, what.rows) {
             Column(Modifier.fillMaxWidth().padding(top = Space.xs).watched(still), Arrangement.spacedBy(Space.xs)) {
                 val press = { key: String -> if (still.counts()) model.press(open, key, what.seen) }
-                for (choice in choices) Choice(choice, !sending && read.whole, follow) { press(choice.key) }
+                for (choice in choices) Choice(choice, !sending && free, follow) { press(choice.key) }
                 if (numbered && !more) {
                     TextAction(stringResource(R.string.more), { more = true }, Modifier.testTag("more-keys"), color = kala.inkSecond)
                 } else {
                     if (numbered) screen()
-                    Keys(what.keys.filter { key -> choices.none { it.key == key } }, numbered, sending, read.whole, press)
+                    Keys(what.keys.filter { key -> choices.none { it.key == key } }, numbered, sending, free, press)
                 }
             }
         }
@@ -298,8 +299,8 @@ private fun Keys(
             // Under a menu's choices none stands out.
             kind = if (key == "enter" && !underMenu) ButtonKind.Primary else ButtonKind.Quiet,
             height = 48.dp,
-            // Enter and Space take the choice that is marked, and a digit or a letter is an answer:
-            // they wait as the choices do.
+            // Under a menu, Enter and Space take the choice that is marked, and a digit or a letter is an
+            // answer: they wait as the choices do.
             enabled = !sending && (read || key in MOVES),
         )
         for (key in keys.filter { key -> key !in ENDS && ARROWS.none { it.first == key } }) Key(key, key)
