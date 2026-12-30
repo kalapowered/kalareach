@@ -124,6 +124,24 @@ enum FakeData {
                 always: [Choice(id: "npm", name: "Don't ask again for npm run", detail: "")]))
     }
 
+    static var proposal: Ask {
+        var ask = migration
+        ask.id = "ask-plan"
+        ask.what = .permission(
+            title: Words.plan,
+            detail: """
+                ## Retry with backoff
+
+                1. Read the client's `send` and its callers.
+                2. Retry **only** what is safe to send twice.
+                3. Add jitter, at most four tries.
+
+                Nothing else changes.
+                """,
+            why: nil, diff: nil, always: [])
+        return ask
+    }
+
     static var release: Ask {
         Ask(
             id: "ask-branch", session: "release", app: "claude", appName: "Claude Code",
@@ -351,6 +369,8 @@ enum FakeData {
             cards[0].sessions[0].state = .working(since: ago(90))
             cards[0].sessions[0].line = "Running the tests"
             cards[0].sessions[0].canQueue = true
+        case "plan":
+            cards[0].asks = [proposal]
         case "dialog", "dialog-moves":
             cards[0].asks = [trust]
         case "dialog-list":

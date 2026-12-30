@@ -451,6 +451,15 @@ class Screens: XCTestCase {
             .waitForNonExistence(timeout: 6), "the card stayed")
     }
 
+    func testPlan() {
+        open("plan")
+        // Set as prose: the marks of Markdown are not on the screen.
+        XCTAssertTrue(app.staticTexts["Retry with backoff"].waitForExistence(timeout: 10), "the plan is not set")
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '##'")).firstMatch.exists)
+        XCTAssertTrue(app.buttons["allow"].exists, "a short plan is allowed where it is read")
+        shot("63-plan")
+    }
+
     /// A finger down on one dialog's button, and another dialog in its place before the lift: the
     /// second one isn't answered unread.
     func testDialogThatChangesUnderAFinger() {

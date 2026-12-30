@@ -197,7 +197,8 @@ struct AskedItem: View {
                     .font(Type.secondStrong).foregroundStyle(.ink).lineLimit(3)
             }
             Group {
-                if !detail.isEmpty {
+                // A plan stands above as it was written, so it isn't said again here.
+                if !detail.isEmpty, title != Words.plan {
                     Text(detail)
                         .font(Type.monoSmall)
                         .foregroundStyle(.inkSecond)

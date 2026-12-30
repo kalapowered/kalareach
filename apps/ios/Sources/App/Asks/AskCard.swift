@@ -21,6 +21,7 @@ struct AskCard: View {
 
     private var answering: Answering? { model.answering[open.id] }
     private var commandLimit: CGFloat { roomy ? 240 : 112 }
+    private var planLimit: CGFloat { screenHeight == .compact ? 112 : roomy ? 340 : 200 }
     private var changeLimit: CGFloat { screenHeight == .compact ? 48 : roomy ? 220 : 112 }
     /// More lines than any card shows: the rest is not worth laying out.
     private static let changeLines = 40
@@ -30,7 +31,12 @@ struct AskCard: View {
             switch open.ask.what {
             case .permission(let title, let detail, let why, let diff, let always):
                 headline(wants(title))
-                command(detail, within: diff?.isEmpty == false ? inFolder(detail) : nil)
+                let plan = title == Words.plan && !detail.isEmpty
+                if plan {
+                    prose(detail)
+                } else {
+                    command(detail, within: diff?.isEmpty == false ? inFolder(detail) : nil)
+                }
                 if roomy, let why, !why.isEmpty {
                     Text(why).font(Type.second).foregroundStyle(.inkSecond)
                 }
@@ -45,7 +51,7 @@ struct AskCard: View {
                 // The computer couldn't send all of it, it hides characters, or it is a change that has
                 // to be seen and has nothing to show: no Allow from here.
                 let hidden = open.ask.partlyShown || open.ask.seeFirst && (diff ?? "").isEmpty
-                let longCommand = commandHeight > commandLimit
+                let longCommand = commandHeight > (plan ? planLimit : commandLimit)
                 // A command is allowed only where all of it is. A long change keeps Allow only where the
                 // computer says how much changes and not that it must be seen; an older one says neither.
                 let unseen = longCommand || longChange && (open.ask.seeFirst || open.ask.changed.isEmpty)
@@ -71,8 +77,8 @@ struct AskCard: View {
                     allows: !hidden)
                     .sheet(isPresented: $whole) {
                         WholeAsk(
-                            open: open, title: wants(title), detail: detail, why: why, diff: diff, always: always,
-                            allows: !hidden)
+                            open: open, title: wants(title), detail: detail, plan: plan, why: why, diff: diff,
+                            always: always, allows: !hidden)
                     }
             case .question(let questions):
                 // In the sheet, one question is the headline itself.
@@ -175,6 +181,20 @@ struct AskCard: View {
         .accessibilityIdentifier("ask-change")
     }
 
+    /// A plan is there to be read: set as written, with room for it. A long one scrolls like a command.
+    private func prose(_ plan: String) -> some View {
+        ScrollView {
+            MarkdownView(text: plan)
+                .padding(Space.m)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { commandHeight = $0 }
+        }
+        .frame(height: min(commandHeight, planLimit))
+        .scrollBounceBehavior(.basedOnSize)
+        .background(Color.surface, in: RoundedRectangle(cornerRadius: Radius.block, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: Radius.block, style: .continuous))
+        .accessibilityIdentifier("ask-plan")
+    }
+
     /// The command in full, or the name of the file to change. A long one scrolls inside the card, so
     /// the buttons stay where they are.
     private func command(_ detail: String, within file: String?) -> some View {
@@ -217,6 +237,8 @@ private struct WholeAsk: View {
     let open: OpenAsk
     let title: String
     let detail: String
+    /// The detail is a plan, to be read as written.
+    let plan: Bool
     let why: String?
     let diff: String?
     let always: [Choice]
@@ -231,7 +253,11 @@ private struct WholeAsk: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.m) {
                     Text(title).font(Type.name).fixedSize(horizontal: false, vertical: true)
-                    CommandBlock(text: detail)
+                    if plan {
+                        MarkdownView(text: detail)
+                    } else {
+                        CommandBlock(text: detail)
+                    }
                     if let why, !why.isEmpty { Text(why).font(Type.second).foregroundStyle(.inkSecond) }
                     if !open.ask.changed.isEmpty {
                         Text(open.ask.changed).font(Type.noteStrong).foregroundStyle(.inkSecond)
