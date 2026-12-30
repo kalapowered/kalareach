@@ -138,7 +138,9 @@ final class TerminalController {
     fileprivate func typed(_ data: ArraySlice<UInt8>) {
         // Whatever the emulator says while it reads output answers a question the machine already
         // answered.
-        guard !feeding, reachable() else { return }
+        // Typed while the computer can't be reached is the core's to hold, and it sends all of it or
+        // none: keys that were dropped here would leave half a line for a later Enter.
+        guard !feeding else { return }
         var bytes = [UInt8](data)
         // Text that a keyboard puts in as one piece, as dictation does, goes as a paste does: typed as
         // it stands, each of its lines would run. Option with Return is the one key of this shape.
@@ -212,7 +214,7 @@ final class TerminalController {
     }
 
     func paste() {
-        guard reachable(), let pasted = UIPasteboard.general.string else { return }
+        guard let pasted = UIPasteboard.general.string else { return }
         paste(pasted)
     }
 
