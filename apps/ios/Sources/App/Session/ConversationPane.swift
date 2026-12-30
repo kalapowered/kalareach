@@ -23,7 +23,7 @@ struct ConversationPane: View {
     @State private var acted = 0
     /// The ask whose card was last shown. A card that goes fades where it stands, and keeps its room until
     /// then: what comes in its place would else be drawn over it.
-    @State private var last: String?
+    @State private var last: OpenAsk?
     @State private var cardHeight: CGFloat = 0
     /// The commands were there before the card began to go.
     @State private var hadCommands = false
@@ -44,8 +44,8 @@ struct ConversationPane: View {
                         .barSize()
                 } else {
                     ItemList(
-                        store: store, session: session, commands: commands, openTerminal: openTerminal,
-                        atEnd: $atEnd)
+                        store: store, session: session, commands: commands, fading: fading,
+                        openTerminal: openTerminal, atEnd: $atEnd)
                 }
             } else {
                 Color.clear
@@ -83,6 +83,9 @@ struct ConversationPane: View {
             stayedEmpty = !Task.isCancelled
         }
     }
+
+    /// The ask whose card goes now.
+    private var fading: OpenAsk? { last.flatMap { $0.id == model.cards(for: store.ref).first?.id ? nil : $0 } }
 
     /// The number of the program whose screen has nothing on it yet, on a computer that is reached.
     private var drawingNothing: UInt64? {
@@ -148,7 +151,14 @@ struct ConversationPane: View {
         let large = type.isAccessibilitySize
         let cramped = typing && (store.screen != nil && tall == .compact || large && height < 320 && !store.draft.isEmpty)
             || large && !typing && !cards.isEmpty
-        let starting = model.startingName(store.ref)
+        let closing = fading != nil
+        let rises = reduce ? AnyTransition.opacity : .move(edge: .bottom).combined(with: .opacity)
+        // The commands make room while the person reads back.
+        // Under the big buttons of an empty shell they stay only for what those don't offer.
+        let offers = model.startingName(store.ref) == nil && !cramped
+            && commands?.shown.contains { !offered.contains($0.command.id) } == true
+            && (typing || atEnd || store.screen != nil)
+        let shown = offers && (!closing || hadCommands)
         return VStack(spacing: Space.xxs) {
             ProblemLine()
             // With the keyboard up only the commands and the bar stay. A half-written message keeps the
@@ -225,7 +235,7 @@ struct ConversationPane: View {
         .frame(maxWidth: 760)
         .frame(maxWidth: .infinity)
         .background(Color.ground)
-        .animation(Motion.either(Motion.sheetOpen, reduce: reduce), value: cards.map(\.id) + [last])
+        .animation(Motion.either(Motion.sheetOpen, reduce: reduce), value: cards.map(\.id) + [last?.id])
         .animation(Motion.fade, value: atEnd)
         // A question that arrives must be seen. With nothing written, the keyboard just goes.
         .onChange(of: cards.first?.id) { _, waits in
@@ -234,7 +244,7 @@ struct ConversationPane: View {
         .onChange(of: shown, initial: true) { _, shown in hadCommands = shown }
         .task(id: cards.first?.id) {
             if last != nil { try? await Task.sleep(for: .milliseconds(140)) }
-            if !Task.isCancelled { last = cards.first?.id }
+            if !Task.isCancelled { last = cards.first }
         }
     }
 }
@@ -330,6 +340,8 @@ private struct ItemList: View {
     let store: ConversationStore
     let session: Session?
     let commands: Commands
+    /// What was asked on it comes into the list once its card is gone: the page moves once.
+    let fading: OpenAsk?
     let openTerminal: () -> Void
     @Binding var atEnd: Bool
 
@@ -374,7 +386,7 @@ private struct ItemList: View {
                 }
                 if let name = model.startingName(store.ref) {
                     // Not beside a card: that already says what it waits for.
-                    if model.cards(for: store.ref).isEmpty { StartingLine(name: name, openTerminal: openTerminal) }
+                    if cards.isEmpty { StartingLine(name: name, openTerminal: openTerminal) }
                 } else if !store.loaded, store.items.isEmpty {
                     QuietLine(text: "Getting the conversation", busy: true)
                         .frame(maxWidth: .infinity)
@@ -555,7 +567,7 @@ private struct ItemList: View {
             }
         }
         // What a card shows isn't said here as well: its lines come once it has gone.
-        let carded = Set(model.cards(for: store.ref).map(\.ask.id))
+        let carded = Set(cards.map(\.ask.id))
         for item in store.items {
             guard case .asked(let ask, _, _, _) = item.what, carded.contains(ask) else { continue }
             merged.insert(item.id)
@@ -578,10 +590,13 @@ private struct ItemList: View {
         return rows + sending.map(Row.sending)
     }
 
+    /// The cards that are seen, with one that goes.
+    private var cards: [OpenAsk] { model.cards(for: store.ref) + (fading.map { [$0] } ?? []) }
+
     /// An agent says it works, unless something waits or a card still says "Allowed": never both.
     private var workingSince: UInt64? {
         guard let session, session.isAgent, case .working(let since) = session.state,
-              model.cards(for: store.ref).isEmpty
+              cards.isEmpty
         else { return nil }
         return since
     }
