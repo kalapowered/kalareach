@@ -50,6 +50,7 @@ pub(crate) async fn pair(
     code: &str,
     listener: Arc<dyn PairListener>,
 ) -> Result<String, Trouble> {
+    let scanned = Code::is_link(code);
     let code = Code::read(code).ok_or_else(|| Trouble::BadCode {
         text: "That isn't a KalaReach code. Scan or type the code that kr pair shows.".into(),
     })?;
@@ -109,7 +110,13 @@ pub(crate) async fn pair(
                 });
                 account::tell(&shared);
             }
-            let text = error.to_string();
+            let text = match error {
+                // Nobody typed a scanned code, so no capital can have gone astray: it is over.
+                PairError::NothingShowing | PairError::Wrong if scanned => {
+                    PairError::Over.to_string()
+                }
+                _ => error.to_string(),
+            };
             Err(match error {
                 PairError::NothingShowing
                 | PairError::Wrong

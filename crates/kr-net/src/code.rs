@@ -29,13 +29,18 @@ impl Code {
         Code(code)
     }
 
+    /// Whether the text is a link, as the QR code holds it: nobody typed it.
+    pub fn is_link(text: &str) -> bool {
+        let link = kr_brand::PAIR_LINK;
+        text.trim().get(..link.len()).is_some_and(|start| start.eq_ignore_ascii_case(link))
+    }
+
     /// What a person typed, pasted or scanned: with or without the link, with spaces or dashes.
     /// Characters that the alphabet leaves out are taken for the ones they look like.
     pub fn read(text: &str) -> Option<Code> {
         let mut text = text.trim();
-        let link = kr_brand::PAIR_LINK;
-        if text.get(..link.len()).is_some_and(|start| start.eq_ignore_ascii_case(link)) {
-            text = text[link.len()..].trim_start_matches('/');
+        if Code::is_link(text) {
+            text = text[kr_brand::PAIR_LINK.len()..].trim_start_matches('/');
         }
         let mut code = String::with_capacity(LEN);
         for c in text.chars() {

@@ -881,6 +881,23 @@ async fn a_damaged_list_of_machines_comes_back() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_scanned_code_that_nothing_shows_has_expired() {
+    let _fake = Fake::start().await;
+    let folder = folder("stale");
+    let core = Core::new(setup(&folder), Arc::new(Keychain::default())).expect("a core");
+    core.active(true);
+    let said = async |code: String| match core.pair(code, Arc::new(Screen::default())).await {
+        Err(Trouble::BadCode { text }) => text,
+        other => panic!("{other:?}"),
+    };
+    let gone = kr_net::Code::new();
+    assert_eq!(said(gone.link()).await, "That code has expired. Run kr pair again.");
+    // One that was typed may have a small letter for a capital.
+    let typed = gone.link().split_off(kr_brand::PAIR_LINK.len());
+    assert!(said(typed).await.contains("capital letters"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_phone_that_cannot_write_is_not_paired() {
     let fake = Fake::start().await;
     let folder = folder("full");
