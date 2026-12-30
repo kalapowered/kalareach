@@ -1471,6 +1471,7 @@ fn a_new_main_process_knows_whether_claude_code_works() {
     claude.write(&[answer]);
     claude.until_shown("the answer is there", "That was it");
     hook("Stop");
+    claude.write(&[json!({ "type": "system", "subtype": "stop_hook_summary" })]);
     let rests = |claude: &StandIn, why: &str| {
         until("it has finished", || claude.works() == (false, false));
         let looks = Instant::now();
@@ -1490,6 +1491,77 @@ fn a_new_main_process_knows_whether_claude_code_works() {
     let _main = Main::start(&claude.home);
     claude.until_shown("the conversation is there", "And another");
     rests(&claude, "only a subagent works");
+}
+
+/// `/goal` and other Stop hooks of the person's own send Claude on. The phones hear that it has
+/// finished once, when it has: each "finished" rings them.
+#[test]
+fn claude_code_has_not_finished_while_a_stop_hook_sends_it_on() {
+    // Its prompt, and below it that it works.
+    let script = r#"
+        rule=$(printf '\342\224\200%.0s' $(seq 40))
+        printf '\033[2J\033[H%s\r\n\342\235\257\r\n%s\r\n  esc to interrupt\r\n' "$rule" "$rule"
+        read -r line
+    "#;
+    let (claude, main) = StandIn::run("goal", script, &[asked("u1", "Do it all")]);
+    let hook = |name: &str| {
+        let pid = std::process::id().to_string();
+        claude.hook(json!({ "hook_event_name": name, "kr_pid": pid }));
+    };
+    let state = || status(&claude.home)[0]["session"]["state"]["is"].clone();
+    let holds = |why: &str| {
+        let looks = Instant::now();
+        while looks.elapsed() < Duration::from_secs(2) {
+            assert_eq!(state(), "working", "{why}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    claude.says_it_is("busy");
+    hook("UserPromptSubmit");
+    until("it works", || state() == "working");
+
+    hook("Stop");
+    holds("its hooks run");
+    let feedback = json!({ "type": "user", "isMeta": true, "uuid": "u2", "message":
+        { "content": "Stop hook feedback:\nnot yet" } });
+    let summary = json!({ "type": "system", "subtype": "stop_hook_summary" });
+    claude.write(&[feedback.clone(), summary.clone()]);
+    holds("a hook has sent it on");
+
+    let mut answer = wrote("a2", "All done");
+    answer["message"]["stop_reason"] = "end_turn".into();
+    claude.write(&[answer]);
+    hook("Stop");
+    holds("its hooks run again");
+    claude.write(std::slice::from_ref(&summary));
+    until("it has finished", || state() == "finished");
+
+    // A later round can end in an error of the service, which is for `StopFailure` to say.
+    claude.write(&[asked("u3", "Once more")]);
+    hook("UserPromptSubmit");
+    until("it works again", || state() == "working");
+    hook("Stop");
+    claude.write(&[feedback, summary.clone()]);
+    holds("sent on");
+    let mut broke = wrote("a3", "Overloaded");
+    broke["isApiErrorMessage"] = true.into();
+    claude.write(&[broke]);
+    holds("StopFailure has not said it yet");
+    hook("StopFailure");
+    let failed = || status(&claude.home)[0]["session"]["state"]["failed"] == true;
+    until("it has failed", failed);
+
+    // A kr that starts anew while the hooks run still knows what it waits for.
+    claude.write(&[asked("u4", "And again")]);
+    hook("UserPromptSubmit");
+    until("it works once more", || state() == "working");
+    hook("Stop");
+    // Until it is saved.
+    std::thread::sleep(Duration::from_secs(5));
+    main.stop();
+    claude.write(&[summary]);
+    let _main = Main::start(&claude.home);
+    until("it has finished after the restart", || state() == "finished");
 }
 
 /// A reply with the same words as one that was shown while it was written is another reply.

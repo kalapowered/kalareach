@@ -11,7 +11,7 @@ use super::links::Links;
 use super::live::{self, Live};
 use super::moved::Moved;
 use super::text::{end_of, first_words, short};
-use super::transcript::{Entry, Reading, STOPPED, Typed};
+use super::transcript::{Entry, Reading, Round, STOPPED, Typed};
 use super::{Screen, behind, held, past, say, screen, sessions, tools};
 use crate::agents::made;
 use crate::agents::no;
@@ -269,6 +269,8 @@ pub struct Kept {
     trust: Option<String>,
     #[serde(default)]
     card: Option<(u64, String)>,
+    /// Its Stop hooks were running.
+    stopping: bool,
 }
 
 /// A message that waits until Claude Code can take it.
@@ -320,6 +322,8 @@ pub struct Follow {
     /// The person stopped this turn. A Claude Code from before the `Interrupt` hook says so only
     /// in its transcript.
     pub(super) stopped: bool,
+    /// Claude has stopped and its Stop hooks run. One of the person's own may send it on.
+    stopping: bool,
     /// What the turn has written and run so far, for the files that it made.
     made: Option<made::Turn>,
     /// Whether a turn was seen to begin, or taken up. Until then what comes in may belong to one
@@ -396,6 +400,7 @@ impl Follow {
             waiting: Vec::new(),
             working: None,
             stopped: false,
+            stopping: false,
             made: None,
             turned: false,
             over: UNIX_EPOCH,
@@ -428,6 +433,8 @@ impl Follow {
         self.waiting.is_empty()
             && self.born.elapsed() > SETTLING
             && self.differs_since.is_none()
+            // The end of its hooks is in the transcript, which nothing need stir for.
+            && !self.stopping
             && !self.links.watching()
             && !self.card.coming()
     }
@@ -690,7 +697,19 @@ impl Follow {
             "Stop" => {
                 // The transcript may not have it yet.
                 self.wrote(event["last_assistant_message"].as_str().unwrap_or_default());
-                self.turn_over(SessionState::Finished { at: now(), failed: false });
+                // A Stop hook of the person's own may send Claude on, round after round, and each
+                // "finished" rings the phones. So it has finished only once Claude Code writes down
+                // that the turn ended. Where it says nothing about itself, nothing else would tell
+                // if that line stayed away.
+                // What this round asked about and what it was writing is over either way.
+                self.settle_of(&None);
+                for (id, what) in self.live.stop() {
+                    self.cx.put(id, what);
+                }
+                self.stopping = self.reading.turn && (self.status().is_some() || self.runs());
+                if !self.stopping {
+                    self.turn_over(SessionState::Finished { at: now(), failed: false });
+                }
             }
             "StopFailure" => {
                 self.turn_over(SessionState::Finished { at: now(), failed: true });
@@ -851,6 +870,7 @@ impl Follow {
 
     fn rest(&mut self, state: SessionState) {
         self.working = None;
+        self.stopping = false;
         self.cx.state(state);
         self.cx.line("");
         self.cx.can_queue(false);
@@ -1222,6 +1242,16 @@ impl Follow {
                 self.stopped |= matches!(&entry.what, What::Note { text, .. } if text == STOPPED);
                 self.put(entry);
             }
+            // At once: what the next line begins is another turn. An error of the service ends
+            // one too, and `StopFailure` says that.
+            match self.reading.round {
+                Some(Round::Over) if self.stopping => {
+                    let done = SessionState::Finished { at: now(), failed: false };
+                    self.turn_over(if self.stopped { SessionState::Idle } else { done });
+                }
+                Some(Round::SentOn) => self.stopping = false,
+                _ => {}
+            }
         }
         self.left_the_queue();
         self.read = end;
@@ -1372,6 +1402,7 @@ impl Follow {
             before_plan: self.before_plan.clone(),
             trust: self.trust_id.clone(),
             card: self.card.kept(),
+            stopping: self.stopping,
         };
         *self.kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = kept;
     }
@@ -1396,6 +1427,7 @@ impl Follow {
         self.reading.rows = kept.rows;
         self.reading.ours = kept.ours;
         self.halted = kept.halted;
+        self.stopping = kept.stopping;
         let knows = kept.unwritten.is_some();
         self.live.restore(kept.unwritten.unwrap_or_default());
         self.before_plan = kept.before_plan;
@@ -1403,6 +1435,10 @@ impl Follow {
         self.card.restore(kept.card);
         if let Some(path) = kept.transcript {
             self.load(path, kept.read, knows);
+            // Its hooks may have run out while no kr was there to see it.
+            if self.stopping && !self.reading.turn {
+                self.turn_over(SessionState::Finished { at: now(), failed: false });
+            }
             self.past = self.path.as_deref().map(past::conversations).unwrap_or_default();
             self.palette();
             // Until the next message no hook would say where it runs, and the buttons for the

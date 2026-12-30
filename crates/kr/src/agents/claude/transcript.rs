@@ -87,6 +87,15 @@ pub const STOPPED: &str = "Stopped.";
 const ITS_OWN: [&str; 4] =
     ["<local-command-stdout>", "<local-command-caveat>", "<system-reminder>", "<agent-message "];
 
+/// How a round of Stop hooks ended.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Round {
+    /// The turn is over.
+    Over,
+    /// One of them sent Claude on.
+    SentOn,
+}
+
 #[derive(Default)]
 pub struct Reading {
     /// Where Claude Code writes its plans. A plan shows as one, not as a change to a file.
@@ -124,6 +133,10 @@ pub struct Reading {
     pub news: bool,
     /// Claude has given its answer. Hooks may still run before the turn is over.
     pub answered: bool,
+    /// A Stop hook has sent Claude on, as `/goal` does: the end that is written next is none.
+    sent_back: bool,
+    /// What the line that was just read says of the Stop hooks that ran.
+    pub round: Option<Round>,
     /// When the person's last message was written.
     pub asked_at: u64,
     /// The last message of the person, which an attached picture's record comes after.
@@ -140,6 +153,7 @@ impl Reading {
     /// The items that the line at this place makes or changes.
     pub fn line(&mut self, place: u64, line: &str) -> Vec<Entry> {
         let mut out = Vec::new();
+        self.round = None;
         let Ok(record) = serde_json::from_str::<Value>(line) else { return out };
         if record["isSidechain"] == true {
             return out;
@@ -154,17 +168,25 @@ impl Reading {
             Some("assistant") => {
                 // An error of the service ends it.
                 self.turn = record["isApiErrorMessage"] != true;
+                self.sent_back = false;
                 self.answered = record["message"]["stop_reason"] == "end_turn";
                 self.assistant(&record, id, at, &mut out);
             }
             Some("api-request") => (self.turn, self.answered) = (true, false),
-            Some("system")
-                if matches!(
-                    record["subtype"].as_str(),
-                    Some("stop_hook_summary" | "turn_duration")
-                ) =>
-            {
+            Some("system") if record["subtype"] == "stop_hook_summary" => {
+                // A hook that says to stop wins over one that says to go on. That a hook failed,
+                // which the summary also says, sends Claude nowhere.
+                if std::mem::take(&mut self.sent_back) && record["preventedContinuation"] != true {
+                    self.round = Some(Round::SentOn);
+                } else {
+                    self.turn = false;
+                    self.round = Some(Round::Over);
+                }
+            }
+            Some("system") if record["subtype"] == "turn_duration" => {
                 self.turn = false;
+                self.sent_back = false;
+                self.round = Some(Round::Over);
             }
             Some("system") if record["subtype"] == "compact_boundary" => {
                 let text = "Older messages were summarised to make room.".to_owned();
@@ -397,6 +419,11 @@ impl Reading {
 
     /// Claude Code names the file of an attached picture in a record of its own.
     fn attached(&mut self, record: &Value, at: u64, out: &mut Vec<Entry>) {
+        let content = &record["message"]["content"];
+        let words = content.as_str().or_else(|| content[0]["text"].as_str());
+        if words.is_some_and(|words| words.starts_with("Stop hook feedback:")) {
+            self.sent_back = true;
+        }
         let Some((id, text, files)) = &mut self.last else { return };
         let blocks = record["message"]["content"].as_array().into_iter().flatten();
         let mut found = false;
@@ -828,6 +855,38 @@ mod tests {
         reading.line(0, &records[1].to_string());
         let left = reading.stop_background(0);
         assert!(matches!(&left[..], [Entry { what: What::Ran { state: Stopped, .. }, .. }]));
+    }
+
+    #[test]
+    fn a_stop_hook_that_sends_claude_on_leaves_the_turn_open() {
+        let mut reading = Reading::default();
+        let mut open = |record: Value| {
+            reading.line(0, &record.to_string());
+            (reading.turn, reading.round)
+        };
+        let asked = json!({"type": "user", "message": {"content": "Do it"}});
+        let feedback = json!({"type": "user", "isMeta": true, "message":
+            {"content": "Stop hook feedback:\nnot yet"}});
+        let summary = |refused: bool| {
+            json!({"type": "system", "subtype": "stop_hook_summary",
+                "preventedContinuation": refused, "hookErrors": []})
+        };
+        // As `/goal` writes it, round after round.
+        assert_eq!(open(asked.clone()), (true, None));
+        assert_eq!(open(feedback.clone()), (true, None));
+        assert_eq!(open(summary(false)), (true, Some(Round::SentOn)));
+        let answer = json!({"type": "assistant", "message": {"content": []}});
+        assert_eq!(open(answer), (true, None));
+        assert_eq!(open(summary(false)), (false, Some(Round::Over)));
+        // Another hook says to stop, which wins.
+        assert_eq!(open(asked.clone()), (true, None));
+        assert_eq!(open(feedback), (true, None));
+        assert_eq!(open(summary(true)), (false, Some(Round::Over)));
+        // A hook that only fails sends Claude nowhere.
+        assert_eq!(open(asked), (true, None));
+        let failed = json!({"type": "system", "subtype": "stop_hook_summary",
+            "hookErrors": ["Failed with non-blocking status code"]});
+        assert_eq!(open(failed), (false, Some(Round::Over)));
     }
 
     #[test]
