@@ -1662,7 +1662,17 @@ impl Task {
         let (number, program, over) = (self.number, self.program.clone(), self.over.is_some());
         self.look_in_front().await;
         let gone = program.is_some() && !one_program(&program, &self.program);
-        let taken = !over && self.over.is_some();
+        // One that somebody at the desk has just started isn't what a phone's words for the prompt
+        // are for. One that a phone's own words started is.
+        let desks = program.is_none()
+            && self.program.is_some()
+            && self
+                .cx
+                .hold
+                .info()
+                .await
+                .is_ok_and(|info| info.desk.typed > self.cx.hub.phone_typed(&self.cx.session));
+        let taken = desks || !over && self.over.is_some();
         // Stop is for the command line, not for one program of it: a loop brings another one in
         // front all the time, and Ctrl-C ends the line whichever of them it finds.
         let ctrl_c = match &act {

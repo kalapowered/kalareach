@@ -1167,6 +1167,51 @@ fn words_for_a_program_that_has_ended_never_reach_the_shell() {
     assert_eq!(got["got"], "done", "{got}");
 }
 
+/// Words that a phone sent for the prompt are not for a program that somebody at the desk started
+/// a moment before they came. A program that the phone's own words started takes the next ones.
+#[test]
+fn words_for_the_prompt_never_reach_what_the_desk_has_just_started() {
+    let home = Home::new("desks");
+    let work = home.0.join("work");
+    let main = Main::start(&home);
+    let id = start(&home, "one");
+    let desk = home.holder_as_window(&id);
+    let front = || status(&home)[0]["session"]["front"].as_u64().unwrap();
+    let say =
+        |front, text: &str| json!({ "do": "say", "session": id, "front": front, "text": text });
+    let signal = |signal: &str| {
+        let main = main.0.id().to_string();
+        assert!(Command::new("kill").args([signal, &main]).status().unwrap().success());
+    };
+
+    for round in 0..6 {
+        let at_prompt = front();
+        let given = work.join(format!("given{round}"));
+        // The main process hears of both at once.
+        signal("-STOP");
+        let typed = format!("cat > given{round}\r");
+        desk.sender().unwrap().input(2 * round + 1, typed.as_bytes()).unwrap();
+        until("it is in front", || given.exists());
+        let got = std::thread::scope(|scope| {
+            let sent = scope.spawn(|| call(&home, say(at_prompt, "touch stray"), None));
+            std::thread::sleep(Duration::from_millis(200));
+            signal("-CONT");
+            sent.join().unwrap()
+        });
+        assert_eq!(got["got"], "no", "{got}");
+        desk.sender().unwrap().input(2 * round + 2, b"\x04").unwrap();
+        until("the prompt is back", || status(&home)[0]["session"]["app"] == "shell");
+        assert_eq!(std::fs::read_to_string(&given).unwrap(), "");
+        assert!(!work.join("stray").exists());
+    }
+
+    let at_prompt = front();
+    assert_eq!(call(&home, say(at_prompt, "cat > mine"), None)["got"], "done");
+    until("it is in front", || work.join("mine").exists());
+    assert_eq!(call(&home, say(at_prompt, "for it"), None)["got"], "done");
+    until("it has them", || std::fs::read_to_string(work.join("mine")).unwrap() == "for it\n");
+}
+
 /// A stand-in for Claude Code in a session of its own, a shell that goes by its name, whose
 /// conversation a hook has named.
 struct StandIn {
