@@ -9,10 +9,24 @@ use crate::plugins::{self, files::put};
 use crate::shells::Shell;
 use std::io;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The last try didn't write all of them.
+static MISSING: AtomicBool = AtomicBool::new(false);
+
+pub fn missing() -> bool {
+    MISSING.load(Ordering::Relaxed)
+}
 
 /// Writes the files as this version of `kr` has them. Returns the shells whose plugin gave no
 /// answer: those keep the files that they have.
 pub fn write_files() -> io::Result<Vec<Shell>> {
+    let silent = write();
+    MISSING.store(!matches!(&silent, Ok(none) if none.is_empty()), Ordering::Relaxed);
+    silent
+}
+
+fn write() -> io::Result<Vec<Shell>> {
     let root = paths::root();
     system::folder(&root.join("shell"))?;
     system::folder(&root.join("shims"))?;
@@ -24,7 +38,10 @@ pub fn write_files() -> io::Result<Vec<Shell>> {
                 set.extend(files.into_iter().map(|(path, text)| (root.join(path), text)));
             }
             None => {
-                tracing::warn!("{}", super::start::no_answer(&shell));
+                // Once: it is tried again and again.
+                if !missing() {
+                    tracing::warn!("{}", super::start::no_answer(&shell));
+                }
                 silent.push(shell);
             }
         }

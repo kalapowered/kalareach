@@ -17,7 +17,7 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 
-pub use files::write_files;
+pub use files::{missing as files_missing, write_files};
 pub use start::{Start, has_lines, refresh, remove, typed, wanted};
 #[cfg(unix)]
 use unix as system;

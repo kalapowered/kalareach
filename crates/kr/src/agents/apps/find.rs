@@ -59,7 +59,6 @@ pub async fn follow(hub: Arc<Hub>) {
     let _ = tokio::task::spawn_blocking(plugins::list::look_through_stored).await;
     let mut before = None;
     let mut files = None;
-    let mut unwritten = false;
     loop {
         // A newer list, or a file of the person's own, is taken up while everything runs.
         let now = plugins::stamp();
@@ -73,14 +72,13 @@ pub async fn follow(hub: Arc<Hub>) {
         }
         // The shells' scripts have something of these files in them. The first time they are
         // written once this version has shown that it runs. What can't be written is tried again.
-        if files.is_some() && (changed || unwritten) {
-            let written = crate::shell::write_files();
-            if let Err(error) = &written
-                && !unwritten
-            {
-                tracing::warn!("shell files: {error}");
-            }
-            unwritten = written.is_err();
+        let again = crate::shell::files_missing();
+        if files.is_some()
+            && (changed || again)
+            && let Err(error) = crate::shell::write_files()
+            && !again
+        {
+            tracing::warn!("shell files: {error}");
         }
         files = Some(now);
         let path = path();
