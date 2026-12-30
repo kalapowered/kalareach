@@ -51,6 +51,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -84,6 +86,8 @@ import to.kala.reach.model.Go
 import to.kala.reach.model.SessionRef
 import to.kala.reach.model.Words
 import to.kala.reach.model.troubleWords
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
 import uniffi.kr_core.Sending
 import uniffi.kr_core.Trouble
 import uniffi.kr_wire.FileRef
@@ -513,13 +517,21 @@ private fun Output(store: ConversationStore, item: String, rev: ULong, output: S
     var failed by remember(item) { mutableStateOf<String?>(null) }
     var attempt by remember(item) { mutableIntStateOf(0) }
     val didntWork = stringResource(R.string.didnt_work)
-    LaunchedEffect(item, rev, all, attempt) {
-        if (!all || !more || full?.first == rev) return@LaunchedEffect
-        failed = null
-        try {
-            full = store.output(item)?.let { rev to it }
-        } catch (e: Trouble) {
-            failed = troubleWords(e) ?: didntWork
+    val latest by rememberUpdatedState(rev)
+    // A command that goes on changes the item many times a second. A fetch on its way is never given
+    // up, or over a slow connection none would arrive: the next one starts a little after it, and the
+    // last state is fetched too.
+    LaunchedEffect(item, more, all, attempt) {
+        if (!all || !more) return@LaunchedEffect
+        snapshotFlow { latest }.conflate().collect { now ->
+            if (full?.first == now) return@collect
+            failed = null
+            try {
+                full = store.output(item)?.let { now to it }
+            } catch (e: Trouble) {
+                failed = troubleWords(e) ?: didntWork
+            }
+            delay(3_000)
         }
     }
     val text = full?.second.takeIf { more } ?: output
