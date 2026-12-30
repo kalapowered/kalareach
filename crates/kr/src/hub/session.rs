@@ -1423,6 +1423,11 @@ impl Task {
         // Somebody at the desk answers what was asked. A phone's answer that is on its way must
         // not reach what reads after it.
         let typed = desk.typed > self.desk.typed;
+        // One that an earlier version holds doesn't count, so we do. Remove this once none of those
+        // is open.
+        if typed && desk.keys == 0 {
+            desk.keys = self.desk.keys + 1;
+        }
         // These only ever go up.
         desk.keys = desk.keys.max(self.desk.keys);
         desk.stops = desk.stops.max(self.desk.stops);

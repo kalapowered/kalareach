@@ -18,10 +18,14 @@ use tokio::time::{Instant, sleep, timeout_at};
 
 /// Words go in like this, so that what comes up between them is seen.
 const PIECE: usize = 64;
-/// How long it may take where the plugin doesn't say.
+/// The time in which a program can open a dialog over one piece, before the next one.
+const BETWEEN: Duration = Duration::from_millis(10);
+/// How long it may take where the plugin doesn't say, and how much longer for each piece: a program
+/// may draw all of the words anew after every one.
 const WITHIN: Duration = Duration::from_secs(20);
+const EACH: Duration = Duration::from_millis(50);
 /// How long a picture may be behind what was printed.
-const BEHIND: Duration = Duration::from_millis(200);
+const BEHIND: Duration = Duration::from_millis(300);
 
 pub struct Job {
     pub what: Type,
@@ -37,7 +41,8 @@ pub async fn type_all(follower: Weak<Follower>, mut jobs: mpsc::UnboundedReceive
         let Some(follower) = follower.upgrade() else { return };
         let id = asked.id();
         let wanted = || follower.state().wanted.get(&id) == Some(&number);
-        let typed = follower.types(&what, &bytes, &wanted).await;
+        let lasts = || wanted() && follower.lasts(&what.on);
+        let typed = follower.types(&what, &bytes, &lasts).await;
         if wanted() {
             follower.state().wanted.remove(&id);
         }
@@ -62,11 +67,8 @@ pub async fn stop(follower: &Follower) -> Got {
     }
 }
 
-/// What is typed, in the pieces that go in one after the other.
-fn pieces(what: &Type, bytes: &[u8], paste: bool) -> Vec<Vec<u8>> {
-    if !what.words {
-        return vec![bytes.to_vec()];
-    }
+/// What is typed for these words.
+fn as_words(what: &Type, bytes: &[u8], paste: bool) -> Vec<u8> {
     let text = String::from_utf8_lossy(bytes);
     // Its own Enter at the end is no line break of the words.
     let (text, enter) = text.strip_suffix('\r').map_or((&*text, false), |text| (text, true));
@@ -78,26 +80,38 @@ fn pieces(what: &Type, bytes: &[u8], paste: bool) -> Vec<Vec<u8>> {
     if enter {
         typed.push(b'\r');
     }
-    let mut pieces = Vec::new();
-    while typed.len() > PIECE {
-        // Never in the middle of a letter.
-        let at = (1..=PIECE).rev().find(|&at| typed[at] & 0xc0 != 0x80).unwrap_or(PIECE);
-        let rest = typed.split_off(at);
-        pieces.push(std::mem::replace(&mut typed, rest));
-    }
-    pieces.push(typed);
-    pieces
+    typed
 }
 
-/// What was looked at before the first byte, which the holder asks for again as that goes in.
+/// The next piece of what is left of the words. It never ends in the middle of a letter.
+fn piece(left: &[u8]) -> &[u8] {
+    if left.len() <= PIECE {
+        return left;
+    }
+    let at = (1..=PIECE).rev().find(|&at| left[at] & 0xc0 != 0x80);
+    &left[..at.unwrap_or(PIECE)]
+}
+
+/// Why nothing more goes in, after so many bytes.
+fn stopped(read: usize, why: Not) -> Typed {
+    match read {
+        0 => Typed::No { why },
+        read => Typed::Part { read: read as u32 },
+    }
+}
+
+/// What was so at a look, which the holder asks for again as the bytes go in.
 struct Seen {
+    /// How much had been printed.
     printed: u64,
     stops: u64,
 }
 
 impl Follower {
-    async fn types(&self, what: &Type, bytes: &[u8], wanted: &(dyn Fn() -> bool + Sync)) -> Typed {
-        let within = what.within.map_or(WITHIN, |ms| Duration::from_millis(ms.into()));
+    /// `lasts`: whether anybody still wants it.
+    async fn types(&self, what: &Type, bytes: &[u8], lasts: &(dyn Fn() -> bool + Sync)) -> Typed {
+        let within = what.within.map(|ms| Duration::from_millis(ms.into()));
+        let within = within.unwrap_or_else(|| WITHIN + EACH * (bytes.len() / PIECE) as u32);
         let until = Instant::now() + within;
         let allowed = match &what.on {
             On::Stop => self.is_stop_key(bytes),
@@ -127,7 +141,7 @@ impl Follower {
         {
             return Typed::No { why: Not::Stopped };
         }
-        let typed = self.types_pieces(what, bytes, until, wanted).await;
+        let typed = self.types_pieces(what, bytes, until, lasts).await;
         if let (Some(item), Typed::No { .. }) = (message, &typed) {
             self.waits_again(item).await;
         }
@@ -139,72 +153,96 @@ impl Follower {
         what: &Type,
         bytes: &[u8],
         until: Instant,
-        wanted: &(dyn Fn() -> bool + Sync),
+        lasts: &(dyn Fn() -> bool + Sync),
     ) -> Typed {
-        let over = || !wanted() || !self.lasts(&what.on);
+        let Only { rows, picture, printed, .. } = &what.only;
+        // Nobody can say which program of a group reads, so nothing is typed without a look.
+        if rows.is_empty() && picture.is_none() && printed.is_none() {
+            return Typed::No { why: Not::Screen };
+        }
         let paste = self.state().picture.now().paste;
-        let pieces = pieces(what, bytes, paste);
+        let typed = match what.words {
+            true => as_words(what, bytes, paste),
+            false => bytes.to_vec(),
+        };
+        // From the second piece on, what was typed has changed the screen.
+        let later = Only { desk: what.only.desk, ..Only::default() };
+        // The words of a dialog that none of the rows had at the first byte.
         let mut opens = Vec::new();
-        let (mut read, mut number, mut stops) = (0, 0, None);
-        while let Some(piece) = pieces.get(number) {
-            let printed = match number {
-                0 => {
-                    let seen = match self.sees(&what.only, until).await {
-                        Ok(seen) => seen,
-                        Err(why) => return Typed::No { why },
-                    };
-                    let screen = self.state().picture.packed();
+        let (mut read, mut stops) = (0, None);
+        // An earlier version holds the session, and can't look at the moment in which it types.
+        // Remove this once none of those is open.
+        let mut old = false;
+        loop {
+            let next = if what.words { piece(&typed[read..]) } else { &typed };
+            let seen = match read {
+                0 => self.sees(&what.only, until.min(Instant::now() + BEHIND)).await.map(Some),
+                _ if !opens.is_empty() => self.sees(&later, until).await.map(Some),
+                _ if old => self.stands(&later).await.map(Some),
+                _ => Ok(None),
+            };
+            let seen = match seen {
+                Ok(seen) => seen,
+                Err(_) if Instant::now() >= until => return stopped(read, Not::Late),
+                Err(why) => return stopped(read, why),
+            };
+            if let Some(seen) = &seen {
+                if *stops.get_or_insert(seen.stops) != seen.stops {
+                    return stopped(read, Not::Stopped);
+                }
+                let screen = self.state().picture.packed();
+                if read == 0 {
                     let unless = what.unless.iter().map(|words| pack(words));
                     opens = unless.filter(|words| !screen.contains(words.as_str())).collect();
-                    stops = Some(seen.stops);
-                    Some(seen.printed)
+                } else if opens.iter().any(|words| screen.contains(words.as_str())) {
+                    return stopped(read, Not::Screen);
                 }
-                _ => {
-                    let screen = self.state().picture.packed();
-                    if opens.iter().any(|words| screen.contains(words.as_str())) {
-                        return Typed::Part { read };
-                    }
-                    None
-                }
-            };
+            }
             // After the looks, which take a moment.
-            match over() {
-                true if number == 0 => return Typed::No { why: Not::Stopped },
-                true => return Typed::Part { read },
-                false => {}
+            if !lasts() {
+                return stopped(read, Not::Stopped);
             }
             let Process { pid, started, .. } = self.process;
-            let only = hold::If {
-                program: Some(hold::Program { pid, started }),
-                printed,
-                keys: what.only.desk,
-                stops,
-                reads: what.only.reads.filter(|_| number == 0).map(reads),
+            let done = if old {
+                match self.cx.type_to(pid, next).await {
+                    Ok(true) => Ok(TypedIf::Done),
+                    // It doesn't say how much was read.
+                    Ok(false) => return Typed::Unknown,
+                    Err(closed) => Err(closed),
+                }
+            } else {
+                let only = hold::If {
+                    program: Some(hold::Program { pid, started }),
+                    printed: seen.map(|seen| seen.printed),
+                    keys: what.only.desk,
+                    stops,
+                    reads: what.only.reads.filter(|_| read == 0).map(reads),
+                };
+                let left = until.saturating_duration_since(Instant::now());
+                self.cx.hold.type_if(&only, next, left).await
             };
-            let left = until.saturating_duration_since(Instant::now());
-            match self.cx.hold.type_if(&only, piece, left).await {
-                Ok(TypedIf::Done) => {}
+            match done {
+                Ok(TypedIf::Done) => read += next.len(),
                 // Something was printed since: it is looked at again.
-                Ok(TypedIf::Refused { failed }) if number == 0 && failed == "printed" => continue,
-                Ok(TypedIf::Refused { failed }) if number == 0 => {
-                    return Typed::No { why: not(&failed) };
-                }
-                Ok(TypedIf::Refused { .. }) => return Typed::Part { read },
+                Ok(TypedIf::Refused { failed }) if failed == "printed" => continue,
+                Ok(TypedIf::Refused { failed }) => return stopped(read, not(&failed)),
                 Ok(TypedIf::Part { read: Some(more), .. }) => {
-                    return Typed::Part { read: read + more as u32 };
+                    return Typed::Part { read: read as u32 + more as u32 };
                 }
-                // A session that an earlier version holds, which only asks which program reads.
-                // Remove this once none of those is open.
-                Ok(TypedIf::Unsupported) => match self.cx.type_to(pid, piece).await {
-                    Ok(true) => {}
-                    _ => return Typed::Unknown,
-                },
+                // All of the looks again, right before it is typed without them.
+                Ok(TypedIf::Unsupported) => {
+                    old = true;
+                    continue;
+                }
                 Ok(TypedIf::Part { read: None, .. }) | Err(hold::Closed) => return Typed::Unknown,
             }
-            read += piece.len() as u32;
-            number += 1;
+            if read == typed.len() {
+                return Typed::Read;
+            }
+            if !opens.is_empty() {
+                sleep(BETWEEN).await;
+            }
         }
-        Typed::Read
     }
 
     /// The key that stops its program, which is all that may be typed for a Stop of before.
@@ -239,37 +277,44 @@ impl Follower {
         since.is_some_and(|since| lasts(since) && !self.cx.stopped_since(since))
     }
 
-    /// Looks whether all of this is so, on a picture of all that was printed. The one at hand may be
-    /// behind that for a moment.
-    async fn sees(&self, only: &Only, until: Instant) -> Result<Seen, Not> {
-        // Nobody can say which program of a group reads, so nothing is typed without a look.
-        if only.rows.is_empty() && only.picture.is_none() && only.printed.is_none() {
-            return Err(Not::Screen);
-        }
-        let behind = until.min(Instant::now() + BEHIND);
-        loop {
-            let info = self.cx.hold.info().await.map_err(|hold::Closed| Not::Gone)?;
-            if only.desk.is_some_and(|keys| keys != info.desk.keys) {
+    /// How the desk and the terminal are at this moment.
+    async fn stands(&self, only: &Only) -> Result<Seen, Not> {
+        let info = self.cx.hold.info().await.map_err(|hold::Closed| Not::Gone)?;
+        if let Some(keys) = only.desk {
+            let heard = self.state().desk;
+            // One that an earlier version holds counts nothing, so what was heard from it counts.
+            if keys != info.desk.keys.max(heard.keys)
+                || info.desk.typed > heard.last.unwrap_or_default()
+            {
                 return Err(Not::Desk);
             }
-            if only.reads.is_some_and(|how| system::reads(&info.tty) != Some(reads(how))) {
-                return Err(Not::Reads);
-            }
+        }
+        if only.reads.is_some_and(|how| system::reads(&info.tty) != Some(reads(how))) {
+            return Err(Not::Reads);
+        }
+        Ok(Seen { printed: info.next, stops: info.desk.stops })
+    }
+
+    /// Looks whether all of this is so, on a picture of all that was printed. The one at hand may be
+    /// behind that for a moment.
+    async fn sees(&self, only: &Only, behind: Instant) -> Result<Seen, Not> {
+        loop {
+            let Seen { printed: all, stops } = self.stands(only).await?;
             {
                 let state = self.state();
                 if state.front.is_none() {
                     return Err(Not::Gone);
                 }
                 let printed = state.picture.now().printed;
-                if info.next <= printed {
+                if all <= printed {
                     return match state.picture.is(only) {
-                        true => Ok(Seen { printed, stops: info.desk.stops }),
+                        true => Ok(Seen { printed, stops }),
                         false => Err(Not::Screen),
                     };
                 }
             }
             if Instant::now() >= behind {
-                return Err(if behind == until { Not::Late } else { Not::Screen });
+                return Err(Not::Screen);
             }
             sleep(Duration::from_millis(10)).await;
         }

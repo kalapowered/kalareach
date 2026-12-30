@@ -365,8 +365,7 @@ impl Follower {
 
     /// Somebody looks at the session, or the instance types.
     fn is_watched(&self) -> bool {
-        let state = self.state();
-        state.phones.look || state.typing.is_some()
+        self.state().phones.look || self.keyboard.try_lock().is_err()
     }
 
     /// It is shown in another way from now on, which the session's task has the screen for.
