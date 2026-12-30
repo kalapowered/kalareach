@@ -86,6 +86,8 @@ impl Home {
         let mut start = Start::new(id, self.socket(id), "/bin/sh".into(), self.work().into(), env);
         start.from_window = true;
         start.size = TermSize { cols: 80, rows: 24 };
+        // What `/bin/sh` runs as: on a Mac it is bash.
+        start.shells = ["sh", "bash", "dash"].map(String::from).to_vec();
         let mut holder =
             self.kr(&["hold"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         holder.stdin.take().unwrap().write_all(&serde_json::to_vec(&start).unwrap()).unwrap();
