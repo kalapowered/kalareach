@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -59,10 +60,14 @@ import to.kala.reach.model.JoinKind
 import to.kala.reach.model.JoinRequest
 import to.kala.reach.model.accountClosed
 import to.kala.reach.model.hasOlderPhone
+import to.kala.reach.model.newComputers
 import to.kala.reach.ui.Confirm
 import uniffi.kr_core.HowCut
 import uniffi.kr_core.AccountDevice
 import uniffi.kr_core.Trouble
+
+/** The room around a text button's word: under text, the word starts where the text does. */
+private val underText = Modifier.offset(x = -Space.xs)
 
 @Composable
 fun AccountScreen(model: AppModel) {
@@ -145,7 +150,7 @@ fun AccountScreen(model: AppModel) {
                         style = Type.secondary, color = if (left.how == HowCut.BY_HAND) p.danger else p.inkSecond,
                     )
                     if (left.how == HowCut.AGAIN) {
-                        TextAction(stringResource(R.string.hide_this), { model.core.hideWaiting(left) })
+                        TextAction(stringResource(R.string.hide_this), { model.core.hideWaiting(left) }, underText)
                     }
                 }
             }
@@ -162,7 +167,7 @@ fun AccountScreen(model: AppModel) {
                         TextAction(stringResource(R.string.hide_this), {
                             model.core.dismissWarning()
                             model.warned = false
-                        })
+                        }, underText)
                     }
                 }
             }
@@ -179,7 +184,10 @@ fun AccountScreen(model: AppModel) {
                                     .semantics { contentType = ContentType.EmailAddress }.testTag("account-email"),
                                 label = { Text(stringResource(R.string.email_address)) },
                                 singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Send),
+                                // Some keyboards "correct" a name in an address too.
+                                keyboardOptions = KeyboardOptions(
+                                    autoCorrectEnabled = false, keyboardType = KeyboardType.Email, imeAction = ImeAction.Send,
+                                ),
                                 keyboardActions = KeyboardActions(onSend = { send() }),
                             )
                             KalaButton(
@@ -207,14 +215,15 @@ fun AccountScreen(model: AppModel) {
                                 mailed = null
                                 code = ""
                                 problem = null
-                            })
+                            }, underText)
                         }
                         problem?.let { Text(it, Modifier.padding(top = Space.s), style = Type.secondary, color = p.danger) }
                     }
                 }
                 stillToHear()
             } else {
-                item { PlainRow { TitleAndNote(address, stringResource(R.string.signed_in_as)) } }
+                item { SectionLabel(stringResource(R.string.signed_in_as)) }
+                item { PlainRow { Text(address, style = Type.body) } }
                 stillToHear()
                 if (account.signingOut) {
                     item {
@@ -242,7 +251,7 @@ fun AccountScreen(model: AppModel) {
                 if (phones.isNotEmpty()) {
                     item { SectionLabel(stringResource(R.string.phones)) }
                     items(phones, key = { "p-${it.id}" }) { device -> Device(model, device) { removing = device } }
-                    if (model.hasOlderPhone) {
+                    if (model.hasOlderPhone && (!model.hasMachines || model.newComputers.isNotEmpty())) {
                         item {
                             PlainRow(
                                 Modifier.testTag("wait-to-be-added"),
@@ -263,7 +272,7 @@ fun AccountScreen(model: AppModel) {
     removing?.let { device ->
         val note = if (device.computer) R.string.remove_from_account_note else R.string.remove_phone_note
         Confirm(
-            stringResource(R.string.remove_named, device.name),
+            stringResource(R.string.remove_named_ask, device.name),
             stringResource(note),
             stringResource(R.string.remove),
             onDismiss = { removing = null },
@@ -323,8 +332,10 @@ private fun Device(model: AppModel, device: AccountDevice, remove: () -> Unit) {
     // TalkBack says which device a button is for.
     val add = stringResource(R.string.add_named, device.name)
     val take = stringResource(R.string.remove_named, device.name)
+    // With large text the buttons go under the name, so that the name stays whole.
+    val under = LocalDensity.current.fontScale > 1.3f
     val actions: @Composable () -> Unit = {
-        Row {
+        Row(if (under) underText else Modifier) {
             if (device.heldBack) {
                 Text(stringResource(R.string.wait_minutes), style = Type.secondary, color = p.inkThird)
             } else if (!device.here && (device.computer || device.newer)) {
@@ -339,8 +350,6 @@ private fun Device(model: AppModel, device: AccountDevice, remove: () -> Unit) {
             )
         }
     }
-    // With large text the buttons go under the name, so that the name stays whole.
-    val under = LocalDensity.current.fontScale > 1.3f
     val beside: (@Composable RowScope.() -> Unit)? = if (under) null else { { actions() } }
     PlainRow(trailing = beside) {
         Column {

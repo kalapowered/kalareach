@@ -95,7 +95,7 @@ fun SettingsScreen(model: AppModel, modifier: Modifier = Modifier) {
                 if (email == null) {
                     Text(stringResource(R.string.sign_in), style = Type.body, color = p.sageText)
                 } else {
-                    TitleAndNote(email, stringResource(R.string.signed_in_as))
+                    Text(stringResource(R.string.signed_in_named, email), style = Type.body)
                 }
             }
         }

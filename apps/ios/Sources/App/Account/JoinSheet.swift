@@ -317,7 +317,7 @@ struct JoinSheet: View {
         .settled()
     }
 
-    private static let gone = "Lost it? Type kr pair on your computer and scan the code here."
+    private static let gone = "Lost that phone? Type kr pair on your computer and scan the code here."
     private static let strange =
         "Nothing was let in. If you didn't just sign in on another phone, somebody can read your email: change its password."
 

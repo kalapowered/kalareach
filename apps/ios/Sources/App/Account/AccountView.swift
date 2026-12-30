@@ -122,7 +122,7 @@ struct AccountView: View {
         } footer: {
             VStack(alignment: .leading, spacing: Space.xs) {
                 if let problem { Text(problem).foregroundStyle(.danger) }
-                Text("Sign in with the same address on your computer, and it shows up here. To add it, you match a number.")
+                Text("On your computer, type kr sign-in and use the same address. The computer then shows up here.")
                     .foregroundStyle(.inkSecond)
             }
             .font(Type.note)
@@ -164,7 +164,7 @@ struct AccountView: View {
         if !phones.isEmpty {
             Section {
                 ForEach(phones) { device in row(device) }
-                if model.hasOlderPhone {
+                if model.hasOlderPhone, !model.hasMachines || !model.newComputers.isEmpty {
                     Button("Ask your other phone to add this one") { join = JoinRequest(kind: .waiting) }
                         .accessibilityIdentifier("wait-to-be-added")
                 }
@@ -177,7 +177,7 @@ struct AccountView: View {
         } footer: {
             VStack(alignment: .leading, spacing: Space.xs) {
                 if let problem { Text(problem).foregroundStyle(.danger) }
-                Text("Signing out takes no access away. To do that, remove the phone or computer above.")
+                Text("The computers you added stay on this phone. To take one off, remove it above.")
                     .foregroundStyle(.inkSecond)
             }
             .font(Type.note)

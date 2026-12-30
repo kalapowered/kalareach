@@ -196,7 +196,7 @@ fun MachineScreen(model: AppModel, id: String) {
 
     if (removing) {
         Confirm(
-            stringResource(R.string.remove_named, card.machine.name),
+            stringResource(R.string.remove_named_ask, card.machine.name),
             stringResource(R.string.remove_machine_body),
             stringResource(R.string.remove),
             onDismiss = { removing = false },
@@ -207,7 +207,7 @@ fun MachineScreen(model: AppModel, id: String) {
     }
     removingPhone?.let { phone ->
         Confirm(
-            stringResource(R.string.remove_named, phone.name),
+            stringResource(R.string.remove_named_ask, phone.name),
             stringResource(R.string.remove_phone_body, card.machine.name),
             stringResource(R.string.remove),
             onDismiss = { removingPhone = null },
