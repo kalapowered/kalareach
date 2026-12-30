@@ -1532,6 +1532,56 @@ async fn what_a_phone_signed_while_removed_counts_for_nothing_and_it_can_say_it_
     pairing(&machine, "New Pixel");
 }
 
+/// Whoever has the lost phone signs in on it with a code from the mail and removes the computer and
+/// another phone. That must not begin to count when the phone turns up and is let in again.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_signed_on_a_lost_phone_counts_for_nothing_where_it_is_let_back_in() {
+    const OWNER: &str = "pat@example.com";
+    let machine = Machine::start();
+    sign_in_machine(&machine, OWNER);
+    let (third, lost, new) = three_phones(&machine, OWNER).await;
+    new.core.remove_device(lost.id()).await.expect("removed");
+    wait("the lost phone to be cut off", || phones(&machine) == 2).await;
+
+    let keys = lost.keys.clone();
+    drop(lost);
+    let lost = Phone::new(&machine, "lost", "Kim's iPad", keys);
+    lost.sign_in_as(OWNER).await;
+    let computer = lost.account().devices.iter().find(|d| d.computer).expect("it").id.clone();
+    for device in [computer.clone(), third.id()] {
+        lost.core.remove_device(device).await.expect("the account takes it");
+    }
+    let gone = |card: AccountCard| card.devices.iter().all(|d| !d.computer && d.id != third.id());
+    looked("both to be off the account", &new, gone).await;
+    // The clock of that phone can say anything.
+    let account = testing::book().account(OWNER).id.clone();
+    let signed = |made| removal(&account, computer.clone(), made, &lost.key());
+    testing::book().account(OWNER).removals.push(signed(now() + 24 * 60 * 60_000));
+    new.core.refresh_account().await.expect("looked");
+
+    let (_waiting, joining, number, _) = asks(&lost, &new).await;
+    joining.pick(number);
+    assert!(matches!(new.ended().await, JoinStep::Done { .. }), "{:?}", new.step());
+    lost.core.confirm_let_in();
+    let stays = async |when| {
+        for _ in 0..3 {
+            new.core.refresh_account().await.expect("looked");
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+        assert!(new.connected() && third.connected() && phones(&machine) == 2, "{when}");
+        assert!(new.account().waiting.is_empty(), "{when}: {:?}", new.account());
+    };
+    stays("after it was let in").await;
+
+    // One that this phone hears of only now, from before it was back.
+    testing::book().account(OWNER).removals.push(signed(now() - 60_000));
+    stays("after a late one").await;
+
+    // What it signs from now on counts as before.
+    testing::book().account(OWNER).removals.push(signed(now()));
+    looked("the computer to go", &new, |_| !new.connected()).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_computer_that_is_added_again_stays_on_a_new_phone() {
     const OWNER: &str = "ola@example.com";

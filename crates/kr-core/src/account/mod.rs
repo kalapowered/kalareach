@@ -364,6 +364,21 @@ fn let_back_in(written: &Written, removal: &Removal) -> bool {
     mine.any(|phone| phone.key == removal.removed && phone.compared > removal.made + CLOCKS)
 }
 
+/// Whether the phone that signed it had been removed and is back since then: whoever had it
+/// meanwhile may have signed it. One that this phone saw before it was back is known by that,
+/// whatever time it gives.
+fn signed_while_out(written: &Written, removal: &Removal) -> bool {
+    let signer = &removal.signer;
+    let out = |key: &String| key == signer;
+    let was_out = written.removals.iter().any(|sent| out(&sent.removal.removed))
+        || written.dropped.iter().any(|(key, _)| out(key));
+    let mut seen = written.dropped.iter();
+    let mut mine = written.mine.iter();
+    was_out
+        && (seen.any(|(key, made)| *key == removal.removed && *made == removal.made)
+            || mine.any(|phone| out(&phone.key) && phone.compared > removal.made))
+}
+
 /// A phone that this one compared digits with.
 fn met(shared: &Shared, key: &str, name: &str) {
     change(shared, |written| meet(written, key, name, now()));

@@ -5,7 +5,7 @@
 
 use super::{
     Kept, OwnPhone, Sent, Signed, Written, change, forget_sign_in, keep, let_back_in, lock,
-    put_removed, server, tell, trouble,
+    put_removed, server, signed_while_out, tell, trouble,
 };
 use crate::model::{Record, now};
 use crate::push;
@@ -218,8 +218,9 @@ pub(crate) async fn heed(
     let (computer, name, quiet) = {
         let written = lock(&shared.account.written);
         // Its own, too: the answer to a Remove can get lost.
-        let trusted =
-            removal.signer == me || written.mine.iter().any(|phone| phone.key == removal.signer);
+        let trusted = removal.signer == me
+            || (written.mine.iter().any(|phone| phone.key == removal.signer)
+                && !signed_while_out(&written, removal));
         // Whoever passes one on signs it again, so the signer doesn't tell two apart.
         let done = written.removals.iter().any(|sent| {
             sent.removal.removed == removal.removed && sent.removal.made == removal.made
