@@ -496,9 +496,12 @@ enum FakeData {
             let page = file("tides.html", 2000, "text/html")
             let lines = (1...44).map { "+<p>Line \($0) of a page about tides.</p>" }
             return [
-                item(1, .edited(file: page, created: true, added: 44, removed: 0,
+                item(1, .ran(title: "Check for an existing folder, busy ports and the version of Python that is installed",
+                             detail: "ls -la /tmp/tides 2>&1; ss -ltn | grep -E ':(8000|8123)'; python3 --version",
+                             state: .good, output: "", more: false, exit: 0, took: 1200, folder: nil)),
+                item(2, .edited(file: page, created: true, added: 44, removed: 0,
                                 diff: (["@@ -0,0 +1,44 @@"] + lines).joined(separator: "\n"))),
-                item(2, .file(file: page)),
+                item(3, .file(file: page)),
             ]
         }
         // Lines that an agent broke itself.

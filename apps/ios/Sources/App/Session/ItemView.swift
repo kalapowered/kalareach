@@ -353,7 +353,7 @@ private struct ToolLine: View {
                     mark.frame(width: 18)
                     Beside {
                         VStack(alignment: .leading, spacing: 1) {
-                            words.lineLimit(1).truncationMode(.middle)
+                            words.lineLimit(2)
                             if let command, !open {
                                 Text(command).font(Type.monoSmall).foregroundStyle(.inkThird).lineLimit(1)
                                     .frame(idealWidth: 0, maxWidth: .infinity, alignment: .leading)
