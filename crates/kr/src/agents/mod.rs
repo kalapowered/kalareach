@@ -97,9 +97,9 @@ impl Front {
     }
 
     /// Tells the shell whether an agent is in front of it, before it gets the output.
-    pub fn under(&mut self, agent: bool) {
+    pub fn under(&mut self, agent: bool, followed: Option<bool>) {
         if let Front::Shell(shell) = self {
-            shell.under(agent);
+            shell.under(agent, followed);
         }
     }
 

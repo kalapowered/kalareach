@@ -2796,6 +2796,25 @@ else:
     assert!(done.output.contains("Connected with key-42"), "{}", done.output);
 }
 
+/// No module says what this agent does, so its command keeps what it printed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_coding_agent_without_a_module_leaves_what_it_said() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let program = machine.home.join("work/aider");
+    std::fs::create_dir_all(machine.home.join("work")).unwrap();
+    // It draws its own line to type in, and then runs longer than a command that ends at once.
+    let script = "#!/usr/bin/env python3\nimport time\nprint('\\x1b[?2004hMostly blue', flush=True)\n\
+                  time.sleep(6)\nprint('\\x1b[?2004lBye')\n";
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .unwrap();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    let done = shell.run("./aider").await;
+    assert!(done.output.contains("Mostly blue") && done.output.contains("Bye"), "{done:?}");
+}
+
 /// oh-my-zsh asks every 13 days whether to update, and `ssh-add` in a start file asks for a
 /// passphrase. What the phone starts is typed at the prompt, and answers neither.
 #[tokio::test(flavor = "multi_thread")]

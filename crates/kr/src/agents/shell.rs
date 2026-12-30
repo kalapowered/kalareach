@@ -130,6 +130,8 @@ struct Saved {
     #[serde(default)]
     agent: bool,
     #[serde(default)]
+    followed: Option<bool>,
+    #[serde(default)]
     interactive: bool,
     raw: String,
 }
@@ -186,14 +188,14 @@ impl Shell {
         line.reads.refused(&line.said.text())
     }
 
-    /// The command that runs has taken the keyboard, so what a phone sends is for it.
-    pub fn is_open(&self) -> bool {
-        self.run.as_ref().is_some_and(|run| run.command().interactive)
-    }
-
-    /// Said before the output that an agent in front of the shell prints.
-    pub fn under(&mut self, agent: bool) {
+    /// Said before the output that an agent in front of the shell prints. `followed`: whether the
+    /// module of the program in front shows what it does, if there is such a program.
+    pub fn under(&mut self, agent: bool, followed: Option<bool>) {
         self.agent = agent;
+        if let (Some(run), Some(followed)) = (&self.run, followed) {
+            // Once it has shown some of it, nothing of that comes twice.
+            *run.command().followed.get_or_insert_default() |= followed;
+        }
     }
 
     /// `at` is the offset of the first byte.
@@ -774,6 +776,7 @@ impl Shell {
                 cols: command.output.cols,
                 place: command.output.place,
                 agent: command.agent,
+                followed: command.followed,
                 interactive: command.interactive,
                 raw: BASE64.encode(end),
             }
@@ -831,6 +834,7 @@ impl Shell {
         let mut command = run::Command::new(saved.id, saved.title, output);
         command.dropped = dropped;
         command.agent = saved.agent;
+        command.followed = saved.followed;
         command.interactive = saved.interactive;
         command.folder = saved.folder;
         let now = Instant::now();

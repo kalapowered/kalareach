@@ -155,6 +155,8 @@ pub struct Command {
     pub since: Instant,
     /// An agent's command.
     pub agent: bool,
+    /// Whether the agent's own module has followed it. None until that is known.
+    pub followed: Option<bool>,
     /// A restart found the conversation too long to keep whole, and this row not in it any more.
     /// Putting it while it runs would show it below all that came since.
     pub dropped: bool,
@@ -189,6 +191,7 @@ impl Command {
             folder: None,
             since: Instant::now(),
             agent: false,
+            followed: None,
             dropped: false,
             interactive: false,
             asks: false,
@@ -210,7 +213,11 @@ impl Command {
     /// nothing: it was asked for one answer, or it failed or ended at once.
     fn hidden(&self) -> bool {
         let quick = self.took.is_some_and(|took| took < QUICK);
-        self.agent && self.interactive && self.state != RunState::Failed && !quick
+        self.agent
+            && self.followed != Some(false)
+            && self.interactive
+            && self.state != RunState::Failed
+            && !quick
     }
 
     /// Looks for addresses in what was printed since the last time, shown or not: a server says

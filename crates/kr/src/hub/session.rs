@@ -1180,8 +1180,10 @@ impl Task {
         self.waits.printed();
         // The shell needs the marks and the output also when a program is in front of it: the
         // command that started it may be all there is to show.
-        self.shell.under(self.is_followed() || self.unfollowed());
-        let another = self.draws_another(false);
+        let followed =
+            self.over.as_ref().map(|it| matches!(it, Front::Plugin(plugin) if !plugin.is_plain()));
+        self.shell.under(self.is_agent(), followed);
+        let another = self.draws_another();
         if let Some(over) = &mut self.over {
             match another {
                 true => over.shown(&self.cx, &self.view),
