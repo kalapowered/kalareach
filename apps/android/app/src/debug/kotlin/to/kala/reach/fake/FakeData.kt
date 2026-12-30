@@ -463,7 +463,7 @@ object FakeData {
             "", "Friday, not before.", "", "",
         ),
         Spot(7u, 19u), "[ Read 10 lines ]",
-        emptyList(),
+        emptyList(), edits = true,
     )
 
     /** A terminal's picture of the demo, with colours. */

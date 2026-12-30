@@ -129,7 +129,7 @@ fun ScreenPane(
     }
     val unseen = !connected || empty && !stayedEmpty
     // A file is being edited, not only shown.
-    val editing = commands.entries.any { it.command.id.endsWith("/save") }
+    val editing = screen?.edits == true
     val hand = remember { Hand() }
     // Counts what the person did that moves the cursor, after which the view follows again.
     var acted by remember { mutableIntStateOf(0) }
