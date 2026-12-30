@@ -18,6 +18,9 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
+/// How long our server's answer may take before it is asked beside that once more. It takes five
+/// round trips.
+const LATE: Duration = Duration::from_secs(2);
 /// How long older keys under a label have to answer, once a newer one has.
 const PATIENCE: Duration = Duration::from_secs(5);
 
@@ -108,7 +111,7 @@ pub async fn pair(
     keep: impl FnOnce(&Paired) -> bool + Send,
 ) -> Result<Paired, PairError> {
     step(Step::Looking);
-    let found = Intro::new(endpoint).lookup(code.label()).await.map_err(|_| PairError::Server)?;
+    let found = look_up(endpoint, code.label()).await?;
     if found.is_empty() {
         return Err(PairError::NothingShowing);
     }
@@ -139,6 +142,23 @@ pub async fn pair(
     let greeted = oldest(tries, checking, &mut step).await?;
     let checked = prove(greeted).await?;
     finish(endpoint, checked, about, keep).await
+}
+
+/// Asks our server a second time, over a connection of its own, when the first answer is late: on a
+/// bad network one lost packet holds up a connection for seconds.
+async fn look_up(endpoint: &Endpoint, label: &str) -> Result<Vec<EndpointId>, PairError> {
+    let ask = async || Intro::new(endpoint).lookup(label).await;
+    let first = ask();
+    tokio::pin!(first);
+    let found = match timeout(LATE, &mut first).await {
+        Ok(answer) => answer.ok(),
+        Err(_) => tokio::select! {
+            Ok(found) = &mut first => Some(found),
+            Ok(found) = ask() => Some(found),
+            else => None,
+        },
+    };
+    found.ok_or(PairError::Server)
 }
 
 /// A machine that answered, and so far knows nothing of the code from us.

@@ -4,6 +4,7 @@
 //! reach, so that an app that knows no other name still finds it. Phones know them all, and try
 //! all of them when they connect.
 
+use crate::dns::SystemResolver;
 use crate::endpoint::{builder, test_value};
 use iroh::endpoint::Connection;
 use iroh::{
@@ -142,6 +143,7 @@ pub async fn answers(endpoint: &Endpoint, relay: &RelayUrl) -> bool {
         .tls_backend_preconfigured(endpoint.tls_config().clone())
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
+        .dns_resolver(SystemResolver)
         .timeout(ANSWER);
     let Ok(http) = http.build() else { return false };
     http.get(url).send().await.is_ok_and(|reply| reply.status().is_success())

@@ -10,6 +10,7 @@
 //!
 //! A change is signed by the key in its body, in `kr-time` and `kr-signature` headers.
 
+use crate::dns::SystemResolver;
 use crate::endpoint::test_value;
 use data_encoding::{BASE64URL_NOPAD, HEXLOWER};
 use iroh::{Endpoint, EndpointId, SecretKey};
@@ -81,6 +82,7 @@ impl Intro {
             .tls_backend_preconfigured(endpoint.tls_config().clone())
             // Our server sends nobody elsewhere, so what it names is not asked.
             .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(SystemResolver)
             .timeout(TIMEOUT);
         let api = test_value("KR_TEST_API").unwrap_or_else(|| kr_brand::API.to_owned());
         // A server on this computer is never behind a proxy.
