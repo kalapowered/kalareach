@@ -48,7 +48,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -474,22 +479,27 @@ fun CommandQuestions(commands: Commands) {
     commands.filling?.let { command ->
         val tap = rememberTap(commands)
         var text by remember(command.id) { mutableStateOf(commands.typed(command)) }
+        val field = remember { FocusRequester() }
+        fun submit() {
+            val value = text.trim()
+            commands.filling = null
+            if (value.isNotEmpty()) tap(command, value)
+        }
         AlertDialog(
             onDismissRequest = { commands.filling = null },
             title = { Text(command.name) },
             text = {
                 OutlinedTextField(
-                    text, { text = it }, Modifier.testTag("fill"), singleLine = true,
+                    text, { text = it }, Modifier.focusRequester(field).testTag("fill"), singleLine = true,
                     placeholder = { Text((command.does as? Does.Fill)?.hint.orEmpty()) },
+                    // What a program takes is not prose, and the keyboard's own key sends it too.
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(onGo = { submit() }),
                 )
+                // The box asks for a line, so the keyboard comes with it.
+                LaunchedEffect(command.id) { field.requestFocus() }
             },
-            confirmButton = {
-                TextAction(command.name, {
-                    val value = text.trim()
-                    commands.filling = null
-                    if (value.isNotEmpty()) tap(command, value)
-                })
-            },
+            confirmButton = { TextAction(command.name, ::submit) },
             dismissButton = { TextAction(stringResource(R.string.cancel), { commands.filling = null }) },
         )
     }
