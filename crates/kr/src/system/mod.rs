@@ -40,7 +40,7 @@ pub use linux::{
     exe, front_rests, listening, local_ports, name_process, new_groups, parents, variable,
 };
 #[cfg(target_os = "macos")]
-pub use mac::{in_front, listeners, name_window, rename, variable, window_name};
+pub use mac::{exe, in_front, listeners, name_window, rename, variable, window_name};
 pub use names::{
     meant as program_meant, name as program_name, own_args, plain as plain_name, shows_another,
 };
@@ -66,7 +66,7 @@ pub use unix::{
 };
 #[cfg(windows)]
 pub use windows::{
-    alive, append_private, ask, asked, end, end_with_us, environment, folder_of, forget_typed,
+    alive, append_private, ask, asked, end, end_with_us, environment, exe, folder_of, forget_typed,
     has_started, kill, let_go, listeners, login_shell, make_private, parent_shell, private_folder,
     process, program, random, read_codes, replace, same_file, same_terminal,
 };
