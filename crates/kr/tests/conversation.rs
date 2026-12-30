@@ -311,7 +311,9 @@ impl Shell {
     /// Until nothing is in front of the shell any more, which the phone hears a moment after the
     /// command's end.
     async fn back(&self) {
-        wait("the shell", || self.now().title.is_empty().then_some(())).await;
+        // Its own name for a shell's screen, as where a command left the full screen on.
+        let shell = |title: &str| matches!(title, "" | "Terminal");
+        wait("the shell", || shell(&self.now().title).then_some(())).await;
     }
 
     /// Says a line that starts a program, and waits until the phone hears that it is in front. An
