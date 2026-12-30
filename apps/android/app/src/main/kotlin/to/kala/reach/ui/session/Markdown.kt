@@ -91,6 +91,12 @@ private val parser: Parser = Parser.builder()
     .includeSourceSpans(IncludeSourceSpans.BLOCKS)
     .build()
 
+/** Knows for each word where it was written. */
+private val exact: Parser = Parser.builder()
+    .extensions(listOf(TablesExtension.create(), StrikethroughExtension.create()))
+    .includeSourceSpans(IncludeSourceSpans.BLOCKS_AND_INLINES)
+    .build()
+
 /** The number of a list's line, and the line that opens or closes a block of code. Neither is a word of the text. */
 private val NO_WORDS = Regex("""^[ >]*(\d+[.)] |(`{3,}|~{3,}) *[\w+#.-]*\s*$)""", RegexOption.MULTILINE)
 
@@ -101,7 +107,9 @@ private val NO_WORDS = Regex("""^[ >]*(\d+[.)] |(`{3,}|~{3,}) *[\w+#.-]*\s*$)"""
 internal fun losesNothing(text: String): Boolean {
     fun signs(words: String) = words.filter { it.isLetterOrDigit() || it in "/\\_" }
     val shown = StringBuilder()
+    var patterns = false
     fun read(node: Node) {
+        if (node is Emphasis || node is StrongEmphasis || node is Strikethrough) patterns = patterns || node.inPath(text)
         when (node) {
             is TextNode -> shown.append(node.literal)
             is Code -> shown.append(node.literal)
@@ -112,8 +120,20 @@ internal fun losesNothing(text: String): Boolean {
             else -> node.children().forEach(::read)
         }
     }
-    read(parser.parse(text))
-    return signs(shown.toString()) == signs(text.replace(NO_WORDS, ""))
+    read(exact.parse(text))
+    return !patterns && signs(shown.toString()) == signs(text.replace(NO_WORDS, ""))
+}
+
+/** Its marks stand in a word or a path, as the stars that name many files at once do: those say something. */
+private fun Node.inPath(text: String): Boolean {
+    val first = sourceSpans.firstOrNull()?.inputIndex ?: return true
+    val end = sourceSpans.last().let { it.inputIndex + it.length }
+    val inside = text.substring(first, end).trim('*', '~', '_')
+    val before = text.getOrNull(first - 1)
+    val after = text.substring(end).trimStart('*')
+    return before != null && (before.isLetterOrDigit() || before in "/\\") ||
+        after.firstOrNull()?.let { it.isLetterOrDigit() || it in "/\\" || it in ".-" && after.getOrNull(1)?.isLetterOrDigit() == true } == true ||
+        inside.firstOrNull()?.let { it in "./\\" } == true || inside.lastOrNull()?.let { it in "/\\" } == true
 }
 
 private fun Node.children(): Sequence<Node> = generateSequence(firstChild) { it.next }

@@ -216,16 +216,16 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
         }.collect { if (it) read = true }
     }
 
-    // The file of a change that is inside the session's folder is named from that folder on.
-    val inside = diff?.let { fromFolder(what.detail, open.ask.folder, open.machine.home, open.machine.os == Os.WINDOWS) }
+    // The file of a change that is inside the session's folder is named from that folder on. A command stays as it is.
+    val inside = diff?.takeIf { what.detailIs != DetailIs.COMMAND && what.detailIs != DetailIs.TEXT }?.let { fromFolder(what.detail, open.ask.folder, open.machine.home, open.machine.os == Os.WINDOWS) }
     if (inside != null) {
         Box(Modifier.padding(vertical = Space.xs).heightIn(max = if (compact) 128.dp else 200.dp).verticalScroll(detail)) {
             Text(inside, style = Type.mono, color = p.ink)
         }
-    } else if (what.detailIs == DetailIs.TEXT && '\n' in what.detail.trim()) {
+    } else if (what.detailIs == DetailIs.TEXT && what.detail.isNotBlank()) {
         // A plan, say, is prose to be read: it is set as prose, with the room to read it in. One line
         // stays as it came, and so does what would lose a word or a sign of a path by that.
-        val set = remember(what.detail) { losesNothing(what.detail) }
+        val set = remember(what.detail) { '\n' in what.detail.trim() && losesNothing(what.detail) }
         val room = (LocalConfiguration.current.screenHeightDp * 2 / 5).dp
         Box(
             Modifier.fillMaxWidth().padding(vertical = Space.xs).heightIn(max = room)
@@ -233,7 +233,7 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
                 .verticalScroll(detail).padding(Space.m),
         ) {
             if (set) Markdown(what.detail, whole = true, onLink = { openLink(model, open.ref, it) })
-            else Text(what.detail, style = Type.body, color = p.ink)
+            else Text(what.detail.trim(), style = Type.body, color = p.ink)
         }
     } else if (what.detail.isNotBlank()) {
         // In full; a long one scrolls inside its own place.

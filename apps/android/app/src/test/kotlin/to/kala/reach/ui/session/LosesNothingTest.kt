@@ -12,6 +12,14 @@ class LosesNothingTest {
     }
 
     @Test
+    fun the_stars_of_a_path_are_no_marks() {
+        for (line in listOf("Format **/*.rs and **/*.toml", "Remove src/*.rs, lib/*.rs", "*.rs,*.toml", "all of a/* and b/*")) {
+            assertFalse(line, losesNothing("Then\n$line"))
+        }
+        assertTrue(losesNothing("**Do it.** *Then* go on, **now**. (*Later*) ~~no~~\n- **a**: b"))
+    }
+
+    @Test
     fun what_would_hide_something_stays_as_it_came() {
         assertFalse(losesNothing("See\n[the page](https://example.com/run)"))
         assertFalse(losesNothing("Go on\n\n[x]: https://example.com/run"))
