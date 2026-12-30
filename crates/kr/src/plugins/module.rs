@@ -386,20 +386,33 @@ impl Native for Linked {
 /// A module in the person's own folder. It runs only after they have allowed it, which nothing asks
 /// yet, so a build that people have doesn't look for one.
 fn own(id: &str) -> Option<Module> {
-    if !cfg!(debug_assertions) {
-        return None;
-    }
-    let bytes = std::fs::read(own_folder().join(format!("{id}.wasm"))).ok()?;
-    let module = Code::new(&bytes).and_then(|code| Module::new(id, code));
-    module.inspect_err(|error| tracing::warn!("{id}.wasm isn't loaded: {error}")).ok()
+    cfg!(debug_assertions).then(|| read_own(id))?.ok()
 }
 
-/// Those in the person's own folder, for their manifests.
+fn read_own(id: &str) -> Result<Module, String> {
+    if !cfg!(debug_assertions) {
+        return Err("this kr runs only plugins that KalaReach has signed".to_owned());
+    }
+    let file = own_folder().join(format!("{id}.wasm"));
+    let bytes = std::fs::read(file).map_err(|error| error.to_string())?;
+    Module::new(id, Code::new(&bytes)?)
+}
+
+/// The ids of those in the person's own folder.
+fn ids_of_own() -> Vec<String> {
+    let files = super::files_in(&own_folder(), "wasm").unwrap_or_default();
+    files.iter().map(|file| super::name_of(file)).collect()
+}
+
+/// Those that run, for their manifests.
 pub(super) fn all_own() -> Vec<Module> {
-    let files = std::fs::read_dir(own_folder()).into_iter().flatten().flatten();
-    let files = files.map(|entry| entry.path());
-    let modules = files.filter(|path| path.extension().is_some_and(|end| end == "wasm"));
-    modules.filter_map(|path| own(&super::name_of(&path))).collect()
+    ids_of_own().iter().filter_map(|id| own(id)).collect()
+}
+
+/// Which of them don't, and why.
+pub(super) fn unread() -> Vec<(String, String)> {
+    let why = |id: String| Some((format!("{id}.wasm"), read_own(&id).err()?));
+    ids_of_own().into_iter().filter_map(why).collect()
 }
 
 /// What the plugin of this id keeps on this computer.

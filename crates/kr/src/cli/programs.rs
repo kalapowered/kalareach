@@ -43,8 +43,8 @@ fn list(details: bool) -> ExitCode {
         println!("{}.", names.join(", "));
     }
     println!("\nTo try your own, put a file in {}.", plugins::own_folder().display());
-    for (id, why) in plugins::unread() {
-        println!("{}.toml there isn't used: {}.", out::clean(&id), out::clean(why.trim()));
+    for (file, why) in plugins::unread() {
+        println!("{} there isn't used: {}.", out::clean(&file), out::clean(why.trim()));
     }
     ExitCode::SUCCESS
 }
