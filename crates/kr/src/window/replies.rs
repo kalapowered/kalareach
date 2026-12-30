@@ -35,6 +35,15 @@ fn by_itself(sequence: &[u8]) -> bool {
         (None, b'I' | b'O') => control.params.is_empty(),
         // The mouse moved with no button down.
         (Some(b'<'), b'M') => control.number(0) & 35 == 35 && control.number(0) < 64,
+        // Windows spells out each key, down and up. The key that opened a window comes up in it,
+        // and Shift, Ctrl, Alt or the Windows key alone types nothing, as when somebody leaves the
+        // window with Alt+Tab. Alt that comes up can bring a character typed by its number.
+        (None, b'_') => {
+            let (key, character) = (control.number(0), control.number(2));
+            let alone = matches!(key, 0x10..=0x12 | 0x5b | 0x5c) && character == 0;
+            let up = control.number(3) == 0 && key != 0x12;
+            alone || up
+        }
         _ => false,
     }
 }
@@ -49,6 +58,15 @@ mod tests {
             assert!(only_the_terminal(answer.as_bytes()), "{answer:?}");
         }
         for key in ["a", "\r", "\x1b", "\x1b[A", "\x1bOP", "\x1b[1;5R", "\x1b[200~x\x1b[201~"] {
+            assert!(!only_the_terminal(key.as_bytes()), "{key:?}");
+        }
+        // As Windows spells them: Enter comes up, Alt goes down, Ctrl comes up.
+        for nothing in ["\x1b[13;28;13;0;0;1_", "\x1b[18;56;0;1;2;1_", "\x1b[17;29;0;0;0;1_"] {
+            assert!(only_the_terminal(nothing.as_bytes()), "{nothing:?}");
+        }
+        // Enter goes down and comes up, an arrow, and the character of Alt with a number.
+        let enter = "\x1b[13;28;13;1;0;1_\x1b[13;28;13;0;0;1_";
+        for key in [enter, "\x1b[38;72;0;1;256;1_", "\x1b[18;56;8364;0;0;1_"] {
             assert!(!only_the_terminal(key.as_bytes()), "{key:?}");
         }
     }
