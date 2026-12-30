@@ -321,7 +321,13 @@ impl Follow {
             let working = state.session.as_ref().is_some_and(|shown| state.busy.contains(shown));
             (state.seen.clone(), working)
         };
-        let waits = seen.full_screen && !working && !seen.takes_a_message();
+        // Its offer of a subscription, once the free messages are used up, waits for nothing: the
+        // conversation says why it stopped.
+        let offer = seen
+            .rows
+            .iter()
+            .any(|row| row.contains("Free limit reached ") && row.trim_end().ends_with(" esc"));
+        let waits = seen.full_screen && !working && !offer && !seen.takes_a_message();
         let waits = waits.then_some("");
         self.card.look(&self.cx, &seen.rows, (seen.app_cursor, group), "OpenCode", waits, false);
     }
