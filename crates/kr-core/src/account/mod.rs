@@ -19,7 +19,7 @@ use crate::net::Bound;
 use crate::shared::Shared;
 use crate::store::{Folder, Secrets};
 use crate::trouble::Trouble;
-use kr_net::{AccountError, Accounts, Listed, SignedIn, plain_name};
+use kr_net::{AccountError, Accounts, CLOCKS, Listed, SignedIn, plain_name};
 use kr_wire::{Grant, Millis, Removal};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -345,12 +345,23 @@ pub(crate) fn let_in_again(shared: &Shared, key: &str) {
 /// once there is a task for it: a computer without one counts as having nothing to hear.
 fn got_computer(shared: &Shared, key: &str) {
     change(shared, |written| {
-        for sent in written.removals.iter_mut().filter(|sent| sent.phone.is_some()) {
-            if !sent.waiting.iter().any(|waits| waits == key) {
+        let mut removals = std::mem::take(&mut written.removals);
+        for sent in removals.iter_mut().filter(|sent| sent.phone.is_some()) {
+            if !sent.waiting.iter().any(|waits| waits == key)
+                && !let_back_in(written, &sent.removal)
+            {
                 sent.waiting.push(key.to_owned());
             }
         }
+        written.removals = removals;
     });
+}
+
+/// Whether the person compared digits with a phone since it was removed: the removal was about
+/// the time before. Nothing that our server says can do that.
+fn let_back_in(written: &Written, removal: &Removal) -> bool {
+    let mut mine = written.mine.iter();
+    mine.any(|phone| phone.key == removal.removed && phone.compared > removal.made + CLOCKS)
 }
 
 /// A phone that this one compared digits with.

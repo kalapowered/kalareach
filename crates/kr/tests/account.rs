@@ -956,6 +956,41 @@ async fn a_computer_that_was_off_hears_of_removals_in_their_order() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_phone_that_was_let_back_in_is_not_named_for_a_computer_that_is_added_later() {
+    const OWNER: &str = "lea@example.com";
+    let (mut machine, later) = (Machine::start(), Machine::start());
+    let (lost, new) = lost_and_new(&machine, OWNER).await;
+    new.core.remove_device(lost.id()).await.expect("removed");
+    wait("the lost phone to be cut off", || phones(&machine) == 1).await;
+    // It is found again half an hour later, and let in with the digits. Only the phone's own file
+    // says so here: whoever else has the removal says when it was really made.
+    machine.turn_off();
+    let keys = new.keys.clone();
+    drop(new);
+    let file = machine.home.join("new").join("account.json");
+    let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let made = &mut kept["removals"][0]["removal"]["made"];
+    *made = json!(made.as_u64().expect("a time") - 30 * 60_000);
+    std::fs::write(&file, kept.to_string()).unwrap();
+    testing::book().account(OWNER).removals.clear();
+    let new = Phone::new(&machine, "new", "New Pixel", keys);
+    lost.sign_in_as(OWNER).await;
+    let (_waiting, joining, number, _) = asks(&lost, &new).await;
+    joining.pick(number);
+    assert!(matches!(new.ended().await, JoinStep::Done { .. }), "{:?}", new.step());
+    lost.core.confirm_let_in();
+
+    // Both are paired with another computer, the one that was away first.
+    for phone in [&lost, &new] {
+        let (_pair, code) = later.show_code();
+        phone.core.pair(code.link(), phone.seen.clone()).await.expect("paired");
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    assert_eq!(new.account().waiting, vec![], "it is in on purpose");
+    assert_eq!(phones(&later), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_calls_a_removed_phone_a_computer_does_not_hide_it() {
     const OWNER: &str = "pat@example.com";
     let machine = Machine::start();

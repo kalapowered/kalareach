@@ -4,8 +4,8 @@
 //! the computers that another phone signed it into.
 
 use super::{
-    Kept, OwnPhone, Sent, Signed, Written, change, forget_sign_in, keep, lock, put_removed, server,
-    tell, trouble,
+    Kept, OwnPhone, Sent, Signed, Written, change, forget_sign_in, keep, let_back_in, lock,
+    put_removed, server, tell, trouble,
 };
 use crate::model::{Record, now};
 use crate::push;
@@ -13,8 +13,8 @@ use crate::shared::Shared;
 use crate::trouble::Trouble;
 use kr_net::iroh::EndpointId;
 use kr_net::{
-    AccountError, Accounts, CLOCKS, CanGetIn, Listed, address, ask_to_look, grant_is_sound,
-    plain_name, removal_is_sound, show_grant, sign_grant, sign_removal,
+    AccountError, Accounts, CanGetIn, Listed, address, ask_to_look, grant_is_sound, plain_name,
+    removal_is_sound, show_grant, sign_grant, sign_removal,
 };
 use kr_wire::{Call, Door, Got, Grant, JOIN_ALPN, Millis, Removal, Why};
 use std::collections::BTreeMap;
@@ -215,12 +215,7 @@ pub(crate) async fn heed(
         let done = written.removals.iter().any(|sent| {
             sent.removal.removed == removal.removed && sent.removal.made == removal.made
         });
-        // The person compared digits with it since: this was about the time before. Nothing that
-        // our server says can do that.
-        let compared = written
-            .mine
-            .iter()
-            .any(|phone| phone.key == removal.removed && phone.compared > removal.made + CLOCKS);
+        let compared = let_back_in(&written, removal);
         // A computer that signed in again since: a phone that joined after the removal would
         // drop it otherwise. One that was there before drops it all the same, as a sign-in by
         // mail is all that the list shows. Only on our server's word, so only for a computer:
