@@ -308,10 +308,9 @@ fn wanted(title: &str, detail: &str, is: DetailIs) -> String {
         return title.to_owned();
     }
     match is {
-        // Any other title says what the command doesn't: "Run a command outside the sandbox".
-        DetailIs::Command if title == "Run a command" => first.to_owned(),
-        // A text's first line is a heading, which says less than the title does.
-        DetailIs::Text => title.to_owned(),
+        DetailIs::Command => first.to_owned(),
+        // The first of several lines is a heading, which says less than the title does.
+        DetailIs::Text if lines.next().is_some() => title.to_owned(),
         DetailIs::Paths => {
             let name = Path::new(first).file_name().unwrap_or(OsStr::new(first)).to_string_lossy();
             // Words may come after an empty line.
@@ -319,15 +318,9 @@ fn wanted(title: &str, detail: &str, is: DetailIs) -> String {
                 0 => String::new(),
                 more => format!(" and {more} more"),
             };
-            // "Write a file" and "Edit files" say no more than their verb does with the name.
-            match title.split(' ').collect::<Vec<_>>()[..] {
-                [verb, "a" | "an", _] | [verb, "files" | "folders"] => {
-                    format!("{verb} {name}{more}")
-                }
-                _ => format!("{title}: {name}{more}"),
-            }
+            format!("{title}: {name}{more}")
         }
-        DetailIs::Command | DetailIs::Other => format!("{title}: {first}"),
+        DetailIs::Text | DetailIs::Other => format!("{title}: {first}"),
     }
 }
 
@@ -1417,19 +1410,19 @@ mod tests {
 
     #[test]
     fn what_it_wants_in_few_words() {
-        let command = |title| wanted(title, "npm install\nnpm test", DetailIs::Command);
-        assert_eq!(command("Run a command"), "npm install");
-        let outside = "Run a command outside the sandbox";
-        assert_eq!(command(outside), format!("{outside}: npm install"));
+        let command = wanted("Run a command", "npm install\nnpm test", DetailIs::Command);
+        assert_eq!(command, "npm install");
         let paths = |title, detail| wanted(title, detail, DetailIs::Paths);
-        assert_eq!(paths("Write a file", "/home/riley/notes.txt"), "Write notes.txt");
-        assert_eq!(paths("Edit files", "/w/a.rs\n/w/b.rs"), "Edit a.rs and 1 more");
-        assert_eq!(paths("Move files", "/w/a.rs -> /w/src/a.rs"), "Move a.rs");
+        assert_eq!(paths("Write a file", "/home/riley/notes.txt"), "Write a file: notes.txt");
+        assert_eq!(paths("Edit files", "/w/a.rs\n/w/b.rs"), "Edit files: a.rs and 1 more");
+        assert_eq!(paths("Move files", "/w/a.rs -> /w/src/a.rs"), "Move files: a.rs");
         assert_eq!(paths("Look outside the folder", "/w/b"), "Look outside the folder: b");
         // The reason isn't another file.
-        assert_eq!(paths("Change a file", "/w/a.rs\n\nA hook says: No."), "Change a.rs");
+        assert_eq!(paths("Change a file", "/w/a.rs\n\nA hook says: No."), "Change a file: a.rs");
         let plan = wanted("Start on this plan", "1. Look\n2. Do", DetailIs::Text);
         assert_eq!(plan, "Start on this plan");
+        let more = wanted("Give more access", "Write anywhere in /w", DetailIs::Text);
+        assert_eq!(more, "Give more access: Write anywhere in /w");
         assert_eq!(wanted("Search the web", "rust", DetailIs::Other), "Search the web: rust");
         assert_eq!(wanted("Use the skill", "", DetailIs::Command), "Use the skill");
     }
