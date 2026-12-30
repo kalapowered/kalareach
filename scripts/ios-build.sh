@@ -35,7 +35,7 @@ xcodegen generate
 # from nothing is quickest with whole modules and no index, which only an editor would use.
 app() {
     xcodebuild -project KalaReach.xcodeproj -scheme KalaReach -destination 'generic/platform=iOS Simulator' \
-        -derivedDataPath "$derived" -skipPackagePluginValidation -quiet ARCHS="$(uname -m)" \
+        -derivedDataPath "$derived" -skipPackagePluginValidation ARCHS="$(uname -m)" \
         COMPILER_INDEX_STORE_ENABLE=NO SWIFT_COMPILATION_MODE=wholemodule -showBuildTimingSummary build
 }
 # Xcode ends with 74 when it could not fetch a package, and the next try often can.
