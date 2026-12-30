@@ -114,6 +114,10 @@ fun SettingsScreen(model: AppModel, modifier: Modifier = Modifier) {
         }
 
         item { SectionLabel(stringResource(R.string.notify_me)) }
+        // Where nothing can arrive there is nothing to choose, only to know.
+        if (never != null) {
+            item { PlainRow { TitleAndNote(never, null, p.inkSecond) } }
+        }
         if (!allowed) {
             item {
                 PlainRow(trailing = {
@@ -133,27 +137,27 @@ fun SettingsScreen(model: AppModel, modifier: Modifier = Modifier) {
                 }) { TitleAndNote(stringResource(R.string.notifications_off), null, p.danger) }
             }
         }
-        item {
-            SwitchRow(stringResource(R.string.when_needs_me), stringResource(R.string.when_needs_me_note), prefs.notifyNeeds) {
-                prefs.notifyNeeds = it
-                PushSetup.refresh(context, model)
+        if (never == null) {
+            item {
+                SwitchRow(stringResource(R.string.when_needs_me), stringResource(R.string.when_needs_me_note), prefs.notifyNeeds) {
+                    prefs.notifyNeeds = it
+                    PushSetup.refresh(context, model)
+                }
+            }
+            item {
+                SwitchRow(stringResource(R.string.when_finishes), null, prefs.notifyFinished) {
+                    prefs.notifyFinished = it
+                    PushSetup.refresh(context, model)
+                }
             }
         }
-        item {
-            SwitchRow(stringResource(R.string.when_finishes), null, prefs.notifyFinished) {
-                prefs.notifyFinished = it
-                PushSetup.refresh(context, model)
-            }
-        }
-        if (never != null) {
-            item { PlainRow { TitleAndNote(never, null, p.inkSecond) } }
-        } else if (told && failure != null) {
+        if (never == null && told && failure != null) {
             item {
                 PlainRow(trailing = { TextAction(stringResource(R.string.try_again), ::tryAgain) }) {
                     TitleAndNote(failure, null, p.danger)
                 }
             }
-        } else if (told) {
+        } else if (never == null && told) {
             items(unreached, key = { "unreached-${it.machine.id}" }) { card ->
                 PlainRow(trailing = if (card.link == MachineLink.Connected) {
                     { TextAction(stringResource(R.string.try_again), ::tryAgain) }

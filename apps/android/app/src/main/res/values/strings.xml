@@ -152,7 +152,7 @@
     <string name="no_push_address">Google couldn’t set up notifications on this phone.</string>
     <string name="clock_title">Check the clock on %1$s</string>
     <string name="clock_words">Its clock is days behind, so its questions can’t be shown here. Set the clock on that computer.</string>
-    <string name="notify_never">No notifications on this phone</string>
+    <string name="notify_never">Your computers can’t notify this phone</string>
     <string name="push_no_play_services">This phone has no Google Play services, so your computers’ notifications can’t reach it. Open KalaReach to see what waits for you. With notifications on, it still says when something you sent didn’t get through.</string>
     <string name="push_not_built">This build of KalaReach can’t receive your computers’ notifications. Open it to see what waits for you. With notifications on, it still says when something you sent didn’t get through.</string>
     <string name="maker_title">Let KalaReach start by itself</string>
