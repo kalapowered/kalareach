@@ -5,6 +5,7 @@
 //! can hold up nobody: each instance has a thread of its own, a limit for everything that it can
 //! take, and is started again when it has gone wrong.
 //!
+//! - `code.rs`: a plugin's code, which is a module or linked in.
 //! - `wasm.rs`: the engine. No other file knows which one it is. `pack.rs`: files in a module.
 //! - `instance.rs`: one plugin that runs, its thread, and how it starts again.
 //! - `life.rs`: what it has open from one start to the next.
@@ -14,6 +15,8 @@
 //!
 //! What needs the screen, the keyboard, a phone or the terminal goes to the [`Host`].
 
+mod code;
+mod contained;
 mod cut;
 mod files;
 mod http;
@@ -26,6 +29,8 @@ mod streams;
 mod waiting;
 mod wasm;
 
+pub use code::{Code, Native};
+pub use contained::is_contained;
 pub use files::May;
 pub use http::Local;
 pub use instance::{Down, Host, Instance};
@@ -33,7 +38,6 @@ pub use kr_plugin_api as api;
 pub use mail::Asked;
 pub use processes::{Program, Tree};
 pub use streams::Stream;
-pub use wasm::{Code, is_contained};
 
 use std::fmt;
 use std::time::Duration;
@@ -77,7 +81,7 @@ impl Default for Limits {
             memory: 64 << 20,
             work: 3_000_000_000,
             work_per_byte: 500,
-            steady: 500_000_000,
+            steady: 800_000_000,
             open: 1024,
             waiting: 64 << 20,
             streams: 32,

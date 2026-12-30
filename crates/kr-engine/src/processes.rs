@@ -24,8 +24,8 @@ pub struct Program {
     pub path: PathBuf,
     /// What comes before its own arguments: the script that Node runs.
     pub before: Vec<OsString>,
-    /// The first words that the plugin may give it.
-    pub words: Vec<String>,
+    /// What the plugin may give it, word for word.
+    pub lines: Vec<Vec<String>>,
 }
 
 /// One that was started.
@@ -39,13 +39,14 @@ pub(crate) struct Running {
 
 /// Starts it with these bytes as its input. The stream has what it prints.
 pub fn start(may: &May, run: &Run, input: Vec<u8>) -> Result<Stream, Failed> {
-    let first = run.args.first().map_or("", |first| first.as_str());
-    let program = may.run.as_ref().filter(|program| program.words.iter().any(|word| word == first));
-    let program = program
-        .ok_or_else(|| (Error::NotAllowed, format!("its program can't be started with {first}")))?;
+    let program = may.run.as_ref().filter(|program| program.lines.contains(&run.args));
+    let program = program.ok_or_else(|| {
+        let line = run.args.join(" ");
+        (Error::NotAllowed, format!("its program can't be started with \"{line}\""))
+    })?;
     let folder = may.read(&run.folder)?;
     let mut command = Command::new(&program.path);
-    command.args(&program.before).args(&run.args).current_dir(folder).envs(&run.set);
+    command.args(&program.before).args(&run.args).current_dir(folder);
     for name in &run.unset {
         match name.strip_suffix('*') {
             Some(start) => {

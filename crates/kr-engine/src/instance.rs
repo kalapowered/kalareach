@@ -5,10 +5,10 @@
 //! and it starts again with what the host then says.
 
 use crate::api::{self, Event, On, Start, Want};
+use crate::code::Code;
 use crate::files::May;
 use crate::life::{Life, Next};
 use crate::mail::{Asked, Mail, Post, Shared};
-use crate::wasm::Code;
 use crate::{Level, Limits, Wrong};
 use std::io;
 use std::sync::Arc;
@@ -20,6 +20,9 @@ use tokio::runtime::Handle;
 
 /// What a plugin has after the end of its process, for the last lines of a file.
 const LAST: Duration = Duration::from_secs(5);
+
+/// One that is linked in needs more of it than a module.
+const STACK: usize = 4 << 20;
 
 /// Where a plugin runs: it answers what needs a session, a phone or the terminal. All of this but
 /// [`Host::lasts`] is called on the plugin's own thread, one after the other.
@@ -87,11 +90,11 @@ impl Instance {
             post: post.clone(),
             last: None,
             lines: (Instant::now(), 0),
-            credit: Credit { left: limits.steady as i64, seen: Instant::now() },
+            credit: Credit::new(limits.steady),
             limits,
         };
         let thread = thread::Builder::new().name(format!("plugin {name}"));
-        let thread = thread.stack_size(1 << 20).spawn(move || keeper.run())?;
+        let thread = thread.stack_size(STACK).spawn(move || keeper.run())?;
         Ok(Instance { post, thread: thread.thread().clone(), ends: false })
     }
 
@@ -319,14 +322,23 @@ struct Credit {
 }
 
 impl Credit {
+    /// All that can be saved up is there at the start: a person waits for the conversation then.
+    fn new(steady: u64) -> Credit {
+        Credit { left: Credit::most(steady), seen: Instant::now() }
+    }
+
+    /// Ten seconds of it, so only one that never rests feels this.
+    fn most(steady: u64) -> i64 {
+        steady.saturating_mul(10) as i64
+    }
+
     /// Counts work, and says how long to rest after it.
     fn spend(&mut self, work: u64, steady: u64) -> Duration {
         let since = self.seen.elapsed().as_secs_f64().min(3600.0);
         self.seen = Instant::now();
-        // Ten seconds of it can be saved up, so only one that never rests feels this.
-        let most = steady.saturating_mul(10) as i64;
         let earned = (since * steady as f64) as i64;
-        self.left = self.left.saturating_add(earned).min(most).saturating_sub(work as i64);
+        self.left =
+            self.left.saturating_add(earned).min(Credit::most(steady)).saturating_sub(work as i64);
         let owes = self.left.min(0).unsigned_abs();
         Duration::from_secs_f64((owes as f64 / steady.max(1) as f64).min(1.0))
     }

@@ -4,13 +4,13 @@
 //! What takes long is done by tasks beside it, and their answers are messages again.
 
 use crate::api::{self, Error, Event, Http, On, Reply, Request, Want};
+use crate::code::{Code, Left, Machine};
 use crate::files::{self, Failed, May, failed};
 use crate::http;
 use crate::instance::Keeper;
 use crate::mail::{Asked, Given, Shared, Wish};
 use crate::processes;
 use crate::streams::{Grows, Source, Stream};
-use crate::wasm::{Code, Left, Machine};
 use crate::{Limits, Wrong};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;

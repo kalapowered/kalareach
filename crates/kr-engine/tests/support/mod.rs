@@ -157,6 +157,17 @@ pub fn folder(name: &str) -> PathBuf {
     folder.canonicalize().unwrap()
 }
 
+/// It may read `theirs` in this folder, and write into `own`.
+pub fn may(folder: &Path) -> May {
+    May {
+        read: vec![folder.join("theirs")],
+        own: folder.join("own"),
+        elsewhere: |path| path.starts_with("/net"),
+        run: None,
+        http: None,
+    }
+}
+
 impl Plugin {
     /// It may read the folder `theirs` in a folder of its own.
     pub fn start(name: &str, limits: Limits) -> Plugin {
@@ -170,17 +181,22 @@ impl Plugin {
         kept: Arc<Kept>,
     ) -> Plugin {
         let folder = folder(name);
-        let mut may = May {
-            read: vec![folder.join("theirs")],
-            own: folder.join("own"),
-            elsewhere: |path| path.starts_with("/net"),
-            run: None,
-            http: None,
-        };
+        let mut may = may(&folder);
         change(&mut may);
+        Plugin::of(name, code(), limits, may, kept, folder)
+    }
+
+    pub fn of(
+        name: &str,
+        code: Arc<Code>,
+        limits: Limits,
+        may: May,
+        kept: Arc<Kept>,
+        folder: PathBuf,
+    ) -> Plugin {
         let (heard, hears) = mpsc::channel();
         let notes = Notes { heard: Mutex::new(heard), kept: kept.clone() };
-        let instance = Instance::new(name, code(), limits, may, runtime(), notes).unwrap();
+        let instance = Instance::new(name, code, limits, may, runtime(), notes).unwrap();
         let plugin = Plugin { instance: Some(instance), heard: hears, kept, folder };
         plugin.told("start 1");
         plugin

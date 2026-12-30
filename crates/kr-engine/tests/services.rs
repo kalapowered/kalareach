@@ -135,7 +135,10 @@ fn it_follows_a_file_that_grows() {
     file.write_all(format!("ure\":\"{picture}\"}}\n{{\"b\":2}}\n").as_bytes()).unwrap();
     let (Reply::Piece(piece), bytes) = plugin.reply() else { panic!() };
     let after = 8 + 12 + picture.len() as u64 + 3;
-    let cut = format!("{{\"picture\":\"{}\"}}\n", "x".repeat(20));
+    let half = "x".repeat(10);
+    let hash = "3bea8a9a07c1e8dc";
+    let note = format!("\\u0000{} {hash}\\u0000", picture.len());
+    let cut = format!("{{\"picture\":\"{half}{note}{half}\"}}\n");
     let text = String::from_utf8(bytes).unwrap();
     assert!(text.starts_with(&cut), "{text}");
     if text.len() == cut.len() {
@@ -200,11 +203,11 @@ fn what_a_given_up_request_would_have_taken_comes_with_the_next() {
     assert!(came.chunks(100).enumerate().all(|(n, part)| part == [n as u8; 100]));
 }
 
-/// Prints its input and a variable, and ends with 7.
+/// Prints its input and two variables, and ends with 7.
 #[cfg(unix)]
-const SHORT: &str = "cat; echo $A-$B; exit 7";
+const SHORT: &str = "cat; echo a$KR_A-$KR_B; exit 7";
 #[cfg(windows)]
-const SHORT: &str = "[Console]::In.ReadToEnd(); $env:A + '-' + $env:B; exit 7";
+const SHORT: &str = "[Console]::In.ReadToEnd(); 'a' + $env:KR_A + '-' + $env:KR_B; exit 7";
 /// Starts something, prints its number and waits.
 #[cfg(unix)]
 const LONG: &str = "sleep 300 & echo $!; wait";
@@ -222,7 +225,7 @@ fn shell(plugin: &str) -> Plugin {
         may.run = Some(Program {
             path: path.into(),
             before: before.iter().map(Into::into).collect(),
-            words: vec![SHORT.into(), LONG.into()],
+            lines: vec![vec![SHORT.into()], vec![LONG.into()]],
         });
     };
     Plugin::with(plugin, limits(), run, Default::default())
@@ -230,12 +233,16 @@ fn shell(plugin: &str) -> Plugin {
 
 #[test]
 fn it_starts_its_own_program_and_no_other() {
+    // SAFETY: nothing else here looks at these.
+    unsafe {
+        std::env::set_var("KR_A", "secret");
+        std::env::set_var("KR_B", "secret");
+    }
     let plugin = shell("runs");
     let folder = plugin.theirs("");
     let run = |line: &str, within| {
-        let set = [("A".to_owned(), "a".to_owned())].into();
-        let run =
-            Run { args: vec![line.into()], folder: folder.clone(), set, within, ..Run::default() };
+        let (args, unset) = (vec![line.into()], vec!["KR_*".into()]);
+        let run = Run { args, folder: folder.clone(), unset, within };
         plugin.get(Want::Run(run), b"its input\n").0
     };
     let of = stream(&run(SHORT, 0));
@@ -341,7 +348,10 @@ fn it_talks_http_to_its_own_program_and_to_nobody_else() {
     }
 
     let cut = Http { cut: Some(4), ..http(format!("http://127.0.0.1:{port}/c")) };
-    assert_eq!(plugin.get(Want::Http(cut), &[]).1, b"[\"0123\",\"a\"]");
+    assert_eq!(
+        plugin.get(Want::Http(cut), &[]).1,
+        b"[\"01\\u000010 84d89877f0d4041e\\u000089\",\"a\"]"
+    );
 
     // What it is for is over, or still goes on.
     let on =

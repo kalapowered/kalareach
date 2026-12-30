@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! A plugin that is linked in runs in the same way as a module: the same messages, the same new
+//! start after a panic.
+
+mod support;
+
+use kr_engine::api::call::{Answer, Call};
+use kr_engine::api::{Event, Request, Start, Want, pack, unpack};
+use kr_engine::{Code, Native, Wrong};
+use std::cell::Cell;
+use std::sync::Arc;
+use support::{Plugin, folder, limits, may};
+
+thread_local! {
+    /// As a real one has its state: there is one instance on a thread.
+    static LIVES: Cell<u32> = const { Cell::new(0) };
+}
+
+struct Small;
+
+impl Drop for Small {
+    fn drop(&mut self) {
+        LIVES.set(LIVES.get() - 1);
+    }
+}
+
+fn told(id: u64, what: String, tail: &[u8]) -> Vec<Vec<u8>> {
+    vec![pack(&Request { id, want: Want::Written { start: what } }, tail).unwrap()]
+}
+
+impl Native for Small {
+    fn start(&mut self, message: &[u8]) -> Vec<Vec<u8>> {
+        let (start, saved) = unpack::<Start>(message).unwrap();
+        assert_eq!(LIVES.get(), 1);
+        told(1, format!("start {}", start.host.version), saved)
+    }
+
+    fn handle(&mut self, message: &[u8]) -> Vec<Vec<u8>> {
+        let (event, tail) = unpack::<Event>(message).unwrap();
+        match event {
+            Event::Hook(hook) if hook.name == "panic" => panic!("on purpose"),
+            Event::Hook(hook) => told(2, hook.name, tail),
+            Event::Ended => told(3, "ended".to_owned(), &[]),
+            _ => Vec::new(),
+        }
+    }
+}
+
+#[test]
+fn one_that_is_linked_in_runs_like_a_module() {
+    let make = || -> Box<dyn Native> {
+        LIVES.set(LIVES.get() + 1);
+        Box::new(Small)
+    };
+    let answer = |message: &[u8]| {
+        let (_, tail) = unpack::<Call>(message).unwrap();
+        pack(&Answer::Text { text: tail.len().to_string() }, &[]).unwrap()
+    };
+    let code = Arc::new(Code::native(make, answer));
+    let call = Call::Quote { shell: "sh".into(), word: "a".into() };
+    assert_eq!(code.ask(&call, b"123"), Ok(Answer::Text { text: "3".into() }));
+
+    let folder = folder("native");
+    let may = may(&folder);
+    let mut plugin = Plugin::of("native", code, limits(), may, Arc::default(), folder);
+    plugin.fault("saved", b"x");
+    assert_eq!(plugin.told("saved"), b"x");
+    plugin.fault("panic", &[]);
+    assert_eq!(plugin.down().why, Some(Wrong::Broke("on purpose".into())));
+    plugin.told("start 2");
+    plugin.instance.as_ref().unwrap().renew();
+    assert_eq!(plugin.down().why, None);
+    plugin.told("start 3");
+    plugin.instance.take().unwrap().end();
+    plugin.told("ended");
+    assert!(!plugin.down().again);
+}

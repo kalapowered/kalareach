@@ -3,19 +3,15 @@
 //! The WebAssembly engine, wasmi: an interpreter, so a plugin runs the same on every system, and
 //! none of them has to let us write machine code at run time. No other file knows which it is.
 
-use crate::api::{
-    self,
-    call::{Answer, Call},
-};
+use crate::code::Left;
+use crate::contained::contained;
 use crate::{Level, Limits, Wrong, pack};
-use std::cell::Cell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use wasmi::errors::LimiterError;
 use wasmi::{
-    Caller, CompilationMode, Config, Engine, Error, ExternType, Linker, Memory, Module,
-    ResourceLimiter, Store, TypedFunc, TypedResumableCall, ValType,
+    Caller, CompilationMode, Config, Engine, Error, ExternType, Linker, Memory, ResourceLimiter,
+    Store, TypedFunc, TypedResumableCall, ValType,
 };
 
 /// A plugin that is larger is not one.
@@ -31,78 +27,60 @@ const QUESTION: u64 = 200_000_000;
 /// What a call of ours costs a plugin, in instructions, and each 16 bytes that it copies.
 const OUR_CALL: u64 = 200;
 
-/// A checked plugin, from which instances are made.
-pub struct Code {
+/// A checked module.
+pub struct Module {
     engine: Engine,
-    module: Module,
+    module: wasmi::Module,
     files: Vec<(String, String)>,
 }
 
-impl Code {
-    /// Says in words what is wrong with one that can't run. All of it is looked at, which takes
-    /// some hundredths of a second for a large one.
-    pub fn new(bytes: &[u8]) -> Result<Code, String> {
-        Code::load(bytes, CompilationMode::Eager)
-    }
-
-    /// For a program that asks one question and ends, when the plugin was checked before: only
-    /// what the question needs is looked at, and that is much faster.
-    pub fn quick(bytes: &[u8]) -> Result<Code, String> {
-        Code::load(bytes, CompilationMode::Lazy)
-    }
-
-    fn load(bytes: &[u8], mode: CompilationMode) -> Result<Code, String> {
+impl Module {
+    /// `lazy`: a function is only looked at once it runs.
+    pub fn new(bytes: &[u8], lazy: bool) -> Result<Module, String> {
         if bytes.len() > LARGEST {
             return Err(format!("it is larger than {} MB", LARGEST >> 20));
         }
+        let mode = if lazy { CompilationMode::Lazy } else { CompilationMode::Eager };
         let mut config = Config::default();
         config.consume_fuel(true).allow_start_fn(false).compilation_mode(mode);
         // What reads JSON goes some functions deeper for each level of it.
         config.set_max_recursion_depth(10_000).set_max_stack_height(8 << 20);
         let engine = Engine::new(&config);
-        let module = contained(|| Module::new(&engine, bytes)).map_err(|why| why.to_string())?;
-        let module = module.map_err(|why| why.to_string())?;
+        let module = contained(|| wasmi::Module::new(&engine, bytes));
+        let module = module.map_err(|why| why.to_string())?.map_err(|why| why.to_string())?;
         check(&module)?;
         let section = |name| module.custom_sections().find(|section| section.name() == name);
         let files = section(pack::SECTION).map_or(Some(Vec::new()), |one| pack::files(one.data()));
         let files = files.ok_or("the list of its files is damaged")?;
-        Ok(Code { engine, module, files })
+        Ok(Module { engine, module, files })
     }
 
-    /// Asks it something that needs nothing but the question. A fresh copy answers, so nothing of
-    /// one question can change the next.
-    pub fn ask(&self, call: &Call, tail: &[u8]) -> Result<Answer, Wrong> {
-        let broke = |words: &str| Wrong::Broke(words.to_owned());
+    /// A fresh copy answers a question.
+    pub fn ask(&self, message: &[u8]) -> Result<Vec<u8>, Wrong> {
         let limits = Limits { work: QUESTION, ..Limits::default() };
-        let message = api::pack(call, tail).map_err(|why| Wrong::Broke(why.to_string()))?;
-        let answer = contained(|| Machine::new(self, &limits)?.ask(&message))??;
-        let answer = api::unpack(&answer).ok_or_else(|| broke("its answer is none"))?;
-        Ok(answer.0)
+        contained(|| Machine::new(self, &limits)?.ask(message))?
     }
 
-    /// It has no instances, and only answers questions.
     pub fn only_answers(&self) -> bool {
         only_answers(&self.module)
     }
 
-    /// The names and texts of the files that it brings.
     pub fn files(&self) -> &[(String, String)] {
         &self.files
     }
 
-    /// What is in a custom section with this name.
     pub fn section(&self, name: &str) -> Option<&[u8]> {
         self.module.custom_sections().find(|section| section.name() == name).map(|one| one.data())
     }
 }
 
 /// A plugin of a shell has no instances, so its module can leave out what those need.
-fn only_answers(module: &Module) -> bool {
+fn only_answers(module: &wasmi::Module) -> bool {
     module.get_export("kr_start").is_none() && module.get_export("kr_handle").is_none()
 }
 
 /// That it has what we call, and asks for nothing that we don't have.
-fn check(module: &Module) -> Result<(), String> {
+fn check(module: &wasmi::Module) -> Result<(), String> {
     use ValType::{I32, I64};
     let wanted: [(&str, &[ValType], &[ValType]); 4] = [
         ("kr_alloc", &[I32], &[I32]),
@@ -206,16 +184,8 @@ pub struct Machine {
     call: TypedFunc<(u32, u32), u64>,
 }
 
-/// What a call left behind.
-pub struct Left {
-    /// The messages that it sent, in order.
-    pub sent: Vec<Vec<u8>>,
-    /// How many instructions it took.
-    pub work: u64,
-}
-
 impl Machine {
-    pub fn new(code: &Code, limits: &Limits) -> Result<Machine, Wrong> {
+    pub fn new(code: &Module, limits: &Limits) -> Result<Machine, Wrong> {
         let inside = Inside {
             memory: None,
             began: Instant::now(),
@@ -305,23 +275,6 @@ impl Machine {
         let sent = std::mem::take(&mut inside.sent);
         Ok((gives, Left { sent, work: all - work.left }))
     }
-}
-
-thread_local! {
-    static CONTAINED: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Runs the engine. If it panics, that is the end of one plugin and of nothing else.
-fn contained<T>(work: impl FnOnce() -> T) -> Result<T, Wrong> {
-    let before = CONTAINED.replace(true);
-    let done = catch_unwind(AssertUnwindSafe(work));
-    CONTAINED.set(before);
-    done.map_err(|_| Wrong::Broke("the engine failed".into()))
-}
-
-/// For a panic hook: this panic is one of the engine's, and it ends only a plugin.
-pub fn is_contained() -> bool {
-    CONTAINED.get()
 }
 
 /// How much a call may still do.
