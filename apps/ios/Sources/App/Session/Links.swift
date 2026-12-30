@@ -33,6 +33,8 @@ extension URL {
             else { return nil }
         }
         link.replace(/(#L[0-9]+(C[0-9]+)?(-L?[0-9]+(C[0-9]+)?)?|(:[0-9]+){1,2})$/, with: "")
+        // Nor is a heading or a query part of the name: "README.md#usage", "a.md?plain=1".
+        link.replace(/[#?][^\/\\.#?]*$/, with: "")
         var path = link.removingPercentEncoding ?? link
         // "#a-heading" points into the reply itself.
         guard !path.isEmpty, !path.hasPrefix("#") else { return nil }
