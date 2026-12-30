@@ -171,8 +171,9 @@ fn number(text: &str, name: &str) -> i32 {
 fn output_is_all_there_after_the_window_went_and_the_program_was_replaced() {
     let session = Session::start("outlives");
     let mut first = session.attach("first");
-    // One line: the echo of a second one could land in the middle of what the loop prints.
-    let job = "i=0; while [ $i -lt 400 ]; do echo line$i.; i=$((i+1)); sleep 0.005; done";
+    // One line: the echo of a second one could land in the middle of what the loop prints. And the
+    // first one starts below the echo of this one.
+    let job = "echo; i=0; while [ $i -lt 400 ]; do echo line$i.; i=$((i+1)); sleep 0.005; done";
     first.type_in(1, &format!("{job}; echo all''done\n"));
     first.until("line20.");
     drop(first);
