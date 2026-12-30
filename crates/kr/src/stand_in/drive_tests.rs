@@ -17,7 +17,7 @@ echo $$ >>"$0.pids"
 case $1 in
 serve) exec cat ;;
 draw) exec sleep 60 ;;
-stays) trap '' TERM HUP INT; exec sleep 60 ;;
+stays) trap '' TERM HUP INT; echo >"$0.stays"; exec sleep 60 ;;
 fails) echo last; exit 3 ;;
 floods) seq 100000 ;;
 endless) head -c 1000001 /dev/zero | tr '\0' x | sed 's/x/é/g'; echo; cat ;;
@@ -316,7 +316,9 @@ fn nothing_goes_to_a_server_that_broke_while_the_screen_ends() {
         aim(&["the-long-word-of-ours"]).await.unwrap();
         test.started(1).await;
         test.draw("stays").await;
-        test.started(2).await;
+        while !test.folder.join("p.stays").exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         let mut screen = tokio::net::TcpStream::connect(&front).await.unwrap();
         let ours = b"GET / HTTP/1.1\r\nhost: x\r\nword: the-long-word-of-ours\r\n\r\n";
         screen.write_all(ours).await.unwrap();

@@ -23,8 +23,8 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 const GO: Duration = Duration::from_secs(10);
 /// How long it may take to leave when we are asked to go.
 const LAST: Duration = Duration::from_secs(3);
-/// A side that has ended may have said something just before. That is here within this time, unless
-/// something that it started holds its end open.
+/// A side that has ended may have said something just before. If nothing more has come for this long,
+/// that was all, though something that it started may hold its end open.
 const REST: Duration = Duration::from_millis(200);
 /// A message that is longer comes shortened.
 const WHOLE: usize = 256 << 10;
@@ -368,6 +368,9 @@ impl Drive<'_> {
 
     /// `of`: the connection, or the request that started the server.
     fn message(&mut self, from: Side, of: u64, frames: Frames, bytes: Vec<u8>) {
+        if let Some(rest) = self.rests.iter_mut().find(|rest| rest.side == from) {
+            rest.until = Instant::now() + REST;
+        }
         let size = bytes.len() as u64;
         if frames == Frames::Text {
             let (message, id, method) = (self.kept.number(), None, None);
