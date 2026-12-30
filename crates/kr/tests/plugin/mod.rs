@@ -197,3 +197,50 @@ async fn a_module_asks_about_files_and_starts_its_program_again() {
     shell.wrote("you said good morning").await;
     assert_ne!(shell.now().front, before);
 }
+
+fn parrot(home: &Path) {
+    let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("plugins");
+    let build = Command::new(env!("CARGO"))
+        .args(["build", "--release", "--locked", "-p", "kr-plugin", "--example", "parrot"])
+        .args(["--target", "wasm32-unknown-unknown", "--target-dir"])
+        .arg(&target)
+        .current_dir(&plugins)
+        .status();
+    assert!(build.unwrap().success());
+    let own = home.join(".kalareach/plugins");
+    std::fs::create_dir_all(&own).unwrap();
+    let module = target.join("wasm32-unknown-unknown/release/examples/parrot.wasm");
+    std::fs::copy(module, own.join("parrot.wasm")).unwrap();
+    std::fs::create_dir_all(home.join("work")).unwrap();
+    std::fs::copy(plugins.join("sdk/examples/parrot/parrot"), home.join("work/parrot")).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_module_of_a_program_that_is_no_agent() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    parrot(&machine.home);
+    machine.restart();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.start_program("./parrot").await;
+    shell.kind(SessionKind::Agent).await;
+    let hello = || {
+        let (id, session, front) = (&shell.machine, &shell.session, shell.now().front);
+        shell.core.run(id.clone(), session.clone(), front, "parrot/hello".to_owned(), None)
+    };
+
+    shell.say("good morning", Vec::new());
+    wait("work", || matches!(shell.now().state, SessionState::Working { .. }).then_some(())).await;
+    assert!(hello().await.is_err(), "it is busy");
+    shell.wrote("good morning!").await;
+    wait("rest", || matches!(shell.now().state, SessionState::Finished { .. }).then_some(())).await;
+    // What waits at a prompt has finished. It asks nothing.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let asks: usize = shell.phone.cards.lock().unwrap().iter().map(|card| card.asks.len()).sum();
+    assert!(matches!(shell.now().state, SessionState::Finished { .. }), "{:?}", shell.now().state);
+    assert_eq!(asks, 0);
+    hello().await.expect("typed");
+    shell.wrote("hello!").await;
+}
