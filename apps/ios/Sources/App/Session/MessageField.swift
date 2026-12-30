@@ -15,7 +15,9 @@ struct MessageField: UIViewRepresentable {
     let mono: Bool
     let pasted: ([NSItemProvider]) -> Void
 
+    /// Six lines, and with very large text as many as leave room above the keyboard.
     private static let lines: CGFloat = 6
+    private static let tallest: CGFloat = 150
 
     func makeUIView(context: Context) -> PasteTextView {
         let view = PasteTextView()
@@ -75,9 +77,12 @@ struct MessageField: UIViewRepresentable {
         let width = proposal.width ?? 200
         let fit = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
         let line = view.font?.lineHeight ?? 22
-        let most = line * Self.lines + view.textContainerInset.top + view.textContainerInset.bottom
-        view.isScrollEnabled = fit > most
-        return CGSize(width: width, height: min(fit, most))
+        let traits = view.traitCollection
+        // On its side a phone has room for one such line above the keyboard.
+        let large = traits.verticalSizeClass == .compact ? 1 : max((Self.tallest / line).rounded(.down), 2)
+        let lines = traits.preferredContentSizeCategory.isAccessibilityCategory ? large : Self.lines
+        view.most = line * lines + view.textContainerInset.top + view.textContainerInset.bottom
+        return CGSize(width: width, height: min(fit, view.most))
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -110,13 +115,21 @@ struct MessageField: UIViewRepresentable {
 final class PasteTextView: UITextView {
     var pasted: ([NSItemProvider]) -> Void = { _ in }
     let placeholder = UILabel()
+    /// How high it grows before its text scrolls.
+    var most: CGFloat = .infinity
 
     override init(frame: CGRect, textContainer: NSTextContainer?) {
         super.init(frame: frame, textContainer: textContainer)
         placeholder.textColor = UIColor(Color.inkThird)
         placeholder.numberOfLines = 1
+        placeholder.minimumScaleFactor = 0.4
         placeholder.isAccessibilityElement = false
         addSubview(placeholder)
+        // The letters change by themselves with the person's text size, and SwiftUI doesn't hear of it.
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: PasteTextView, _) in
+            view.invalidateIntrinsicContentSize()
+            view.setNeedsLayout()
+        }
     }
 
     @available(*, unavailable)
@@ -124,6 +137,19 @@ final class PasteTextView: UITextView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        // Here and not where SwiftUI measures: it also asks for widths that the field never gets, and
+        // each time that scrolling goes off, the text jumps to its start and the cursor out of sight.
+        // While it scrolls this is called at every step, and its content's height is known.
+        let whole = isScrollEnabled
+            ? contentSize.height
+            : sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude)).height
+        let long = whole > most
+        if isScrollEnabled != long {
+            isScrollEnabled = long
+            if long { scrollRangeToVisible(selectedRange) }
+        }
+        // Very large, it gets smaller before it is cut, so that it still says whom the words go to.
+        placeholder.adjustsFontSizeToFitWidth = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
         let size = placeholder.sizeThatFits(bounds.size)
         placeholder.frame = CGRect(x: 0, y: textContainerInset.top, width: min(size.width, bounds.width), height: size.height)
     }
