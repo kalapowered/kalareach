@@ -34,6 +34,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -200,9 +202,12 @@ fun AccountScreen(model: AppModel) {
                             )
                         } else {
                             Text(stringResource(R.string.mailed_to, to), Modifier.padding(top = Space.m), style = Type.bodyStrong)
+                            // Somebody comes back from their mail and types: the field waits for it.
+                            val typing = remember { FocusRequester() }
+                            LaunchedEffect(to) { typing.requestFocus() }
                             OutlinedTextField(
                                 code, { code = it },
-                                Modifier.fillMaxWidth().padding(top = Space.s)
+                                Modifier.fillMaxWidth().padding(top = Space.s).focusRequester(typing)
                                     .semantics { contentType = ContentType.SmsOtpCode }.testTag("account-code"),
                                 label = { Text(stringResource(R.string.six_digit_code)) },
                                 isError = problem != null, supportingText = said,
