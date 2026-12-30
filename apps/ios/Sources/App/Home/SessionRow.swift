@@ -91,7 +91,14 @@ struct SessionRow: View {
             switch ask.what {
             case .permission(let title, let detail, _, _, _):
                 second("\(Words.wants(title, "Wants to")), waiting \(waited)")
-                Text(detail).font(Type.monoNote).foregroundStyle(.ink).lineLimit(1)
+                if title == Words.plan {
+                    // A plan is Markdown: the row has its first line, without the marks.
+                    let line = detail.split(whereSeparator: \.isNewline).first.map { String($0.drop { "# ".contains($0) }) } ?? ""
+                    Text((try? AttributedString(markdown: line)) ?? AttributedString(line))
+                        .font(Type.second).foregroundStyle(.ink).lineLimit(1)
+                } else {
+                    Text(detail).font(Type.monoNote).foregroundStyle(.ink).lineLimit(1)
+                }
             case .question(let questions):
                 second(questions.first?.text ?? "Has a question")
             case .inTerminal(let text, _, _, _):
