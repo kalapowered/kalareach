@@ -2,7 +2,7 @@
 
 //! A message from a phone, typed into Claude Code as somebody at the desk would.
 
-use super::{Screen, screen};
+use super::{Screen, lock, screen};
 use crate::agents::no;
 use crate::hold;
 use crate::hub::Cx;
@@ -52,6 +52,15 @@ pub async fn message(
             return Ok(Said::Cut);
         }
         sleep(Duration::from_millis(80)).await;
+    }
+    let before = tail(&typed(&std::mem::replace(&mut *lock(&screen.last), text.to_owned())));
+    // Claude Code puts a message back into its prompt when a hook of the person's blocks it, and
+    // this one would be added to it. Ctrl+C empties the prompt.
+    if !draft && !before.is_empty() && holds(&screen.rows(), &before) {
+        if !screen.type_in(cx, b"\x03").await? {
+            return Ok(Said::Cut);
+        }
+        until(screen, DRAW, |rows| !holds(rows, &before)).await;
     }
     for file in files {
         // As a file that is dragged in, so that a picture is attached.
