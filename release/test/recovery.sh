@@ -50,7 +50,7 @@ PY
 exec 9>'$BUILD_DIR/test-builds.lock'
 flock 9
 export CARGO_TARGET_DIR='$BUILD_DIR/target-update-test' CARGO_ZIGBUILD_ZIG_PATH='$ZIG'
-export RUSTFLAGS='$LINUX_RUSTFLAGS'
+export RUSTFLAGS='$LINUX_RUSTFLAGS' $QUICK_BUILD
 build() {
     KR_VERSION=\$1 cargo zigbuild --quiet --release --locked -p kr --target x86_64-unknown-linux-musl
     program=\$CARGO_TARGET_DIR/x86_64-unknown-linux-musl/release/kr
@@ -110,7 +110,7 @@ start() {
     rm -f dl/slow dl/cut
     offer $good
     "\$engine" rm -f -t 0 \$box >/dev/null 2>&1 || true
-    "\$engine" run -d --init --name \$box --platform linux/amd64 --network host --tmpfs /root:rw,exec,size=64m \
+    "\$engine" run -d --init --name \$box --platform linux/amd64 --network host --tmpfs /root:rw,exec,size=96m \
         -e KR_DOWNLOADS="http://127.0.0.1:\$(cat port)" -v "\$PWD/dl/$good/kr-linux-x86_64.gz:/old.gz:ro" \
         docker.io/library/debian:trixie sleep 900 >/dev/null
     in_box "cd /root && gzip -dc /old.gz >kr && chmod 755 kr && ./kr setup --test >/dev/null && rm kr"
