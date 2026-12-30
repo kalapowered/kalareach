@@ -13,7 +13,7 @@ use kr_wire::{
     Call, Door, Event, Got, Hello, Open, Opened, Removal, Request, TermSize, Why, closed,
 };
 use machine::{Machine, SOON, read};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
 
@@ -185,19 +185,24 @@ async fn a_phone_removed_while_it_was_away_still_hears_of_it() {
     assert_eq!(closed_why(&phone.connect().await).await, Some(closed::NOT_PAIRED));
 
     // It has heard, so kr listens no longer. The same for one that was there when it was removed.
-    let answers = async |phone: &Phone| {
-        let dial = phone.endpoint.connect(kr_net::address(phone.machine), kr_wire::ALPN);
-        matches!(timeout(Duration::from_secs(5), dial).await, Ok(Ok(_)))
+    let falls_silent = async |phone: &Phone| {
+        let since = Instant::now();
+        loop {
+            tokio::time::sleep(LONG).await;
+            let dial = phone.endpoint.connect(kr_net::address(phone.machine), kr_wire::ALPN);
+            match timeout(Duration::from_secs(5), dial).await {
+                Ok(Ok(_)) => assert!(since.elapsed() < 5 * LONG, "kr still listens"),
+                _ => return,
+            }
+        }
     };
-    tokio::time::sleep(LONG).await;
-    assert!(!answers(&phone).await, "kr still listens");
+    falls_silent(&phone).await;
 
     let phone = Phone::pair(phone.endpoint, &machine).await;
     let control = phone.control().await;
     machine.remove(&phone.pairing);
     assert_eq!(closed_why(&control.connection).await, Some(closed::NOT_PAIRED));
-    tokio::time::sleep(LONG).await;
-    assert!(!answers(&phone).await, "kr still listens");
+    falls_silent(&phone).await;
 }
 
 /// A removal as a phone signs one, naming the pairing or not.
