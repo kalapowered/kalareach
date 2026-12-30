@@ -2616,6 +2616,34 @@ async fn what_waits_behind_an_unfinished_line_is_sent_after_its_stop() {
     assert_eq!(shell.run("echo fresh").await.output.trim(), "fresh");
 }
 
+/// An apostrophe opens a quote. The message after that is a line of its own and not the rest.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_right_after_an_unfinished_line_is_not_lost() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    // Before its first prompt, no shell can tell.
+    shell.run("echo zero").await;
+    // The second one ends like a loop's first line.
+    for (at, line) in ["echo it's fine", "echo it's what I do;"].into_iter().enumerate() {
+        let touch = format!("touch made-{at}");
+        let made = machine.home.join(format!("work/made-{at}"));
+        shell.say(line, Vec::new());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        shell.say(&touch, Vec::new());
+        let card = shell.carded("Not run yet: the shell waits for more").await;
+        assert!(shell.waits(&touch).is_some_and(|row| row.1), "{}", shell.screen());
+        assert!(!made.exists());
+        shell.tap(&card, "ctrl+c").await;
+        let (id, ..) = wait("held", || shell.waits(&touch).filter(|row| row.2)).await;
+        shell.row("held/send", &id).await;
+        shell.done(&touch).await;
+        assert!(made.exists());
+        shell.over(&touch).await;
+    }
+}
+
 /// A loop and a heredoc, each line a message, with time to write it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_loop_can_be_sent_line_by_line() {
