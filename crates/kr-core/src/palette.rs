@@ -105,7 +105,8 @@ impl Order {
             let id = &entry.command.id;
             let pin = self.pins.iter().position(|pin| pin == id).unwrap_or(usize::MAX);
             // Offered for this moment only, so it shows first and not at the end of the row.
-            let waits = id == "nano/save-open";
+            let stop = id.split_once('/').is_some_and(|(of, what)| what == "stop" && of != "alias");
+            let waits = stop || id == "nano/save-open";
             (entry.hidden, !waits, pin, held.places.get(id).copied())
         });
         entries
@@ -225,6 +226,17 @@ mod tests {
         assert_eq!(ids(&mut order, Some("shell"), &more), ["ls", "git", "cd"]);
         assert_eq!(ids(&mut order, Some("claude"), &[command("mode", 0, 0)]), ["mode"]);
         assert_eq!(ids(&mut order, Some("shell"), &more), ["cd", "git", "ls"]);
+    }
+
+    #[test]
+    fn stop_comes_first_whenever_it_comes() {
+        let mut order = Order::default();
+        let rest = [command("codex/model", 0, 9), command("codex/skill/stop", 1, 0)];
+        ids(&mut order, Some("codex"), &rest);
+        let asks =
+            [&rest[..], &[command("codex/stop", 0, 0), command("alias/stop", 0, 0)]].concat();
+        let shown = ids(&mut order, Some("codex"), &asks);
+        assert_eq!(shown[..2], ["codex/stop", "codex/model"]);
     }
 
     #[test]
