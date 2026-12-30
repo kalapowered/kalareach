@@ -61,9 +61,11 @@ impl Follow {
     /// The question about a new folder comes before Claude Code starts, and a phone can answer it.
     fn watch_dialog(&mut self, rows: &[String]) {
         let known = screen::dialog(rows);
-        // Setting up and signing in come before the first hook, and a phone follows those, also
-        // on a screen under the greeting that isn't one we know.
-        if known.is_some() || first_start::greets(rows) && !screen::input(rows) {
+        // Setting up, signing in and what else waits for a key come before the first hook. A phone
+        // gets those, so it isn't for Conversation to say that it can't follow: also on a screen
+        // under the greeting that isn't one we know.
+        let waits = self.card.up() || self.card.coming();
+        if known.is_some() || waits || first_start::greets(rows) && !screen::input(rows) {
             self.quiet_since = Instant::now();
         }
         let asks = self.connected.is_none() && known.is_some_and(|dialog| dialog.trust);

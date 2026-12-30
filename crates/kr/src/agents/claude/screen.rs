@@ -17,7 +17,7 @@ pub struct Dialog {
 
 const SIGN_IN_CODE: &str = "Claude Code waits for the sign-in code.";
 
-const DIALOGS: [Dialog; 15] = [
+const DIALOGS: [Dialog; 18] = [
     Dialog {
         words: &["trustthisfolder"],
         end: "entertoconfirm",
@@ -45,6 +45,13 @@ const DIALOGS: [Dialog; 15] = [
         trust: false,
         text: "Claude Code wants to be set up first.",
     },
+    // Older ones end with the preview of the theme.
+    Dialog {
+        words: &["choosethetextstyle"],
+        end: "todisable)",
+        trust: false,
+        text: "Claude Code wants to be set up first.",
+    },
     Dialog {
         words: &["securitynotes"],
         end: "pressentertocontinue",
@@ -68,6 +75,20 @@ const DIALOGS: [Dialog; 15] = [
         end: "entertoconfirm",
         trust: false,
         text: "Claude Code asks about the tool servers of this folder.",
+    },
+    // With more than one of them it lists them, and Esc turns all down.
+    Dialog {
+        words: &["newmcpserversfoundin"],
+        end: "esctorejectall",
+        trust: false,
+        text: "Claude Code asks about the tool servers of this folder.",
+    },
+    // `claude --resume`: the list comes before the first hook.
+    Dialog {
+        words: &["resumesession", "entertoresume"],
+        end: "esctoclose",
+        trust: false,
+        text: "Claude Code asks which conversation to resume.",
     },
     Dialog {
         words: &["detectedacustomapikey"],
@@ -397,6 +418,22 @@ mod tests {
         assert_eq!(dialog(&refused).map(|d| d.text), Some("Claude Code couldn't sign in."));
         // What a later version asks under the same greeting is not cut short either.
         assert!(top_in_view(&rows(&format!("{greeting} Something new?\n\u{276f} 1. Yes"))));
+    }
+
+    #[test]
+    fn knows_what_waits_before_the_first_hook() {
+        let asks = |screen: &str| dialog(&rows(screen)).map(|dialog| dialog.text);
+        let servers = "  2 new MCP servers found in this project\n  \u{276f} [\u{2714}] notes\n\n\
+                       \x20 space to select \u{00b7} esc to reject all";
+        assert_eq!(asks(servers), Some("Claude Code asks about the tool servers of this folder."));
+        // `claude --resume`, as 100 columns draw it.
+        let list = "  Resume session\n\n  space to preview \u{00b7} enter to resume \u{00b7} ctrl+a to \
+                    show all projects\n  branch \u{00b7} ctrl+r to rename \u{00b7} esc to close";
+        assert_eq!(asks(list), Some("Claude Code asks which conversation to resume."));
+        // 2.1.286 ends its theme screen with the preview.
+        let theme =
+            " Choose the text style that looks best\n Syntax theme: Monokai (ctrl+t to disable)";
+        assert_eq!(asks(theme), Some("Claude Code wants to be set up first."));
     }
 
     #[test]
