@@ -12,6 +12,7 @@ import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,6 +32,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -42,6 +45,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -54,6 +58,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -65,6 +70,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
@@ -249,6 +255,7 @@ private fun Rows(
     val lines = remember { Lines() }
     lines.count = screen.rows.take(last + 1).size
     var height by remember { mutableIntStateOf(0) }
+    var width by remember { mutableIntStateOf(0) }
     val past = remember(front) {
         PastEnd(with(density) { 44.dp.toPx() }, hand) { direction ->
             val half = (height / with(density) { 20.dp.toPx() } / 2).toInt().coerceAtLeast(1)
@@ -260,113 +267,133 @@ private fun Rows(
         hand.scrolled = 0
         model.core.moveCursor(store.ref.machine, store.ref.session, front, cell.first.toUInt(), cell.second.toUInt())
     }
-    val across = rememberScrollState()
-    // The cursor's line comes into view when it moves or the room changes, also when lines above it
-    // wrap in another way.
+    // The program draws in columns, so a line is never broken: the view moves over it.
+    val vertical = rememberScrollState()
+    val sideways = rememberScrollState()
+    // The cursor comes into view when it moves or the room changes.
     var cursorTop by remember { mutableIntStateOf(0) }
-    LaunchedEffect(screen.cursor, height, acted, cursorTop) {
+    LaunchedEffect(screen.cursor, height, width, acted, cursorTop) {
         // Once the lines are laid out.
         withFrameNanos {}
         val cursor = screen.cursor ?: return@LaunchedEffect
-        if (across.isScrollInProgress || hand.busy) return@LaunchedEffect
-        val (top, bottom) = lines.span(cursor.row.toInt(), cursor.col.toInt()) ?: return@LaunchedEffect
-        val margin = bottom - top
-        if (top < across.value) {
-            across.scrollTo(top - margin)
-        } else if (bottom > across.value + height) {
-            across.scrollTo(bottom + margin - height)
+        if (vertical.isScrollInProgress || sideways.isScrollInProgress || hand.busy) return@LaunchedEffect
+        val at = lines.letter(cursor.row.toInt(), cursor.col.toInt()) ?: return@LaunchedEffect
+        if (at.top < vertical.value) {
+            vertical.scrollTo((at.top - at.height).toInt())
+        } else if (at.bottom > vertical.value + height) {
+            vertical.scrollTo((at.bottom + at.height).toInt() - height)
         }
+        if (at.left >= sideways.value && at.right <= sideways.value + width) return@LaunchedEffect
+        // A few letters stay beside it, and a line shows from its start while it can.
+        val beside = 4 * at.width
+        sideways.scrollTo(
+            when {
+                at.right + beside <= width -> 0
+                at.left < sideways.value -> (at.left - beside).toInt()
+                else -> (at.right + beside).toInt() - width
+            },
+        )
     }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .onSizeChanged { height = it.height }
-            .nestedScroll(past)
-            .verticalScroll(across)
-            .onPlaced { lines.all = it }
-            .pointerInput(front) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    var taken = false
-                    val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                        waitForUpOrCancellation().also { taken = it == null }
-                    }
-                    if (up != null) {
-                        lines.cell(up.position)?.let { cell ->
-                            val address = lines.address(cell)
-                            if (address != null) openLink(model, store.ref, address) else move(cell)
+    // A terminal's columns run from the left in every language.
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .onSizeChanged {
+                    height = it.height
+                    width = it.width
+                }
+                .nestedScroll(past)
+                .verticalScroll(vertical)
+                .horizontalScroll(sideways)
+                // As wide as the longest line, and never narrower than the room.
+                .widthIn(min = with(density) { width.toDp() })
+                .width(IntrinsicSize.Max)
+                .onPlaced { lines.all = it }
+                .pointerInput(front) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var taken = false
+                        val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                            waitForUpOrCancellation().also { taken = it == null }
                         }
-                    } else if (!taken) {
-                        hand.holds = true
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        var sent = lines.cell(down.position)?.also(::move)
-                        var sentAt = down.uptimeMillis + viewConfiguration.longPressTimeoutMillis
-                        var wanted = sent
-                        var now = sentAt
-                        // Every event is the cursor's, also a resting finger's: one left over
-                        // would let the list take the gesture back.
-                        while (true) {
-                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                            change.consume()
-                            now = change.uptimeMillis
-                            wanted = lines.cell(change.position) ?: wanted
-                            if (!change.pressed) break
-                            // Not faster than the program draws: each move starts from where the cursor is.
-                            if (wanted != sent && now - sentAt >= MOVE_EVERY_MS) {
-                                sent = wanted?.also(::move)
-                                sentAt = now
+                        if (up != null) {
+                            lines.cell(up.position)?.let { cell ->
+                                val address = lines.address(cell)
+                                if (address != null) openLink(model, store.ref, address) else move(cell)
+                            }
+                        } else if (!taken) {
+                            hand.holds = true
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            var sent = lines.cell(down.position)?.also(::move)
+                            var sentAt = down.uptimeMillis + viewConfiguration.longPressTimeoutMillis
+                            var wanted = sent
+                            var now = sentAt
+                            // Every event is the cursor's, also a resting finger's: one left over
+                            // would let the list take the gesture back.
+                            while (true) {
+                                val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                                change.consume()
+                                now = change.uptimeMillis
+                                wanted = lines.cell(change.position) ?: wanted
+                                if (!change.pressed) break
+                                // Not faster than the program draws: each move starts from where the cursor is.
+                                if (wanted != sent && now - sentAt >= MOVE_EVERY_MS) {
+                                    sent = wanted?.also(::move)
+                                    sentAt = now
+                                }
+                            }
+                            hand.holds = false
+                            val last = wanted.takeIf { it != sent }
+                            if (last != null) scope.launch {
+                                delay((sentAt + MOVE_EVERY_MS - now).coerceIn(0, MOVE_EVERY_MS))
+                                move(last)
                             }
                         }
-                        hand.holds = false
-                        val last = wanted.takeIf { it != sent }
-                        if (last != null) scope.launch {
-                            delay((sentAt + MOVE_EVERY_MS - now).coerceIn(0, MOVE_EVERY_MS))
-                            move(last)
-                        }
                     }
                 }
+                .padding(vertical = Space.xs),
+        ) {
+            // A tap in a file being edited puts the cursor there instead.
+            val found = remember(screen.rows, screen.wraps, editing) {
+                val plain = screen.rows.map { ansi(it, false, Color.Black, Color.White).text }
+                if (editing) plain.map { emptyList() } else addresses(plain, screen.wraps.map { it.toInt() }.toSet())
             }
-            .padding(vertical = Space.xs),
-    ) {
-        // A tap in a file being edited puts the cursor there instead.
-        val found = remember(screen.rows, screen.wraps, editing) {
-            val plain = screen.rows.map { ansi(it, false, Color.Black, Color.White).text }
-            if (editing) plain.map { emptyList() } else addresses(plain, screen.wraps.map { it.toInt() }.toSet())
-        }
-        screen.rows.take(last + 1).forEachIndexed { row, raw ->
-            val cursor = screen.cursor?.takeIf { it.row.toInt() == row }
-            val place = Modifier.onPlaced { if (cursor != null) cursorTop = it.positionInParent().y.toInt() }
-            Row(Modifier.fillMaxWidth().background(if (cursor != null) p.sageTint else p.ground).then(place)) {
-                Text(
-                    "${row + 1}", Modifier.widthIn(min = 40.dp).padding(end = 8.dp), style = Type.monoSmall,
-                    color = p.inkSecond, textAlign = TextAlign.End,
-                )
-                val styled = ansi(raw, p.dark, p.ink, p.ground)
-                val links = found[row]
-                lines.links[row] = links
-                val open = stringResource(R.string.open)
-                val text = buildAnnotatedString {
-                    append(styled)
-                    links.forEach { (at, _) ->
-                        addStyle(SpanStyle(textDecoration = TextDecoration.Underline), at.first, at.last + 1)
-                    }
-                    if (cursor != null) {
-                        val at = offsetOf(styled.text, cursor.col.toInt())
-                        while (length < at + 1) append(' ')
-                        val end = at + Character.charCount(Character.codePointAt(toAnnotatedString(), at))
-                        addStyle(SpanStyle(background = p.sageText, color = p.ground), at, end)
-                    }
-                }
-                Text(
-                    text,
-                    Modifier.weight(1f).heightIn(min = 20.dp).onPlaced { lines.places[row] = it }.semantics {
-                        customActions = links.map { (_, address) ->
-                            CustomAccessibilityAction("$open $address") { openLink(model, store.ref, address); true }
+            screen.rows.take(last + 1).forEachIndexed { row, raw ->
+                val cursor = screen.cursor?.takeIf { it.row.toInt() == row }
+                val place = Modifier.onPlaced { if (cursor != null) cursorTop = it.positionInParent().y.toInt() }
+                Row(Modifier.fillMaxWidth().background(if (cursor != null) p.sageTint else p.ground).then(place)) {
+                    Text(
+                        "${row + 1}", Modifier.widthIn(min = 40.dp).padding(end = 8.dp), style = Type.monoSmall,
+                        color = p.inkSecond, textAlign = TextAlign.End,
+                    )
+                    val styled = ansi(raw, p.dark, p.ink, p.ground)
+                    val links = found[row]
+                    lines.links[row] = links
+                    val open = stringResource(R.string.open)
+                    val text = buildAnnotatedString {
+                        append(styled)
+                        links.forEach { (at, _) ->
+                            addStyle(SpanStyle(textDecoration = TextDecoration.Underline), at.first, at.last + 1)
                         }
-                    },
-                    style = Type.mono, onTextLayout = { lines.layouts[row] = it },
-                )
+                        if (cursor != null) {
+                            val at = offsetOf(styled.text, cursor.col.toInt())
+                            while (length < at + 1) append(' ')
+                            val end = at + Character.charCount(Character.codePointAt(toAnnotatedString(), at))
+                            addStyle(SpanStyle(background = p.sageText, color = p.ground), at, end)
+                        }
+                    }
+                    Text(
+                        text,
+                        Modifier.weight(1f).heightIn(min = 20.dp).onPlaced { lines.places[row] = it }.semantics {
+                            customActions = links.map { (_, address) ->
+                                CustomAccessibilityAction("$open $address") { openLink(model, store.ref, address); true }
+                            }
+                        },
+                        style = Type.mono, softWrap = false, maxLines = 1, onTextLayout = { lines.layouts[row] = it },
+                    )
+                }
             }
         }
     }
@@ -398,15 +425,14 @@ private class Lines {
         return links[cell.first]?.firstOrNull { at in it.first }?.second
     }
 
-    /** The top and the bottom of the line that a column of a row is drawn on, from the first row. */
-    fun span(row: Int, col: Int): Pair<Int, Int>? {
+    /** Where a column of a row is drawn, from the top left of the first row. */
+    fun letter(row: Int, col: Int): Rect? {
         val column = all?.takeIf { it.isAttached } ?: return null
         val place = places[row]?.takeIf { it.isAttached } ?: return null
-        val layout = layouts[row] ?: return null
-        val top = column.localPositionOf(place, Offset.Zero).y
-        // A long line is wrapped, so the column may be further down in it.
-        val line = layout.getLineForOffset(offsetOf(layout.layoutInput.text.text, col).coerceAtMost(layout.layoutInput.text.length))
-        return (top + layout.getLineTop(line)).toInt() to (top + layout.getLineBottom(line)).toInt()
+        val layout = layouts[row]?.takeIf { it.layoutInput.text.text.isNotEmpty() } ?: return null
+        val text = layout.layoutInput.text.text
+        val box = layout.getBoundingBox(offsetOf(text, col).coerceIn(0, text.length - 1))
+        return box.translate(column.localPositionOf(place, Offset.Zero))
     }
 
     fun cell(finger: Offset): Pair<Int, Int>? {
