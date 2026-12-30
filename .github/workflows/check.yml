@@ -33,7 +33,7 @@ jobs:
   # the account's, the conversations' with the core's, and all others with the unit tests. With the
   # iPhone app that makes five Macs, all that GitHub gives us at once.
   rust:
-    name: ${{ matrix.do }} on ${{ matrix.os }}
+    name: ${{ matrix.do }} on ${{ matrix.os }}${{ matrix.shell && ' with ' }}${{ matrix.shell }}
     runs-on: ${{ matrix.os }}
     # Enough for a slow Mac that finds no cache: it compiles everything and packs it for the next run.
     # If it's stopped while it packs, the next run finds nothing again.
@@ -46,6 +46,8 @@ jobs:
           - { os: ubuntu-24.04, do: test, tests: "--lib --bins --test '[!acm]*'" }
           - { os: ubuntu-24.04, do: integration-tests, tests: "--test 'c*'" }
           - { os: ubuntu-24.04, do: main-process-tests, tests: "--test '[am]*'" }
+          # The conversations' tests run in the account's own shell: bash above, and zsh on the Mac.
+          - { os: ubuntu-24.04, do: integration-tests, tests: "--test conversation", shell: fish }
           - { os: windows-2025, do: lint }
           - { os: windows-2025, do: test }
           # The Intel Mac: releases are built for both kinds, and jobs for the other kind waited
@@ -63,7 +65,7 @@ jobs:
         shell: bash
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         # Saved also when a test fails, or the next run would build everything again.
-        with: { key: "${{ matrix.do }}", cache-on-failure: true }
+        with: { key: "${{ matrix.do }}", cache-on-failure: true, save-if: "${{ !matrix.shell }}" }
       - if: matrix.do == 'lint' && runner.os == 'Linux'
         run: cargo fmt --all --check
       - if: matrix.do == 'lint'
@@ -93,6 +95,9 @@ jobs:
           sudo apt-get install -qq -y fzf tmux alpine-pico zsh fish
           # Everybody can write into some of zsh's folders on GitHub's machine. It asks about that.
           zsh -c 'autoload -Uz compaudit && compaudit' | xargs -r sudo chmod go-w
+      - if: matrix.shell
+        run: sudo chsh -s "$(command -v "$SHELL_FOR_TESTS")" "$USER"
+        env: { SHELL_FOR_TESTS: "${{ matrix.shell }}" }
       # Its first start on a new machine has taken longer than the tests wait for it.
       - if: matrix.do == 'test' && runner.os == 'Windows'
         shell: cmd
