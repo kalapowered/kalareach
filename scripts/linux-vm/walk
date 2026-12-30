@@ -372,6 +372,9 @@ class Walk:
         before = self.sessions()
         login = Terminal(self.vm)
         login.ready()
+        if not self.guest("command -v bash", ok=True):
+            # Plain sh joins nothing by itself.
+            login.send("kr")
         now, _ = self.until_sessions("an ssh login", lambda now: len(now) == len(before) + 1)
         return login, next(iter(set(now) - set(before)))
 
@@ -610,7 +613,7 @@ class Walk:
         job = "for i in $(seq 900); do echo line-$i | tee ~/job-at; sleep 0.2; done"
         # A loop of the shell's own has no program of its own to be seen by, as the job has.
         own = ("[ -p ~/never ] || mkfifo ~/never; exec 9<>~/never; "
-               "while :; do echo $SECONDS >~/own-at; read -t 1 -u 9; done")
+               "n=0; while :; do n=$((n+1)); echo $n >~/own-at; read -t 1 -u 9; done")
         if self.desktop:
             busy, _ = self.new_window()
             self.type_line(job)
@@ -643,6 +646,10 @@ class Walk:
             took = time.time() - start
             self.said(f"updated to {version}: {out.splitlines()[-1]}", took)
             self.check(took < 30, "the update took 30 s or more")
+        self.guest("kill -9 $(cat ~/.kalareach/run/update.pid)")
+        _, took = self.until_guest(
+            f"readlink /proc/$(cat ~/.kalareach/run/update.pid)/exe | grep /{version}/")
+        self.said("the new main process is killed too, and comes back", took)
         # A window that is gone takes a session in which nothing runs along after half a minute,
         # which the main process that came last counts from when it started.
         time.sleep(40)
