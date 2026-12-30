@@ -138,7 +138,6 @@ fun PairScreen(model: AppModel, scan: Boolean, link: String?) {
     var confirm by rememberSaveable(link) { mutableStateOf(link) }
     val scope = rememberCoroutineScope()
     var job by remember { mutableStateOf<Job?>(null) }
-    var refused by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
 
     fun pair(text: String) {
@@ -157,10 +156,15 @@ fun PairScreen(model: AppModel, scan: Boolean, link: String?) {
                 model.homeTab = 0
                 model.go(Go.Home)
             } catch (e: Trouble) {
-                refused = text
                 progress = Progress(problem = model.words(e))
             }
         }
+    }
+
+    // As on the iPhone: the error goes with what was typed, and the camera reads the code again.
+    fun again() {
+        progress = Progress()
+        code = ""
     }
 
     // The camera side is dark, so the system's own icons have to be light over it.
@@ -192,10 +196,15 @@ fun PairScreen(model: AppModel, scan: Boolean, link: String?) {
                 CameraSide(
                     progress = progress,
                     onCode = { text ->
-                        // The same wrong picture stays in front of the camera; don't try it again and again.
-                        if (text != refused && clean(text).length == LENGTH && job?.isActive != true) pair(text)
+                        // While it says why it stopped, the picture that stays in front isn't tried again.
+                        if (progress.problem == null && clean(text).length == LENGTH && job?.isActive != true) pair(text)
                     },
-                    typeInstead = { camera = false },
+                    typeInstead = {
+                        camera = false
+                        // What went wrong with a scanned code says nothing about one that is typed.
+                        if (job?.isActive != true) progress = Progress()
+                    },
+                    again = ::again,
                 )
             } else {
                 TypeSide(
@@ -203,13 +212,19 @@ fun PairScreen(model: AppModel, scan: Boolean, link: String?) {
                     progress = progress,
                     onCode = { typed ->
                         val next = clean(typed)
-                        if (next != code) {
+                        if (next != code && job?.isActive != true) {
                             code = next
                             progress = Progress()
                             if (next.length == LENGTH) pair(next)
                         }
                     },
-                    scanInstead = { camera = true },
+                    // A whole code that came back after the system ended the app is sent from the keyboard.
+                    onDone = { if (code.length == LENGTH) pair(code) },
+                    scanInstead = {
+                        camera = true
+                        if (job?.isActive != true) progress = Progress()
+                    },
+                    again = ::again,
                 )
             }
         }
@@ -234,7 +249,7 @@ fun PairScreen(model: AppModel, scan: Boolean, link: String?) {
 }
 
 @Composable
-private fun CameraSide(progress: Progress, onCode: (String) -> Unit, typeInstead: () -> Unit) {
+private fun CameraSide(progress: Progress, onCode: (String) -> Unit, typeInstead: () -> Unit, again: () -> Unit) {
     val context = LocalContext.current
     var allowed by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
@@ -292,7 +307,7 @@ private fun CameraSide(progress: Progress, onCode: (String) -> Unit, typeInstead
                 }
                 Corners(Modifier.fillMaxSize())
             }
-            Status(progress, light = true)
+            Status(progress, light = true, again)
         }
         KalaButton(
             stringResource(R.string.type_instead), typeInstead,
@@ -321,7 +336,14 @@ private fun Corners(modifier: Modifier) {
 }
 
 @Composable
-private fun TypeSide(code: String, progress: Progress, onCode: (String) -> Unit, scanInstead: () -> Unit) {
+private fun TypeSide(
+    code: String,
+    progress: Progress,
+    onCode: (String) -> Unit,
+    onDone: () -> Unit,
+    scanInstead: () -> Unit,
+    again: () -> Unit,
+) {
     val p = kala
     val focus = remember { FocusRequester() }
     val context = LocalContext.current
@@ -354,7 +376,7 @@ private fun TypeSide(code: String, progress: Progress, onCode: (String) -> Unit,
                 keyboardType = KeyboardType.Password,
                 imeAction = ImeAction.Done,
             ),
-            keyboardActions = KeyboardActions(onDone = {}),
+            keyboardActions = KeyboardActions(onDone = { onDone() }),
             decorationBox = { _ -> Cells(code) },
         )
         Text(
@@ -362,7 +384,10 @@ private fun TypeSide(code: String, progress: Progress, onCode: (String) -> Unit,
             Modifier.fillMaxWidth().padding(top = Space.s), style = Type.footnote, color = p.inkThird,
             textAlign = TextAlign.Center,
         )
-        Status(progress, light = false)
+        Status(progress, light = false) {
+            again()
+            focus.requestFocus()
+        }
         Row(Modifier.fillMaxWidth().padding(top = Space.s), horizontalArrangement = Arrangement.Center) {
             TextAction(stringResource(R.string.paste), {
                 val clip = context.getSystemService(ClipboardManager::class.java).primaryClip
@@ -399,7 +424,7 @@ private fun Cells(code: String) {
 
 /** One line of progress, in place, or why it stopped. */
 @Composable
-private fun Status(progress: Progress, light: Boolean) {
+private fun Status(progress: Progress, light: Boolean, again: () -> Unit) {
     val p = kala
     val words = progress.problem ?: when (val step = progress.step) {
         PairStep.Looking -> stringResource(R.string.looking)
@@ -418,5 +443,8 @@ private fun Status(progress: Progress, light: Boolean) {
             SignalMark(if (progress.step is PairStep.Done) Signal.Finished else Signal.Working, null, Modifier.padding(end = Space.xs))
         }
         Text(words, style = Type.secondaryStrong, color = ink, textAlign = TextAlign.Center)
+    }
+    if (progress.problem != null) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        TextAction(stringResource(R.string.try_again), again, color = if (light) Color(0xFF9DC4B7) else p.sageText)
     }
 }
