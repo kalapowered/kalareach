@@ -18,6 +18,7 @@ struct ScreenPane: View {
 
     @Environment(AppModel.self) private var model
     @Environment(\.openURL) private var openURL
+    @Environment(\.displayScale) private var pixels
     @AppStorage(TerminalText.key) private var textSize = TerminalText.usual
     @ScaledMetric(relativeTo: .footnote) private var scale: CGFloat = 1
     /// The place the cursor was last sent to while a finger holds it.
@@ -49,7 +50,6 @@ struct ScreenPane: View {
                                 .font(Font(font))
                                 .lineLimit(1)
                                 .fixedSize()
-                                .frame(height: cell.height, alignment: .leading)
                         }
                     }
                     if let cursor = screen.cursor {
@@ -137,11 +137,44 @@ struct ScreenPane: View {
             let end = text.characters.index(start, offsetBy: range.count)
             text[start..<end].underlineStyle = .single
         }
-        return Text(text).accessibilityActions {
-            ForEach(found.map(\.url), id: \.self) { url in
-                Button("Open \(url.absoluteString)") { openURL(url) }
+        let grounds = grounds(of: text)
+        text.backgroundColor = nil
+        return Text(text)
+            .accessibilityActions {
+                ForEach(found.map(\.url), id: \.self) { url in
+                    Button("Open \(url.absoluteString)") { openURL(url) }
+                }
+            }
+            .frame(height: cell.height, alignment: .leading)
+            .background(alignment: .leading) {
+                ZStack(alignment: .leading) {
+                    ForEach(grounds, id: \.from) { ground in
+                        ground.colour.frame(width: ground.to - ground.from).offset(x: ground.from)
+                    }
+                }
+            }
+    }
+
+    /// Where a row has a ground that the program sets. It is drawn over the whole height of the row:
+    /// under the letters alone it would leave a line of ours between two rows.
+    private func grounds(of text: AttributedString) -> [(from: CGFloat, to: CGFloat, colour: Color)] {
+        guard text.runs.contains(where: { $0.backgroundColor != nil }) else { return [] }
+        var all: [(from: CGFloat, to: CGFloat, colour: Color)] = []
+        var before = ""
+        var at: CGFloat = 0
+        for run in text.runs {
+            let from = at
+            before += String(text.characters[run.range])
+            // On a whole pixel, so that two beside each other leave no line either.
+            at = ((before as NSString).size(withAttributes: [.font: font]).width * pixels).rounded() / pixels
+            guard let colour = run.backgroundColor else { continue }
+            if let last = all.last, last.to == from, last.colour == colour {
+                all[all.count - 1].to = at
+            } else {
+                all.append((from, at, colour))
             }
         }
+        return all
     }
 
     /// The web address drawn under a point.
