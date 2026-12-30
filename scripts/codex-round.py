@@ -794,13 +794,34 @@ def compact_and_review(r):
 
 
 def update(r):
-    """A new `kr` takes the place of the one that Codex was started with, and still runs in."""
+    """A new `kr` takes the place of the one that Codex was started with, and still runs in. What
+    waited for its turn then is the person's as before: a stop holds it, and nothing sends it."""
+    r.say(f"Run the command: {SLEEP.format(75)}")
+    wait("the command", lambda: r.find("ran", lambda i: i["state"] == "running"), 60)
+    r.say("Reply with exactly one word: LYCHEE")
+    waits = lambda i: "LYCHEE" in i["text"] and i.get("queued")
+    wait("the queued message", lambda: r.find("said", waits), 20)
     r.main.stop()
     new = kr + ".new"
     shutil.copy2(args.kr, new)
     os.replace(new, kr)
     r.main.start()
     wait("Codex again", lambda: r.session() and r.button("codex/new"), 60)
+    r.press("codex/stop")
+    held = wait("it to be held", lambda: r.find("said", lambda i: waits(i) and i.get("held")), 20)
+    r.idle()
+    r.say("Reply with exactly one word: QUINCE")
+    r.wrote("QUINCE")
+    r.idle()
+    time.sleep(3)
+    assert not r.find("wrote", lambda i: "LYCHEE" in i["text"]), "it went by itself"
+    r.press("held/send", held["id"])
+    r.wrote("LYCHEE")
+    r.idle()
+    # The steps that follow look at a conversation from its beginning.
+    r.press("codex/new")
+    wait("a new conversation", lambda: r.find("note", lambda i: "New" in i["text"]), 30)
+    wait("the buttons", lambda: r.button("codex/resume"), 30)
 
 
 def restart_while_asked(r):
