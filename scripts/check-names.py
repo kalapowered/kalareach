@@ -86,7 +86,8 @@ def names():
         manifest = tomllib.loads(file.read_text())
         program = manifest.get("program", manifest)
         shells = [kind["name"] for kind in manifest.get("shell", {}).get("kinds", [])]
-        for name in program.get("commands", []) + program.get("called", []) + shells:
+        parents = program.get("parents", [])
+        for name in program.get("commands", []) + program.get("called", []) + parents + shells:
             known.add(name.lower())
     return known - set(OURS)
 
