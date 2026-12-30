@@ -140,12 +140,12 @@ fn draw(all: &[&Plugin], found: &Found, details: bool, colours: bool) -> String 
     let names = |plugins: &[&Plugin]| {
         list_of(&plugins.iter().map(|plugin| clean(&plugin.name)).collect::<Vec<_>>())
     };
+    let _ = writeln!(text, "For these programs, your phone shows more than the terminal:\n");
     if here.is_empty() {
-        let _ = writeln!(text, "Your phone shows more of these programs, once one is installed:");
-        let _ = writeln!(text, "{}.\n{set_up}", names(&missing));
+        let _ =
+            writeln!(text, "{}.\n\nNone of them is installed here yet.\n{set_up}", names(&missing));
         return text;
     }
-    let _ = writeln!(text, "Your phone shows more of these programs:\n");
     // Those with code of their own show more, and stand first.
     let (coded, plain): (Vec<&Plugin>, Vec<&Plugin>) =
         here.into_iter().partition(|plugin| module::with_id(&plugin.id).is_some());
@@ -233,7 +233,9 @@ mod tests {
     #[test]
     fn what_is_here_says_what_a_phone_shows_of_it() {
         let text = drawn(&["claude", "zsh", "git", "docker"], false);
-        assert!(text.starts_with("Your phone shows more of these programs:\n\n"), "{text}");
+        assert!(
+            text.starts_with("For these programs, your phone shows more than the terminal:\n\n")
+        );
         for line in [
             "  Claude Code  its conversation, its questions, and buttons",
             "  zsh          your commands, aliases and buttons",
@@ -257,7 +259,9 @@ mod tests {
     #[test]
     fn with_nothing_here_it_says_what_there_is() {
         let text = drawn(&[], false);
-        assert!(text.starts_with("Your phone shows more of these programs, once"), "{text}");
-        assert!(text.contains("Claude Code"), "{text}");
+        assert!(
+            text.contains("Claude Code") && text.contains("\nNone of them is installed"),
+            "{text}"
+        );
     }
 }
