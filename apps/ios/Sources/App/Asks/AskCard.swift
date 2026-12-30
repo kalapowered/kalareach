@@ -431,11 +431,14 @@ private struct QuestionAnswer: View {
                 picked = model.drafts[open.mark]?.picked ?? [:]
                 typed = model.drafts[open.mark]?.typed ?? [:]
             }
-            .onChange(of: picked) { _, new in model.drafts[open.mark, default: AnswerDraft()].picked = new }
-            .onChange(of: typed) { _, new in
-                let secret = Set(questions.filter(\.secret).map(\.id))
-                model.drafts[open.mark, default: AnswerDraft()].typed = new.filter { !secret.contains($0.key) }
-            }
+            .onChange(of: picked) { _, new in model.drafts[open.mark, default: AnswerDraft()].picked = unsecret(new) }
+            .onChange(of: typed) { _, new in model.drafts[open.mark, default: AnswerDraft()].typed = unsecret(new) }
+    }
+
+    /// What of the answers may be kept, and so written down: nothing of a secret's.
+    private func unsecret<Value>(_ answers: [String: Value]) -> [String: Value] {
+        let secret = Set(questions.filter(\.secret).map(\.id))
+        return answers.filter { !secret.contains($0.key) }
     }
 
     private var content: some View {
