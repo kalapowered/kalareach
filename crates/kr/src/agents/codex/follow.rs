@@ -1003,10 +1003,7 @@ impl Follow {
             if free { None } else { menus::name(&seen.rows) }
         });
         let keys_to = (seen.app_cursor, self.group);
-        let cut = !menus::top_in_view(&seen.rows) || menus::only_back(&seen.rows);
-        let shown = menus::marked(menus::dialog(&seen.rows));
-        self.card.confirms = menus::confirms(&shown);
-        self.card.look(&self.cx, &shown, keys_to, "Codex", waits, cut);
+        menus::show(&mut self.card, &self.cx, &seen.rows, keys_to, waits);
         self.shared.state().asking = self.card.up() || self.card.coming();
     }
 

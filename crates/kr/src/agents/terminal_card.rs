@@ -76,6 +76,9 @@ pub struct TerminalCard {
     /// A digit that on the screen at hand only moves to its choice: Enter goes in with it, so that
     /// its button does what it says.
     pub confirms: Option<char>,
+    /// Set where the rows are a menu of our own over the screen's: its choices are the only keys,
+    /// and the button of choice N types the Nth of these.
+    pub menu: Option<&'static [char]>,
     /// What to offer in place of the usual keys, where whoever shows the card knows better.
     pub offer: Option<Offer>,
 }
@@ -217,6 +220,7 @@ impl TerminalCard {
         };
         let back_only =
             cut || !offer.is_some_and(|offer| offer.own) && buys(&rows, offer.is_some());
+        let menu = self.menu;
         let shown = |rows: Vec<String>| {
             let text = match headline {
                 "" if back_only => "Answer this one in the terminal.",
@@ -229,7 +233,10 @@ impl TerminalCard {
                 }
                 _ if back_only => vec!["esc".to_owned()],
                 Some(offer) => offer.keys.clone(),
-                None => keys(&rows),
+                None => match menu {
+                    Some(digits) => (1..=digits.len()).map(|choice| choice.to_string()).collect(),
+                    None => keys(&rows),
+                },
             };
             // What only the terminal may answer is shown whole.
             let rows = match near {
@@ -265,7 +272,10 @@ impl TerminalCard {
                     let bytes = match typed {
                         Some(offer) if offer.enter => Some(format!("{}\r", tap.key).into_bytes()),
                         Some(_) => Some(tap.key.clone().into_bytes()),
-                        None => key_bytes(&tap.key, app_cursor),
+                        None => match menu {
+                            Some(digits) => digit_of(digits, &tap.key),
+                            None => key_bytes(&tap.key, app_cursor),
+                        },
                     };
                     match bytes {
                         _ if tap.seen != seen => {
@@ -329,6 +339,12 @@ impl TerminalCard {
         self.known = None;
         self.up = None;
     }
+}
+
+/// What the button of a choice of our own menu types.
+fn digit_of(menu: &[char], choice: &str) -> Option<Vec<u8>> {
+    let at = choice.parse::<usize>().ok()?.checked_sub(1)?;
+    menu.get(at).map(|&digit| digit.to_string().into_bytes())
 }
 
 /// Every drawn row. A key is pressed on what a person has read, so nothing is left out.

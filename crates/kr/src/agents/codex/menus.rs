@@ -4,6 +4,9 @@
 //! trust, sign-in and the like, and where its dialog begins. The phone shows that piece of the screen
 //! with its keys.
 
+use crate::agents::terminal_card::TerminalCard;
+use crate::hub::Cx;
+
 /// What the card of the update offer is called.
 pub const UPDATE: &str = "Codex offers an update.";
 /// What Codex writes while it updates itself.
@@ -35,6 +38,81 @@ const KNOWN: [(&str, &str); 13] = [
 /// Codex waits while the person signs in somewhere else: with a code, or in a browser.
 const CODE: &str = "Enter this one-time code";
 const BROWSER: &str = "Finish signing in via your browser";
+
+/// The first screen of a sign-in, by the numbers that Codex takes for its three ways.
+const SIGN_IN: [&str; 3] =
+    ["1. Sign in with ChatGPT", "2. Sign in with Device Code", "3. Sign in another way"];
+
+/// The numbers that the buttons of our card for it type. The way that works from a phone comes
+/// first; Codex lists the browser first, which a phone can't finish.
+const SIGN_IN_KEYS: [char; 3] = ['2', '1', '3'];
+
+/// A card with a menu of our own, for a screen that a phone's card can't offer as it stands.
+pub struct Card {
+    pub text: &'static str,
+    pub rows: Vec<String>,
+    /// The digit of the screen that each choice types, in the order of the choices.
+    pub keys: &'static [char],
+}
+
+/// Our card for the sign-in screen, or none where it reads otherwise than we know. Codex asks to
+/// press Enter there, which keeps the screen's numbers off a card.
+pub fn sign_in(rows: &[String]) -> Option<Card> {
+    let choice = |row: &String| row.trim_start_matches(['›', ' ']).trim_end().to_owned();
+    let end = rows.iter().rposition(|row| row.trim() == "Press enter to continue")?;
+    let first = rows[..end].iter().rposition(|row| choice(row) == SIGN_IN[0])?;
+    let numbered = rows[first..end].iter().map(choice);
+    let numbered = numbered.filter(|row| row.starts_with(|c: char| c.is_ascii_digit()));
+    if !numbered.eq(SIGN_IN) {
+        return None;
+    }
+    // What went wrong with a sign-in stands below the menu.
+    let error = rows[end + 1..].iter().map(|row| row.trim()).filter(|row| !row.is_empty());
+    let mut card: Vec<String> = error.map(str::to_owned).collect();
+    if !card.is_empty() {
+        card.push(String::new());
+    }
+    // Behind the third may be more than an API key, and then a list to choose from.
+    let more = rows[first..end].iter().any(|row| row.contains("another provider"));
+    let third = if more {
+        ["  3. Use an API key or another provider", "     You choose which on the next screen"]
+    } else {
+        ["  3. Use an OpenAI API key", "     You type the key in the terminal"]
+    };
+    let ours = [
+        "› 1. Sign in with a device code",
+        // OpenAI has it off until a person or their workspace turns it on.
+        "     A one-time code, which ChatGPT's security settings have to allow",
+        "  2. Sign in with ChatGPT",
+        "     Opens the browser on the computer",
+    ];
+    card.extend(ours.into_iter().chain(third).map(str::to_owned));
+    let text = "Codex needs you to sign in.";
+    Some(Card { text, rows: card, keys: &SIGN_IN_KEYS })
+}
+
+/// Puts what waits on this screen of Codex's on a card: `waits` is what to call it, while
+/// something does.
+pub fn show(
+    card: &mut TerminalCard,
+    cx: &Cx,
+    screen: &[String],
+    keys_to: (bool, u32),
+    waits: Option<&str>,
+) {
+    let mut rows = marked(dialog(screen));
+    let mut cut = !top_in_view(screen) || only_back(screen);
+    let mut text = waits;
+    card.menu = None;
+    if waits.is_some()
+        && let Some(ours) = sign_in(&rows)
+    {
+        // Nothing is allowed by it, so nobody has to read the screen's top first.
+        (rows, cut, text, card.menu) = (ours.rows, false, Some(ours.text), Some(ours.keys));
+    }
+    card.confirms = confirms(&rows);
+    card.look(cx, &rows, keys_to, "Codex", text, cut);
+}
 
 /// On such a screen only Esc does anything, although its two steps have numbers.
 pub fn only_back(rows: &[String]) -> bool {
@@ -348,6 +426,37 @@ mod tests {
 
     fn rows(text: &str) -> Vec<String> {
         text.lines().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn a_sign_in_has_the_phone_s_way_first() {
+        // As Codex 0.180 draws it, the mark on the second.
+        let screen = "  Sign in with ChatGPT to use Codex as part of your paid plan\n  or connect \
+            an API key for usage-based billing\n\n  1. Sign in with ChatGPT\n     Usage included \
+            with Plus, Pro, Business, and Enterprise plans\n\n› 2. Sign in with Device Code\n     \
+            Sign in from another device with a one-time code\n\n  3. Sign in another way\n     \
+            Use an OpenAI API key\n\n  Press enter to continue";
+        let card = sign_in(&rows(screen)).unwrap();
+        let keys = ["1", "2", "3"].map(str::to_owned).to_vec();
+        let choices = kr_core::menu_choices(card.rows.clone(), keys);
+        let shown: Vec<(&str, &str)> =
+            choices.iter().map(|c| (c.label.as_str(), c.detail.as_str())).collect();
+        assert_eq!(shown[0].0, "Sign in with a device code");
+        assert_eq!(shown[1], ("Sign in with ChatGPT", "Opens the browser on the computer"));
+        assert_eq!(shown[2].0, "Use an OpenAI API key");
+        let with_more =
+            screen.replace("Use an OpenAI API key", "Use an API key or another provider");
+        let third = sign_in(&rows(&with_more)).unwrap().rows.split_off(4);
+        assert_eq!(third[0], "  3. Use an API key or another provider");
+        assert_eq!(card.keys, ['2', '1', '3']);
+        // What went wrong stays on the card.
+        let failed = format!("{screen}\n\n  Device code login failed");
+        assert_eq!(sign_in(&rows(&failed)).unwrap().rows[0], "Device code login failed");
+        // A menu that reads otherwise keeps its keys and its own words.
+        assert!(sign_in(&rows(&screen.replace("Device Code", "Passkey"))).is_none());
+        let fourth = screen.replace("  Press enter", "  4. Use a passkey\n\n  Press enter");
+        assert!(sign_in(&rows(&fourth)).is_none());
+        assert!(sign_in(&rows(&screen.replace("Press enter to continue", ""))).is_none());
     }
 
     #[test]

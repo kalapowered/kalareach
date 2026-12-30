@@ -126,16 +126,14 @@ impl Waits {
         if let Some(front) = front.as_ref().filter(|front| front.codex) {
             self.card.offer = None;
             let waits = menus::asks(&rows, view.cursor_shown());
-            let cut = !menus::top_in_view(&rows) || menus::only_back(&rows);
-            let shown = menus::marked(menus::dialog(&rows));
-            self.card.confirms = menus::confirms(&shown);
-            self.card.look(cx, &shown, (view.app_cursor(), front.pid), "Codex", waits, cut);
+            menus::show(&mut self.card, cx, &rows, (view.app_cursor(), front.pid), waits);
             self.carded |= self.card.up();
             if self.card.coming() {
                 self.look = Some(Instant::now() + AGAIN);
             }
             return;
         }
+        self.card.menu = None;
         let (row, column) = view.cursor();
         let unrun = front.as_ref().and_then(|front| front.unrun.clone());
         if let Some((since, _)) = unrun
