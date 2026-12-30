@@ -7,7 +7,7 @@
 use super::{Follower, lock};
 use crate::{shells, system};
 use kr_engine::Asked;
-use kr_plugin_api::{AtPrompt, Error};
+use kr_plugin_api::{self as api, AtPrompt, Error};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -84,7 +84,7 @@ impl Follower {
         }
         let person = from.state().people.remove(&id);
         let mut state = self.state();
-        state.parcel = Some(text);
+        state.parcel = Some(api::Parcel { text, person: id });
         let by = person.as_ref().map(|person| person.by);
         state.people.extend(person.map(|person| (id, person)));
         drop(state);

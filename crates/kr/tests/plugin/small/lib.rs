@@ -4,14 +4,12 @@
 //! the program writes, types where that takes words, and puts its questions on the phone.
 
 use kr_plugin::api::stand_in::Act;
-use kr_plugin::api::talk::{
-    Answer, Ask, AskWhat, Choice, DetailIs, Edit, Files, Question, Said, SessionState, What, Why,
-};
-use kr_plugin::api::{AtPrompt, Card, Did, Message, On, Only, Role, Type, Typed, Want, Wish, call};
+use kr_plugin::api::talk::{Answer, Ask, AskWhat, Edit, Files, Said, SessionState, What, Why};
+use kr_plugin::api::{AtPrompt, Card, Did, Message, On, Only, Role, Type, Typed, Wish, call};
 use kr_plugin::fs::{Batch, Follow};
 use kr_plugin::sync::mpsc;
 use kr_plugin::time::{Duration, now, timeout};
-use kr_plugin::{Cx, Done, Event, Hook, Started, host, no, path, select, spawn};
+use kr_plugin::{Cx, Done, Event, Hook, Parcel, Started, no, path, select, spawn};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -21,11 +19,9 @@ kr_plugin::plugin!(manifest: "small.toml", start: start, call: call);
 const BOOK: &str = "book.jsonl";
 
 async fn start(started: Started) {
-    let Started { cx, mut events, start, saved } = started;
-    if let Role::Program(program) = &start.role
-        && let Some(parcel) = &program.parcel
-    {
-        spawn(arrives(cx.clone(), parcel.clone()));
+    let Started { cx, mut events, start, parcel, .. } = started;
+    if let Some(parcel) = parcel {
+        spawn(arrives(cx.clone(), parcel));
     }
     if let Role::StandIn(_) = start.role {
         let _ = kr_plugin::stand_in::act(Act::Plain, &[]).await;
@@ -138,24 +134,23 @@ fn person(cx: &Cx, id: u64, wish: Wish, done: Done) {
 async fn open(cx: Cx, person: u64, words: String, done: Done) {
     let (file, rest) = words.split_once(' ').unwrap_or((&words, ""));
     shows(&cx, ">", 10).await;
-    let parcel = format!("{person} {rest}");
-    // The next one answers.
-    std::mem::forget(done);
-    cx.at_prompt(Some(AtPrompt { file: Some(file.to_owned()), parcel, person }));
+    let with = AtPrompt { file: Some(file.to_owned()), parcel: rest.to_owned(), person };
+    if !cx.at_prompt(with).await {
+        let _ = done.send(no(Why::Unsupported, "Small can't be started again here."));
+        return;
+    }
     let on = On::Person { person };
     cx.type_if(b"\x04", Type { on, only: row(">".to_owned()), ..Type::default() }).await;
 }
 
 /// Says what the last instance left to be said.
-async fn arrives(cx: Cx, parcel: String) {
-    let Some((person, words)) = parcel.split_once(' ') else { return };
-    let Ok(person) = person.parse() else { return };
+async fn arrives(cx: Cx, Parcel { text: words, id: person, done }: Parcel) {
     if shows(&cx, ">", 10).await {
         let on = On::Person { person };
         let line = format!("{words}\r");
         let how = Type { on, only: row(">".to_owned()), ..Type::default() };
         if cx.type_if(line.as_bytes(), how).await == Typed::Read {
-            host::tell(Want::Did { person, how: Did::Done }, &[]);
+            let _ = done.send(Did::Done);
         }
     }
 }

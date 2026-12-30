@@ -110,7 +110,7 @@ struct State {
     /// Words that wait until the program can take them.
     early: Vec<u64>,
     /// What the instance before it left for it.
-    parcel: Option<String>,
+    parcel: Option<api::Parcel>,
     hooks: HashMap<String, hooks::Waiting>,
     /// How many hooks have come.
     hooked: u64,
