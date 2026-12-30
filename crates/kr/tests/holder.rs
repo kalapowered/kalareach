@@ -121,7 +121,8 @@ impl Screen {
             let mut ready = libc::pollfd { fd: self.conn.fd(), events: libc::POLLIN, revents: 0 };
             // SAFETY: a pointer to one of them.
             let got = unsafe { libc::poll(&mut ready, 1, SOON.as_millis() as i32) };
-            assert!(got > 0, "the holder says nothing");
+            let seen = String::from_utf8_lossy(&self.seen);
+            assert!(got > 0, "the holder says nothing after {seen:?}");
             assert!(self.conn.fill().unwrap(), "the holder went away");
         };
         match &msg {
@@ -588,18 +589,24 @@ fn a_stop_without_a_key_takes_back_what_waits() {
 #[test]
 fn what_a_stop_overtakes_on_its_way_here_is_not_typed() {
     let session = Session::start("overtaken");
-    // It goes on after Ctrl-C, as what takes messages does.
-    let script = "trap 'echo sto''pped' INT\nstty -icanon -echo\n: >got\n\
-                  until [ $(wc -c <got) = 3 ]; do dd bs=1 count=1 2>/dev/null >>got; done\n\
+    // It goes on after Ctrl-C, as what takes messages does. What reads for it takes no notice: ended
+    // between a letter that it has read and the file, it would lose that one.
+    let script = "trap : INT\nstty -icanon -echo\n: >got\necho rea''dy\n\
+                  until [ $(wc -c <got) = 3 ]; do\n\
+                  (trap '' INT; exec dd bs=1 count=1 2>/dev/null >>got)\ndone\n\
                   stty sane\necho do''ne\n";
     std::fs::write(session.folder.join("goes-on"), script).unwrap();
     let mut desk = session.attach_as("desk", true);
     let mut main = Conn::connect(&session.socket, "test", false).unwrap();
     let pid = in_front(&mut desk, &mut main, "sh ./goes-on\n");
+    desk.until("ready\r\n");
     until("keys", || main.type_to(pid, b"a").is_ok());
+    // A Ctrl-C also takes what nobody has read yet.
+    let got = || std::fs::read_to_string(session.folder.join("got")).unwrap();
+    until("the first letter", || got() == "a");
     let before = main.info().unwrap().desk.stops;
     desk.type_in(2, "\x03");
-    desk.until("stopped\r\n");
+    until("the Ctrl-C", || main.info().unwrap().desk.stops == before + 1);
     let mut typed = |stops, bytes: &[u8]| {
         let request = Request { program: Some(pid), stops, ..Request::default() };
         let reply = main.ask(Request { op: "type".into(), ..request }, bytes).unwrap().0;
@@ -610,8 +617,7 @@ fn what_a_stop_overtakes_on_its_way_here_is_not_typed() {
     assert_eq!(typed(Some(before + 1), b"b"), (None, None));
     assert_eq!(typed(None, b"c"), (None, None));
     desk.until("done\r\n");
-    let got = std::fs::read_to_string(session.folder.join("got")).unwrap();
-    assert!(got == "abc", "{got:?}");
+    assert_eq!(got(), "abc");
 }
 
 #[test]
