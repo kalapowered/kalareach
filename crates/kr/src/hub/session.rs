@@ -1952,9 +1952,10 @@ impl Task {
         self.question.soon();
         self.waits.printed();
         let had = self.over.is_some();
-        // What the last one left for the program that was started again.
+        // What the last one left for the program that was started again. On a busy computer that is
+        // seen in front before the shell's word that its line has started is read.
         let line = self.command.as_ref().map(|command| &command.line);
-        let arrives = self.arriving.take_if(|(ours, _)| line == Some(ours));
+        let arrives = self.arriving.take_if(|(ours, _)| line.is_none_or(|line| line == ours));
         let (ours, parcel) = arrives.unzip();
         let plugins = &self.cx.hub.plugins;
         plugins.brings(&self.cx.session, parcel);
@@ -1965,7 +1966,9 @@ impl Task {
             false => agents::for_program(&self.cx, program, full_screen, info.shell),
         });
         // Nobody took it as long as nothing shows.
-        self.arriving = ours.zip(plugins.brings(&self.cx.session, None));
+        if let (Some(ours), Some(parcel)) = (ours, plugins.brings(&self.cx.session, None)) {
+            self.arriving = Some((ours, parcel));
+        }
         let shown = self.over.as_ref().and(program.as_ref()).map_or(0, |program| program.pid);
         self.cx.screen_is_of(shown);
         let known = program.as_ref().and_then(agents::apps::known);
