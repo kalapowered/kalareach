@@ -42,6 +42,7 @@ pub(super) enum Of {
 
 pub(super) struct Typing {
     pub text: String,
+    /// Until their paths are in the text.
     pub files: Vec<String>,
     pub of: Of,
     /// A button's line, which is no rest of one that goes on.
@@ -67,7 +68,13 @@ pub(super) struct Asking {
 impl Shell {
     /// Types a line at the prompt, or behind the one that is about to be typed there.
     pub(super) async fn type_at_prompt(&mut self, cx: &Cx, line: Typing) {
-        let Some(line) = self.after_half(cx, line) else { return };
+        let Some(mut line) = self.after_half(cx, line) else { return };
+        // Asked for first, so that nothing half-typed is put aside for a line that can't be typed.
+        let reads = self.reads();
+        match agents::with_files(&line.text, &line.files, |file| reads.quote(file)) {
+            Some(text) => (line.text, line.files) = (text, Vec::new()),
+            None => return give_back(cx, line, agents::no(Why::Other, agents::NOT_WRITTEN)),
+        }
         if let Some(asking) = &mut self.asking {
             asking.behind.push(line);
             return;
@@ -79,7 +86,7 @@ impl Shell {
         if self.goes_on {
             return give_back(cx, line, agents::no(Why::NotNow, IN_THE_WAY));
         }
-        let key = self.reads().aside_keys();
+        let key = reads.aside_keys();
         // A program that the shell runs to pick something has no such key. And a shell that an
         // earlier version set up doesn't answer it: remove `asides` once none of those is open.
         let shell = |pid| system::program(pid).is_some_and(|it| plugins::is_shell(&it.name));
@@ -194,10 +201,6 @@ impl Shell {
             Of::Row(id) => cx.waiting(id),
         };
         let reads = self.reads();
-        let Some(text) = agents::with_files(&line.text, &line.files, |file| reads.quote(file))
-        else {
-            return give_back(cx, line, agents::no(Why::Other, agents::NOT_WRITTEN));
-        };
         let was_ready = self.ready;
         let starts = self.run.is_none() && self.marked && self.unrun.is_none();
         if self.run.is_none() && self.marked {
@@ -213,12 +216,12 @@ impl Shell {
             (self.ready, self.waiting.prompted) = (false, None);
         }
         let mut bytes = keys.to_vec();
-        bytes.extend(agents::typed(&text, self.paste));
+        bytes.extend(agents::typed(&line.text, self.paste));
         bytes.push(b'\r');
         if let (Of::Row(id), Some(message)) = (&line.of, &message) {
             // Sent from here on, so it is never typed twice.
             cx.put(id.clone(), message.row(false, false));
-            self.waiting.typed = Some((id.clone(), text.trim().to_owned()));
+            self.waiting.typed = Some((id.clone(), line.text.trim().to_owned()));
             self.must_save();
         }
         let got = match alone {
