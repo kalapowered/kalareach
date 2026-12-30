@@ -107,14 +107,21 @@ private sealed interface Shown {
 private fun isPage(name: String, mime: String) =
     mime == "text/html" || name.endsWith(".html", ignoreCase = true) || name.endsWith(".htm", ignoreCase = true)
 
+/** The words of a file: UTF-8, or UTF-16 where it starts with that mark, as Windows PowerShell writes. */
+internal fun words(bytes: ByteArray): String {
+    val first = bytes.getOrNull(0)?.toInt()?.and(0xFF)
+    val second = bytes.getOrNull(1)?.toInt()?.and(0xFF)
+    val wide = first == 0xFF && second == 0xFE || first == 0xFE && second == 0xFF
+    return bytes.toString(if (wide) Charsets.UTF_16 else Charsets.UTF_8)
+}
+
 private fun look(file: File, name: String, mime: String): Shown = when {
-    isPage(name, mime) && file.length() <= MOST_PAGE -> Shown.Page(file.readText())
+    isPage(name, mime) && file.length() <= MOST_PAGE -> Shown.Page(words(file.readBytes()))
     mime.startsWith("image/") && mime != "image/svg+xml" -> Shown.Picture(file)
     mime == "application/pdf" -> Shown.Pdf(file)
     else -> {
-        val bytes = if (file.length() <= MOST_TEXT) file.readBytes() else null
-        if (bytes == null || bytes.any { it == 0.toByte() }) Shown.Other
-        else Shown.Lines(bytes.toString(Charsets.UTF_8).split('\n'))
+        val text = if (file.length() <= MOST_TEXT) words(file.readBytes()) else null
+        if (text == null || '\u0000' in text) Shown.Other else Shown.Lines(text.split('\n'))
     }
 }
 

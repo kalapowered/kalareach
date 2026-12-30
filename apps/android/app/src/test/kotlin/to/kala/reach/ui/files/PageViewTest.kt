@@ -2,6 +2,7 @@
 
 package to.kala.reach.ui.files
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -28,5 +29,13 @@ class PageViewTest {
             "<body><iframe src=x></iframe><embed src=y></body>")
         assertFalse(page, Regex("<(link|iframe|embed)\\b").containsMatchIn(page.replace("<x-", "<x_")))
         assertFalse(page, "preconnect" in page)
+    }
+
+    // Windows PowerShell 5.1 writes a report as UTF-16 with a mark in front.
+    @Test fun aWideFileIsReadAsItsWords() {
+        val page = "<p>Über 2</p>"
+        assertEquals(page, words(byteArrayOf(-1, -2) + page.toByteArray(Charsets.UTF_16LE)))
+        assertEquals(page, words(byteArrayOf(-2, -1) + page.toByteArray(Charsets.UTF_16BE)))
+        assertEquals(page, words(page.toByteArray()))
     }
 }
