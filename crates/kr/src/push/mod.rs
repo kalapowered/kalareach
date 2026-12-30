@@ -13,7 +13,7 @@ mod send;
 #[cfg(test)]
 mod tests;
 
-use crate::hub::{Hub, Now, now};
+use crate::hub::{Hub, Now, now, within};
 use crate::link::Tell;
 use crate::paths;
 use kr_net::IntroError;
@@ -221,9 +221,7 @@ impl<O: Out> Pusher<O> {
     }
 
     fn typed_within(&self, session: &str, time: Duration) -> bool {
-        self.hub
-            .desk(session)
-            .is_some_and(|desk| u128::from(now().saturating_sub(desk.typed)) < time.as_millis())
+        self.hub.desk(session).is_some_and(|desk| within(time, desk.typed))
     }
 
     /// Whether it came up just after a key at the desk.

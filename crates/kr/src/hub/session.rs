@@ -1511,7 +1511,12 @@ impl Task {
         let closed = self.desk.window && !desk.window;
         // Somebody at the desk answers what was asked. A phone's answer that is on its way must
         // not reach what reads after it.
-        let typed = desk.typed > self.desk.typed;
+        let typed = match desk.keys > self.desk.keys && self.desk.typed != u64::MAX {
+            // Those count what phones type too. The time changes only with a key here, and may be an
+            // earlier one if the clock went back.
+            true => desk.typed != self.desk.typed,
+            false => desk.typed > self.desk.typed,
+        };
         // One that an earlier version holds doesn't count, so we do. Remove this once none of those
         // is open.
         if typed && desk.keys == 0 {
@@ -2970,4 +2975,10 @@ async fn at(when: Option<Instant>) {
 
 pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
+}
+
+/// Whether that was less than so long ago. A time that is still to come says that the clock went back,
+/// and nothing about when it was.
+pub fn within(time: Duration, at: u64) -> bool {
+    now().checked_sub(at).is_some_and(|since| u128::from(since) < time.as_millis())
 }

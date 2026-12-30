@@ -6,7 +6,7 @@
 use super::screen::pack;
 use super::{Follower, people};
 use crate::hold::{self, TypedIf};
-use crate::hub::now;
+use crate::hub::within;
 use crate::term::key_bytes;
 use crate::{agents, plugins, system};
 use kr_engine::Asked;
@@ -31,8 +31,8 @@ const EACH: Duration = Duration::from_millis(250);
 const BEHIND: Duration = Duration::from_millis(300);
 /// How long a key of a card may take to go in.
 const PRESSES: Duration = Duration::from_secs(2);
-/// How long a key that somebody pressed at the computer may take to show, in milliseconds.
-const SHOWS: u64 = 2000;
+/// How long a key that somebody pressed at the computer may take to show.
+const SHOWS: Duration = Duration::from_secs(2);
 
 pub struct Job {
     pub what: Type,
@@ -124,7 +124,7 @@ impl Follower {
         };
         // Who typed at the computer may have answered it, and the program is slow to show that.
         let desk = self.state().desk;
-        if desk.last.is_some_and(|last| now() < last + SHOWS) {
+        if desk.last.is_some_and(|last| within(SHOWS, last)) {
             return Typed::No { why: Not::Desk };
         }
         let only = Only { rows, desk: Some(desk.keys), ..Only::default() };

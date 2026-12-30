@@ -38,7 +38,7 @@ pub use lock::{elsewhere, ended, folders, runs};
 pub use plugin::InFront;
 pub use proto::{FromMain, Listed, Status, Staying, ToMain};
 pub use run::main;
-pub use session::{Cx, Done, Mail, now};
+pub use session::{Cx, Done, Mail, now, within};
 pub use talk::{Owner, Queued};
 
 use crate::agents::aliases::{self, Alias};

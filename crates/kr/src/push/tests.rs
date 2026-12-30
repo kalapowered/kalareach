@@ -412,6 +412,15 @@ async fn a_screen_with_no_words_of_its_own_is_pushed_with_some() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_clock_that_went_back_has_nobody_at_the_desk() {
+    let mut test = Test::new(&["p1"]).await;
+    let info = session(SessionKind::Agent, SessionState::Idle);
+    test.pusher.hub.typed_at_desk(info, now() + 60 * 60 * 1000);
+    let _ticket = test.pusher.hub.ask(ask("a1"));
+    assert!(test.next().await.loud);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_screen_opened_at_the_desk_is_pushed_only_once_it_is_left_there() {
     let mut test = Test::new(&["p1"]).await;
     typed_ago(&test, Duration::from_secs(1));
