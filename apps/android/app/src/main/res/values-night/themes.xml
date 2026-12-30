@@ -4,5 +4,6 @@
     <style name="Theme.KalaReach" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/ground</item>
         <item name="android:windowSplashScreenBackground">@color/ground</item>
+        <item name="android:windowIsTranslucent">@bool/no_start_picture</item>
     </style>
 </resources>
