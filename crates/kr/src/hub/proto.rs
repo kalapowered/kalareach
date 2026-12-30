@@ -6,7 +6,7 @@
 
 use crate::agents::aliases::Alias;
 use crate::link::Reach;
-use kr_wire::{Ask, Call, Got, Machine, Phone, Session, TermSize};
+use kr_wire::{Ask, Call, Got, InstalledApp, Machine, Phone, Session, TermSize};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -176,6 +176,9 @@ pub struct Status {
     /// The address that this computer is signed in with.
     #[serde(default)]
     pub account: Option<String>,
+    /// The programs on this computer that phones get a button for.
+    #[serde(default)]
+    pub apps: Vec<InstalledApp>,
     /// The phones that the account removed from here lately: name and when.
     #[serde(default)]
     pub left: Vec<(String, u64)>,

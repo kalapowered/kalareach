@@ -414,6 +414,7 @@ mod tests {
             reach: Reach::default(),
             tried: Some(NOW - 300_000),
             account: Some("riley@example.org".to_owned()),
+            apps: Vec::new(),
             left: Vec::new(),
             unsaved: false,
         };

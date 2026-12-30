@@ -68,6 +68,11 @@ impl Module {
         self.manifest.program.agent
     }
 
+    /// Whether the signed list brought it, so that it is newer than this `kr`.
+    pub fn is_newer(&self) -> bool {
+        self.listed.is_some()
+    }
+
     /// Whether these words behind its command only set something, so that the words that open a
     /// conversation can follow them. `wrapped`: they go to a program that starts this one.
     pub fn only_sets(&self, words: &[&str], wrapped: bool) -> bool {
