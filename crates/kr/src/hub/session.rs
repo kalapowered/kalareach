@@ -1679,6 +1679,11 @@ impl Task {
         let kind = match known {
             Some(app) if app.agent => SessionKind::Agent,
             _ if self.view.full_screen() => SessionKind::Screen,
+            // Also one that never takes the whole screen, as git's pager doesn't: its module may
+            // be up before the mark of the command that started it is read.
+            _ if matches!(&self.over, Some(Front::Screen(screen)) if screen.shows()) => {
+                SessionKind::Screen
+            }
             // The shell's screen shows, as it does without marks and while a program reads lines.
             _ if self.over.is_none() && self.shell.shows_screen() => SessionKind::Screen,
             _ => SessionKind::Shell,

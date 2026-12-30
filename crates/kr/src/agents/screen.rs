@@ -267,6 +267,11 @@ impl Screen {
         }
     }
 
+    /// Whether its screen is what shows: not while a shell of its own lists its commands.
+    pub fn shows(&self) -> bool {
+        !self.shell
+    }
+
     /// nano opens every file and an agent is given their paths. Anything else would lose those
     /// that the text doesn't name.
     pub fn takes_files(&self) -> bool {
