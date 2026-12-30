@@ -1,18 +1,6 @@
 # Where KalaReach itself may name an agent, a shell or another program, for scripts/check-names.py.
 # Each line has a file and the names that may stand there, and right above it a reason of its own.
 
-# Titles that say only that a session is a shell. The computer has to tell the app.
-apps/ios/Sources/App/Model/Format.swift bash csh dash fish ksh nu powershell pwsh sh tcsh zsh
-
-# Which of nano's buttons stand for a key of the keyboard. The computer has to tell the app.
-apps/ios/Sources/App/Session/Commands.swift nano
-
-# The picture beside a command that an agent ran. The computer has to tell the app.
-apps/ios/Sources/App/Session/ItemView.swift bash
-
-# The keys above the keyboard for these programs. The computer has to tell the app.
-apps/ios/Sources/App/Terminal/KeyRow.swift claude codex nano
-
 # KalaReach runs these itself. They come with every Windows or every Mac, whatever shell a person uses.
 crates/kr/src/system/tools.rs bash caffeinate cmd osascript powershell
 
@@ -21,9 +9,6 @@ crates/kr/src/agents/apps/find.rs bun cmd deno npm
 
 # One file that is many programs, so its name says nothing of what runs.
 crates/kr-hold/src/unix/procs.rs busybox
-
-# What npm installs is a script, and Node is the program that runs.
-crates/kr/src/hub/plugin/host.rs node
 
 # On Windows npm puts a script for cmd in place of a program. This finds what the script starts.
 crates/kr/src/stand_in/npm.rs npm
