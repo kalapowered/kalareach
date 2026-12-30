@@ -151,6 +151,20 @@ pub fn waiting(folder: &str, within: Duration) -> Vec<u32> {
     }
 }
 
+/// The sessions, other than `own`, that run something or wait for an answer. None if the main
+/// process doesn't answer in this time.
+pub fn running(own: &str, within: Duration) -> Vec<u32> {
+    let ask = || {
+        let mut main = Main::connect()?;
+        main.wait_for(Some(within))?;
+        main.ask(&ToMain::Running { own: own.to_owned() })
+    };
+    match ask() {
+        Ok(FromMain::Running { numbers }) => numbers,
+        _ => Vec::new(),
+    }
+}
+
 /// What draws a session in an empty terminal, and the offset where the output goes on. Nothing if
 /// the main process doesn't answer in this time.
 pub fn snapshot(session: &str, within: Duration) -> Option<(u64, TermSize, Vec<u8>)> {

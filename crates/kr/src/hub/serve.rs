@@ -137,6 +137,9 @@ async fn answer(
             let numbers = hub.waiting_for_a_window(&folder).await;
             say(write, &FromMain::Waiting { numbers }).await
         }
+        ToMain::Running { own } => {
+            say(write, &FromMain::Running { numbers: hub.running(&own) }).await
+        }
         ToMain::Hook { session, id, event, .. } => {
             attach::attach(hub, &session).await;
             let (reply, mut printing) = HookReply::new();

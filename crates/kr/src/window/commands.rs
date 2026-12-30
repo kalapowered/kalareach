@@ -146,6 +146,7 @@ pub fn run(args: &[String]) -> ExitCode {
     // What is printed here is the window's own: no phone sees it.
     if back.is_some() {
         say_what_waits();
+        say_what_runs(&session);
     }
     match attach(&session, new, back.as_ref()) {
         Ok(code) => over(code),
@@ -172,19 +173,35 @@ fn say_what_waits() {
     }
 }
 
+/// Over SSH none of this computer's windows is in sight, and what a connection that hangs or dropped
+/// left running would be easy to start a second time. (Until the server notices, a hung connection
+/// still has its window.)
+fn say_what_runs(own: &str) {
+    if std::env::var_os("SSH_CONNECTION").is_none() {
+        return;
+    }
+    let numbers = crate::hub::client::running(own, Duration::from_secs(2));
+    if let Some(line) = named(&numbers, "is still running here", "are still running here") {
+        let _ = writeln!(std::io::stdout(), "{line}");
+    }
+}
+
 fn waiting_line(numbers: &[u32]) -> Option<String> {
+    named(numbers, "from before the restart is waiting", "from before the restart are waiting")
+}
+
+/// One line that names sessions by their numbers, with what they do after "session" or "sessions".
+fn named(numbers: &[u32], one: &str, more: &str) -> Option<String> {
     let (last, rest) = numbers.split_last()?;
     let count = numbers.len();
     Some(match count {
-        1 => format!("1 session from before the restart is waiting: kr open {last}"),
+        1 => format!("1 session {one}: kr open {last}"),
         2..=4 => {
             let rest: Vec<String> = rest.iter().map(u32::to_string).collect();
             let rest = rest.join(", ");
-            format!(
-                "{count} sessions from before the restart are waiting: kr open {rest} or {last}"
-            )
+            format!("{count} sessions {more}: kr open {rest} or {last}")
         }
-        _ => format!("{count} sessions from before the restart are waiting. Type kr to see them."),
+        _ => format!("{count} sessions {more}. Type kr to see them."),
     })
 }
 

@@ -39,6 +39,11 @@ pub enum ToMain {
     Waiting {
         folder: String,
     },
+    /// From a window that has just been opened over SSH: which sessions, other than `own`, run
+    /// something or wait for an answer.
+    Running {
+        own: String,
+    },
     /// From `kr hook <agent>`. `id` is the ask's and stays the same when it connects again.
     Hook {
         agent: String,
@@ -101,6 +106,10 @@ pub enum FromMain {
     },
     /// The numbers of the sessions that wait, to be said.
     Waiting {
+        numbers: Vec<u32>,
+    },
+    /// The numbers of the sessions that run something, to be said.
+    Running {
         numbers: Vec<u32>,
     },
     /// What the hook prints for its agent.

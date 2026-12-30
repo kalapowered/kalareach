@@ -195,6 +195,12 @@ impl Window {
     }
 
     fn at(home: &Home, shell: &str, args: &[&str], folder: &Path) -> Window {
+        let mut command = home.command(shell, shell);
+        command.args(args).current_dir(folder);
+        Window::spawn(command)
+    }
+
+    fn spawn(mut command: Command) -> Window {
         let (mut master, mut slave) = (0, 0);
         let size = libc::winsize { ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 };
         // SAFETY: fills in the two descriptors and reads the size.
@@ -206,8 +212,6 @@ impl Window {
         let (master, slave) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
         // SAFETY: sets a flag on a descriptor of our own.
         unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
-        let mut command = home.command(shell, shell);
-        command.args(args).current_dir(folder);
         command.stdin(slave.try_clone().unwrap()).stdout(slave.try_clone().unwrap()).stderr(slave);
         // SAFETY: both calls are allowed between fork and exec.
         unsafe {
@@ -244,6 +248,17 @@ impl Window {
             let all = String::from_utf8_lossy(&self.seen);
             assert!(Instant::now() < until, "no {text:?} in {all:?}");
             self.pump();
+        }
+    }
+
+    /// The terminal goes, as with a closed window.
+    fn hang_up(self) {
+        let Window { master, mut shell, .. } = self;
+        drop(master);
+        let until = Instant::now() + SOON;
+        while shell.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < until, "the window stayed after its terminal");
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 
@@ -370,6 +385,32 @@ fn check(shell: &str) {
     a_window_for_a_phone(&home, shell);
     without_kr(&home, shell);
     a_slow_answer(&home, shell);
+    a_login_says_what_still_runs(&home, shell);
+}
+
+/// A login over SSH says what already runs here, also while the window that started it is still
+/// there, as over a connection that hangs.
+fn a_login_says_what_still_runs(home: &Home, shell: &str) {
+    let mut first = Window::open(home, shell);
+    first.expect("PS> ");
+    first.line("echo run''ning; sleep 600");
+    first.expect("running");
+    let until = Instant::now() + SOON;
+    loop {
+        let mut login = home.command(shell, shell);
+        login.env("SSH_CONNECTION", "192.0.2.1 50000 192.0.2.2 22").arg("-i");
+        let mut next = Window::spawn(login);
+        next.expect("PS> ");
+        let said = String::from_utf8_lossy(&next.seen).into_owned();
+        next.line("exit");
+        next.closed();
+        if said.contains("1 session is still running here: kr open ") {
+            break;
+        }
+        assert!(Instant::now() < until, "{shell}: {said:?}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    first.hang_up();
 }
 
 /// How long the lines take the computer to have been up. A machine that runs tests has often

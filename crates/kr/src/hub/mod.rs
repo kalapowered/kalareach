@@ -597,6 +597,20 @@ impl Hub {
         Status { awake, machine, sessions, asks, phones, reach, tried, account, left, unsaved }
     }
 
+    /// The numbers of the sessions, other than `own`, that run something or wait for an answer.
+    /// From what is known here: a login does not wait for the holders.
+    fn running(&self, own: &str) -> Vec<u32> {
+        let state = self.state();
+        let busy = state.sessions.values().filter(|live| {
+            let does = live.info.state;
+            matches!(does, SessionState::Working { .. } | SessionState::NeedsYou { .. })
+                && live.info.id != own
+        });
+        let mut numbers: Vec<u32> = busy.map(|live| live.number).collect();
+        numbers.sort_unstable();
+        numbers
+    }
+
     fn set_awake(&self, awake: Staying) {
         self.state().awake = awake;
     }
