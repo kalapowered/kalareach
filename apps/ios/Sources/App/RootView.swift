@@ -24,7 +24,9 @@ struct RootView: View {
                 model.offerIfNew()
             }
             .onChange(of: model.onScreen) { _, shown in
-                if let shown { PushHooks.seen(shown) }
+                // Not at a start that nobody sees, which brings the session back to the screen: its
+                // notifications are still news.
+                if let shown, phase == .active { PushHooks.seen(shown) }
                 showAsks()
             }
             .onChange(of: model.inTerminal) { _, _ in showAsks() }

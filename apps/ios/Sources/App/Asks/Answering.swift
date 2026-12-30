@@ -22,7 +22,7 @@ struct Answering: Equatable {
 
 /// What is half written on an ask's card. A card comes and goes with its screen, its sheet and its
 /// computer, and this stays until the app is closed. A secret is not kept here.
-struct AnswerDraft {
+struct AnswerDraft: Codable {
     var picked: [String: Set<String>] = [:]
     var typed: [String: String] = [:]
     /// "Tell it what to do instead" is open, and its words.
@@ -45,6 +45,7 @@ extension AppModel {
                 try await core.answer(machine: open.machine.id, ask: open.ask.id, answer: answer)
                 PushHooks.answered(machine: open.machine.id, ask: open.ask.id)
                 answering[open.id]?.state = .done
+                drafts[open.mark] = nil
                 try? await Task.sleep(for: .milliseconds(600))
                 withdrawn.insert(open.id)
                 answering[open.id] = nil

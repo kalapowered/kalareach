@@ -33,7 +33,13 @@ final class ConversationStore {
     private(set) var changes = 0
 
     /// What the person is writing. It stays when they leave and come back.
-    var draft = ""
+    var draft = "" {
+        didSet {
+            if draft.isEmpty { secret = false } else if draft != oldValue, mayBeSecret { secret = true }
+        }
+    }
+    /// Some of the draft was typed where it may be a password, so none of it goes to disk.
+    @ObservationIgnored private var secret = false
     var files: [PendingFile] = []
     /// Photos that were picked and aren't in the bar yet.
     var coming: [UUID] = []
@@ -87,7 +93,9 @@ final class ConversationStore {
             let grew = list.count > sending.count
             sending = list
             if grew { changes += 1 }
-        case .session(let session): self.session = session
+        case .session(let session):
+            self.session = session
+            if session.password != nil, !draft.isEmpty { secret = true }
         case .screen(let screen): self.screen = screen
         case .link(let link): self.link = link
         case .ended: ended = true
@@ -219,6 +227,31 @@ final class ConversationStore {
     /// An editor takes the text as it is, also the space at its start and the new lines at its end.
     private func typed(in session: Session?) -> String {
         session?.kind == .screen ? draft : draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// What is typed now may be a password: an agent and a shell at its prompt ask for none here, and
+    /// whatever else is in front may. An `ssh` session's own questions can't be seen from outside.
+    private var mayBeSecret: Bool {
+        guard let session, !session.isAgent else { return false }
+        switch session.state {
+        case .working, .needsYou: return true
+        default: return session.app != "shell"
+        }
+    }
+
+    /// What is in the bar and not sent, to be kept over the app being ended.
+    var kept: Kept.Message? {
+        guard !secret, !draft.isEmpty || !files.isEmpty || !coming.isEmpty else { return nil }
+        // A photo that was still coming has no name yet, and counts all the same.
+        let attached = files.map(\.name) + coming.map(\.uuidString)
+        return Kept.Message(text: draft, begunOver: begunOver, begunFor: begunFor, files: attached)
+    }
+
+    func restore(_ message: Kept.Message) {
+        // As it was written, names of files and all: a command without them is another command.
+        draft = message.text
+        secret = false
+        (begunOver, begunFor) = (message.begunOver, message.begunFor)
     }
 
     /// Notes what a draft is written over. While an app that was started isn't in front yet, the draft

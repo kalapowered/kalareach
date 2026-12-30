@@ -30,7 +30,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     func start() {
         #if DEBUG
         if let fake = FakeCore.fromArguments() {
-            launch = .ready(AppModel(core: fake))
+            launch = .ready(AppModel(core: fake, keeps: false))
             return
         }
         #endif
@@ -124,6 +124,8 @@ extension AppDelegate: @preconcurrency UNUserNotificationCenterDelegate {
             return
         }
         let info = response.notification.request.content.userInfo
+        // The tap says where to go, so the pairing screen, which may have come back with the app, goes.
+        if case .ready(let model) = launch { model.pairing = nil }
         if info["kr_joined"] != nil, case .ready(let model) = launch {
             if info["kr_joined"] as? String == "phone", !model.accountShown {
                 // Its card rises with the numbers on it, once the account says that it is there.

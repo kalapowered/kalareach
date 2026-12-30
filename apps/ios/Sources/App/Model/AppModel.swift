@@ -2,18 +2,18 @@
 
 import SwiftUI
 
-struct SessionRef: Hashable, Sendable {
+struct SessionRef: Hashable, Sendable, Codable {
     let machine: String
     let session: String
 }
 
-enum Route: Hashable {
+enum Route: Hashable, Codable {
     case session(SessionRef)
     case machine(String)
     case account
 }
 
-enum HomeTab: Hashable { case machines, settings }
+enum HomeTab: Hashable, Codable { case machines, settings }
 
 /// How the pairing screen was asked for.
 struct PairingRequest: Identifiable, Equatable {
@@ -122,10 +122,16 @@ final class AppModel {
     @ObservationIgnored private var tidying: Task<Void, Never>?
     @ObservationIgnored private var accountWatch: AccountWatch?
     @ObservationIgnored private var stores: [SessionRef: ConversationStore] = [:]
+    /// Messages kept from before the app was ended, for conversations not opened since.
+    @ObservationIgnored private var unwritten: [SessionRef: Kept.Message] = [:]
+    /// Not with the stand-in core: its sessions come and go with each run.
+    @ObservationIgnored private let keeps: Bool
 
-    init(core: any CoreProtocol) {
+    init(core: any CoreProtocol, keeps: Bool = true) {
         self.core = core
+        self.keeps = keeps
         machines = core.machines()
+        if keeps { restore(Kept.read()) }
         let known = machines.map(\.machine.id)
         Task { await WebStores.keep(only: known) }
         watch = core.watchMachines(listener: MachinesRelay(
@@ -244,6 +250,45 @@ final class AppModel {
         }
     }
 
+    // MARK: Kept over the app being ended
+
+    private func restore(_ kept: Kept) {
+        // Only what is still there.
+        path = kept.path.filter { route in
+            switch route {
+            case .session(let ref): session(ref) != nil
+            case .machine(let id): card(id) != nil
+            case .account: true
+            }
+        }
+        if kept.terminal, path.last == kept.path.last, case .session(let ref)? = path.last { terminalWanted = ref }
+        tab = kept.tab
+        accountSheet = kept.account
+        accountShown = kept.account
+        // For typing: a code was being typed, and this asks for no camera.
+        if kept.pairing { pairing = PairingRequest(start: .typing) }
+        drafts = kept.answers
+        unwritten = kept.messages
+    }
+
+    /// As the app leaves the front, after which the system may end it without a word.
+    func keep() {
+        guard keeps else { return }
+        var path = path
+        // A swipe changes the session shown and leaves the path as it was.
+        if case .session? = path.last, let shown { path[path.count - 1] = .session(shown) }
+        var messages = unwritten
+        for (ref, store) in stores { messages[ref] = store.kept }
+        // What was written to a computer that has been removed from this phone goes with it.
+        messages = messages.filter { card($0.key.machine) != nil }
+        var terminal = false
+        if case .session(let ref)? = path.last { terminal = ref == (inTerminal ?? terminalWanted) }
+        Kept(
+            path: path, terminal: terminal, tab: tab, account: accountSheet, pairing: pairing != nil,
+            messages: messages, answers: drafts
+        ).write()
+    }
+
     // MARK: Conversations
 
     /// One store per session, so that coming back shows what was there at once.
@@ -251,12 +296,20 @@ final class AppModel {
         if let store = stores[ref] { return store }
         let store = ConversationStore(core: core, ref: ref, session: session(ref))
         stores[ref] = store
+        if let message = unwritten.removeValue(forKey: ref) {
+            store.restore(message)
+            if !message.files.isEmpty {
+                // A view asks for the store while it draws, so this is said after.
+                Task { problem = "What you were attaching didn't go. Attach it again." }
+            }
+        }
         return store
     }
 
     func forget(_ ref: SessionRef) {
         stores[ref]?.stop()
         stores[ref] = nil
+        unwritten[ref] = nil
     }
 
     // MARK: Going places
@@ -264,7 +317,8 @@ final class AppModel {
     func open(_ ref: SessionRef) {
         newSession = nil
         // A swipe changes the session shown and leaves the path as it was, so the screen decides.
-        if case .session? = path.last, shown == ref { return }
+        // Before the screen is there, as after a restore, the path does.
+        if case .session(let last)? = path.last, (shown ?? last) == ref { return }
         path.append(.session(ref))
     }
 
@@ -312,7 +366,9 @@ final class AppModel {
     func endQuestion(_ ref: SessionRef, _ session: Session) -> String? {
         let unsure = card(ref.machine)?.link.isConnected == true ? nil : session.displayName
         if let stops = wouldStop(session) ?? unsure { return "End this session? \(stops) stops." }
-        if stores[ref]?.draft.isEmpty == false { return "End this session? What you haven't sent is lost." }
+        if stores[ref]?.draft.isEmpty == false || unwritten[ref]?.text.isEmpty == false {
+            return "End this session? What you haven't sent is lost."
+        }
         return nil
     }
 

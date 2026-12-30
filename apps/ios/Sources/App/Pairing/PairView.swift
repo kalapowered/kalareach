@@ -332,9 +332,10 @@ struct PairView: View {
     /// The new computer's page comes up, where something can be started on it.
     private func finish(_ machine: String) {
         model.justPaired = true
-        // Closed while it still paired: nothing moves under the person, and notifications are offered
-        // all the same, or no question would reach the lock screen.
-        guard !closed else {
+        // Closed while it still paired, or taken away by a tapped notification: nothing moves under
+        // the person, and notifications are offered all the same, or no question would reach the lock
+        // screen.
+        guard !closed, model.pairing?.id == request.id else {
             Task { await model.offerNotificationsIfNeverAsked() }
             return
         }
