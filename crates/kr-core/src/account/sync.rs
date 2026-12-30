@@ -280,8 +280,10 @@ pub(crate) async fn heed(
         (computer, name, quiet)
     };
     let waiting = if computer { Vec::new() } else { paired(shared, &removal.removed) };
-    // This phone passes it on now, under its own pairings.
-    let passed = Removal { by: Some(my_doors(shared)), ..removal.clone() };
+    // This phone passes it on now, under its own pairings. Not one that it signed itself and no
+    // longer knows: what it signed while it was lost must not count because it is back.
+    let by = if removal.signer == me { removal.by.clone() } else { Some(my_doors(shared)) };
+    let passed = Removal { by, ..removal.clone() };
     change(shared, |written| {
         written.mine.retain(|phone| phone.key != removal.removed);
         put_removed(written, &removal.removed);

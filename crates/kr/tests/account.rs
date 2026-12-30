@@ -1290,7 +1290,16 @@ async fn a_phone_removed_on_the_account_is_cut_off_and_cannot_undo_it() {
     let door = Door { computer: computer.id.clone(), pairing: pairing(&machine, "Sam's Pixel") };
     let mut queued = naming(removal(&account, new.id(), now(), &lost.key()), vec![door]);
     queued.by = Some(first_pairing.clone());
+    machine.turn_off();
     testing::book().account(OWNER).removals.push(queued);
+    // The app that signed it no longer knows it, as after it was installed again. It brings it to
+    // the computer, which can't look at the account itself.
+    lost.core.refresh_account().await.expect("looked");
+    testing::book().account(OWNER).down = true;
+    machine.turn_on();
+    looked("the lost phone to have brought it", &lost, settled).await;
+    assert_eq!(phones(&machine), 2, "a removal from before the new pairing was brought again");
+    testing::book().account(OWNER).down = false;
     let marker = SecretKey::from_bytes(&[23; 32]).public().to_string();
     let seen = naming(removal(&account, marker.clone(), now(), &third), Vec::new());
     testing::book().account(OWNER).removals.push(seen);
