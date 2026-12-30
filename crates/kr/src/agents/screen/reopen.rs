@@ -5,24 +5,51 @@
 //! the file wait for the new pico. Nothing is typed ahead: what pico hadn't read, the shell would.
 
 use super::nano::Prompt;
+use crate::hub::Done;
+use kr_wire::Got;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// How long pico and the shell have to get there.
 const LEAVES: Duration = Duration::from_secs(10);
+
+/// The answer to "Save and open". The phone keeps the message until it hears that the new pico has
+/// the file and the words. The first answer counts.
+#[derive(Clone)]
+pub struct Opening(Arc<Mutex<Option<Done>>>);
+
+impl Opening {
+    pub fn new(done: Done) -> Opening {
+        Opening(Arc::new(Mutex::new(Some(done))))
+    }
+
+    pub fn answer(&self, got: Got) {
+        if let Some(done) = self.0.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            // Whoever asked may be gone, and that is fine.
+            let _ = done.send(got);
+        }
+    }
+}
+
+/// What the new pico is to get once it shows its text.
+pub struct Arrival {
+    pub words: String,
+    pub opening: Option<Opening>,
+}
 
 /// What the shell is to start at its next prompt.
 pub struct Reopen {
     /// `nano` or `pico`, as the person wrote it.
     pub command: String,
     pub file: String,
-    pub words: String,
+    pub arrival: Arrival,
     since: Instant,
 }
 
 impl Reopen {
-    pub fn new(command: &str, file: &str, words: &str) -> Reopen {
-        let (command, file, words) = (command.to_owned(), file.to_owned(), words.to_owned());
-        Reopen { command, file, words, since: Instant::now() }
+    pub fn new(command: &str, file: &str, arrival: Arrival) -> Reopen {
+        let (command, file) = (command.to_owned(), file.to_owned());
+        Reopen { command, file, arrival, since: Instant::now() }
     }
 
     /// The prompt that comes now is another one than the one that was waited for.
@@ -35,8 +62,8 @@ impl Reopen {
 pub struct Leaving {
     pub file: String,
     pub words: String,
-    /// The person chose to save what is open.
-    save: bool,
+    /// Set where the person chose to save what is open: whom to tell how that went.
+    opening: Option<Opening>,
     since: Instant,
     /// The question that was answered last.
     answered: Prompt,
@@ -49,8 +76,15 @@ pub enum Step {
 }
 
 impl Leaving {
-    pub fn new(file: String, words: String, save: bool) -> Leaving {
-        Leaving { file, words, save, since: Instant::now(), answered: Prompt::Text }
+    pub fn new(file: String, words: String, opening: Option<Opening>) -> Leaving {
+        Leaving { file, words, opening, since: Instant::now(), answered: Prompt::Text }
+    }
+
+    /// pico is back at its text after the name, and says why it couldn't write the file.
+    pub fn failed(&self, prompt: Prompt, status: &str) -> Option<&Opening> {
+        let says = status.starts_with("Cannot") || status.contains("rror");
+        let back = self.answered == Prompt::Name && prompt == Prompt::Text;
+        self.opening.as_ref().filter(|_| back && says)
     }
 
     /// A question that comes now is the person's own.
@@ -58,17 +92,21 @@ impl Leaving {
         self.since.elapsed() > LEAVES
     }
 
-    /// What to do about what pico asks now.
+    /// Questions may still come, or pico may still be there to read what is typed.
+    pub fn busy(&self) -> bool {
+        !self.late() && self.answered != Prompt::Name
+    }
+
+    /// What to do about what pico asks now. Each question is answered once, in its turn: one that
+    /// comes again, after a save that failed, is the person's own.
     pub fn asked(&mut self, prompt: Prompt) -> Option<Step> {
-        if prompt == self.answered {
-            return None;
-        }
+        let step = match (self.answered, prompt) {
+            (Prompt::Text, Prompt::YesNo) if self.opening.is_some() => Step::Type(b"y"),
+            (Prompt::YesNo, Prompt::Name) => Step::Type(b"\r"),
+            (Prompt::Text, Prompt::YesNo) => Step::Stay,
+            _ => return None,
+        };
         self.answered = prompt;
-        match prompt {
-            Prompt::YesNo if self.save => Some(Step::Type(b"y")),
-            Prompt::Name if self.save => Some(Step::Type(b"\r")),
-            Prompt::YesNo => Some(Step::Stay),
-            _ => None,
-        }
+        Some(step)
     }
 }

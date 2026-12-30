@@ -154,6 +154,16 @@ pub fn with_files(text: &str, files: &[String], write: fn(&str) -> String) -> St
     text
 }
 
+/// Types for one program only. If it no longer reads, nothing of this is left for what comes
+/// after it.
+pub async fn type_to(cx: &Cx, program: u32, bytes: &[u8]) -> Got {
+    match cx.type_to(program, bytes).await {
+        Ok(true) => Got::Done,
+        Ok(false) => super::no(Why::NotNow, "The program didn't take it, so nothing was typed."),
+        Err(_) => super::no(Why::Gone, "This session has ended."),
+    }
+}
+
 pub async fn type_in(cx: &Cx, bytes: &[u8]) -> Got {
     match cx.type_in(bytes).await {
         Ok(true) => Got::Done,

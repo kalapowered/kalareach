@@ -10,18 +10,21 @@ pub mod text;
 use crate::agents::{
     self, NAME_THE_FILE, button, choice, fill, pick, plain, quoter, typed, unnamed,
 };
-use crate::hub::Cx;
+use crate::hub::{Cx, Done};
 use crate::plugins::{self, Plugin, Submit};
 use crate::system;
 use crate::term::{Mark, Marked, View, key_bytes};
 use kr_wire::{Got, PaletteCommand, SessionKind, Spot, When, Why};
-use reopen::{Leaving, Reopen, Step};
+use reopen::{Arrival, Leaving, Opening, Reopen, Step};
 use std::io::Read as _;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::time::sleep;
 
 /// How long after typed words their Enter follows.
 const BEFORE_ENTER: Duration = Duration::from_millis(200);
+/// How long "Save and open" has to get there: the phone gives up after five seconds.
+const OPENS: Duration = Duration::from_secs(4);
 
 pub struct Screen {
     /// The program in front, and its name.
@@ -36,8 +39,8 @@ pub struct Screen {
     command: Option<String>,
     waiting: Option<(String, String)>,
     leaving: Option<Leaving>,
-    /// Words for this pico, which was started for a file they came with.
-    words: Option<String>,
+    /// For a pico that was started for a file: the words that came with it.
+    arrival: Option<Arrival>,
     /// From the last output: what typing has to look like.
     app_cursor: bool,
     paste: bool,
@@ -56,7 +59,7 @@ impl Screen {
             command: None,
             waiting: None,
             leaving: None,
-            words: None,
+            arrival: None,
             app_cursor: false,
             paste: false,
             shell: false,
@@ -66,7 +69,10 @@ impl Screen {
     /// The line that the shell runs now. A pico that it started itself gives the shell back when
     /// it is left; under `git commit` or `crontab -e` leaving would end what is being edited.
     pub fn started_by(&mut self, line: Option<&str>) {
-        let word = line.and_then(|line| line.split_whitespace().next());
+        // A line with more in it would run on after pico, and the next one start who knows where.
+        let word = line
+            .filter(|line| !line.contains([';', '&', '|']))
+            .and_then(|line| line.split_whitespace().next());
         self.command = word
             .filter(|word| {
                 let name = std::path::Path::new(word).file_name();
@@ -98,9 +104,19 @@ impl Screen {
         cx.takes_files(self.takes_files());
     }
 
-    /// Types these once nano shows its text.
-    pub fn then_type(&mut self, words: String) {
-        self.words = Some(words);
+    /// Types the words once nano shows its text.
+    pub fn then_type(&mut self, arrival: Arrival) {
+        self.arrival = Some(arrival);
+    }
+
+    /// What still waits to be typed, for the module that takes this one's place.
+    pub fn untyped(&mut self) -> Option<Arrival> {
+        self.arrival.take()
+    }
+
+    /// pico is on its way out, and whatever else is typed now would answer its questions.
+    fn busy(&self) -> bool {
+        self.leaving.as_ref().is_some_and(Leaving::busy)
     }
 
     fn look(&mut self, cx: &Cx, view: &View) {
@@ -117,20 +133,34 @@ impl Screen {
                 if system::is_pager(&self.program) { text::paged(view) } else { text::of(view) }
             }
         };
+        let status = screen.status.clone();
         self.sender.send(cx, screen);
-        self.see_out(cx);
+        self.see_out(cx, &status);
         let shows_text = self.nano.is_some_and(|state| state.prompt == nano::Prompt::Text);
-        if let Some(words) = self.words.take_if(|_| shows_text) {
-            let (cx, pid, bytes) = (cx.clone(), self.pid, typed(&words, self.paste));
-            tokio::spawn(async move { cx.type_to(pid, &bytes).await });
+        if let Some(arrival) = self.arrival.take_if(|_| shows_text) {
+            let (cx, pid, bytes) = (cx.clone(), self.pid, typed(&arrival.words, self.paste));
+            let none = arrival.words.is_empty();
+            tokio::spawn(async move {
+                let got = if none { Got::Done } else { agents::type_to(&cx, pid, &bytes).await };
+                if let Some(opening) = arrival.opening {
+                    opening.answer(got);
+                }
+            });
         }
     }
 
     /// Answers what pico asks on its way out.
-    fn see_out(&mut self, cx: &Cx) {
+    fn see_out(&mut self, cx: &Cx, status: &str) {
         let (Some(leaving), Some(state)) = (&mut self.leaving, self.nano) else { return };
         if leaving.late() {
             self.leaving = None;
+            return;
+        }
+        if let Some(opening) = leaving.failed(state.prompt, status).cloned() {
+            self.leaving = None;
+            // The person goes on in pico: nothing is to start by itself when they leave it.
+            cx.forget_reopen();
+            opening.answer(agents::no(Why::NotNow, "nano couldn't save the file."));
             return;
         }
         let keys = match leaving.asked(state.prompt) {
@@ -189,6 +219,9 @@ impl Screen {
     }
 
     pub async fn say(&mut self, cx: &Cx, text: &str, files: &[String], _when: When) -> Got {
+        if self.busy() {
+            return still_opening();
+        }
         let plugin = self.plugin();
         let agent = plugin.as_ref().is_some_and(|plugin| plugin.agent);
         let mut bytes = Vec::new();
@@ -296,38 +329,70 @@ impl Screen {
             cx.commands(self.palette());
             return agents::no(Why::Held, "The open file has unsaved changes.");
         }
-        self.leave(cx, words, file.clone(), false).await
+        self.leave(cx, words, file.clone(), None).await
     }
 
-    /// Asks pico to close, to be started again with `file`, and `words` typed there.
-    async fn leave(&mut self, cx: &Cx, words: String, file: String, save: bool) -> Got {
+    /// Asks pico to close, to be started again with `file`, and `words` typed there. With
+    /// `opening`, the person chose to save what is open.
+    async fn leave(
+        &mut self,
+        cx: &Cx,
+        words: String,
+        file: String,
+        opening: Option<Opening>,
+    ) -> Got {
         let Some(command) = &self.command else { return agents::not_now() };
-        self.waiting = None;
-        cx.reopen_at_prompt(Reopen::new(command, &file, &words));
-        self.leaving = Some(Leaving::new(file, words, save));
-        // Ctrl+X. Whether pico took it or had just closed, the line waits for the next prompt.
-        match cx.type_to(self.pid, b"\x18").await {
-            Ok(_) => Got::Done,
-            Err(_) => {
-                cx.forget_reopen();
-                agents::no(Why::Gone, "This session has ended.")
-            }
+        // What waits keeps waiting: a save that fails leaves pico open, with its button.
+        let arrival = Arrival { words: words.clone(), opening: opening.clone() };
+        cx.reopen_at_prompt(Reopen::new(command, &file, arrival));
+        self.leaving = Some(Leaving::new(file, words, opening));
+        // Ctrl+X.
+        let got = agents::type_to(cx, self.pid, b"\x18").await;
+        if got != Got::Done {
+            self.leaving = None;
+            cx.forget_reopen();
         }
+        got
     }
 
-    pub async fn run(&mut self, cx: &Cx, command: &str, value: Option<&str>) -> Got {
+    pub async fn run(&mut self, cx: &Cx, command: &str, value: Option<&str>, done: Done) {
         if command == "nano/save-open" {
-            let asks_nothing = self.nano.is_some_and(|state| state.prompt == nano::Prompt::Text);
-            let Some((words, file)) = self.waiting.clone().filter(|_| asks_nothing) else {
-                return agents::not_now();
-            };
-            return self.leave(cx, words, file, true).await;
+            return self.save_and_open(cx, done).await;
         }
+        // Whoever asked may be gone, and that is fine.
+        let _ = done.send(self.press(cx, command, value).await);
+    }
+
+    /// Answered once the new pico has the file and the words: the phone keeps the message until
+    /// then, so that a save that fails loses neither.
+    async fn save_and_open(&mut self, cx: &Cx, done: Done) {
+        let opening = Opening::new(done);
+        let asks_nothing = self.nano.is_some_and(|state| state.prompt == nano::Prompt::Text);
+        let Some((words, file)) = self.waiting.clone().filter(|_| asks_nothing) else {
+            return opening.answer(agents::not_now());
+        };
+        if self.busy() {
+            return opening.answer(still_opening());
+        }
+        let got = self.leave(cx, words, file, Some(opening.clone())).await;
+        if got != Got::Done {
+            return opening.answer(got);
+        }
+        tokio::spawn(async move {
+            sleep(OPENS).await;
+            opening.answer(agents::no(Why::NotNow, "nano hasn't opened the file yet."));
+        });
+    }
+
+    async fn press(&mut self, cx: &Cx, command: &str, value: Option<&str>) -> Got {
         // The message that waited with its file was deleted on a phone.
         if command == "nano/forget" {
             self.waiting = None;
             cx.commands(self.palette());
             return Got::Done;
+        }
+        if self.busy() {
+            return still_opening();
         }
         let value = value.unwrap_or_default();
         let bytes = match self.nano {
@@ -353,7 +418,7 @@ impl Screen {
     /// Puts the cursor where the person tapped, with arrow keys.
     pub async fn move_cursor(&mut self, cx: &Cx, view: &View, to: Spot) -> Got {
         // A pager's page has no cursor: a tap that hits no address does nothing.
-        if system::is_pager(&self.program) {
+        if system::is_pager(&self.program) || self.busy() {
             return Got::Done;
         }
         if self.plugin().is_some_and(|plugin| !plugin.cursor) {
@@ -396,6 +461,9 @@ impl Screen {
 
     /// Scrolls the program. Negative rows show what comes before.
     pub async fn scroll(&mut self, cx: &Cx, view: &View, rows: i32) -> Got {
+        if self.busy() {
+            return Got::Done;
+        }
         let back = rows < 0;
         let count = rows.unsigned_abs().min(200) as usize;
         let page = count >= usize::from(view.dimensions().rows) / 2;
@@ -534,6 +602,10 @@ fn quit(program: &str, app_cursor: bool) -> Option<Vec<u8>> {
 }
 
 /// pico shows any bytes as they are, so a picture would fill the screen with noise.
+fn still_opening() -> Got {
+    agents::no(Why::NotNow, "nano is opening the file. Try again in a moment.")
+}
+
 fn is_text(path: &str) -> bool {
     let mut start = [0; 8192];
     let read = std::fs::File::open(path).and_then(|mut file| file.read(&mut start));

@@ -30,7 +30,7 @@ pub use opencode::OpenCode;
 pub use screen::Screen;
 pub use shell::Shell;
 pub use typing::{
-    NAME_THE_FILE, mention, plain, quoter, to_run, type_in, typed, unnamed, with_files,
+    NAME_THE_FILE, mention, plain, quoter, to_run, type_in, type_to, typed, unnamed, with_files,
 };
 
 use crate::hub::{Cx, Done, Hook};
@@ -143,7 +143,7 @@ impl Front {
         let got = match self {
             Front::Claude(claude) => return claude.run(command, value, done),
             Front::Shell(shell) => shell.run(cx, command, value).await,
-            Front::Screen(screen) => screen.run(cx, command, value).await,
+            Front::Screen(screen) => return screen.run(cx, command, value, done).await,
             Front::Codex(codex) => codex.run(cx, command, value).await,
             Front::OpenCode(opencode) => opencode.run(cx, command, value).await,
         };

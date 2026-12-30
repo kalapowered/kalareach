@@ -1189,6 +1189,27 @@ async fn pico_is_started_again_for_a_second_file() {
     shell.say("echo what is this", vec![unnamed]);
     let (_, why) = wait("the refusal of an unnamed file", refusal).await;
     assert_eq!(why, "Put the file's name in [brackets] in your text, where it goes.");
-    let _ = std::fs::remove_file(&second_at);
-    let _ = std::fs::remove_file(&third_at);
+    // A save that fails loses neither the file nor the words: the message stays, with its button.
+    let locked = work.join("locked");
+    std::fs::write(&locked, "kept\n").unwrap();
+    std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o444)).unwrap();
+    shell.start_program("nano locked").await;
+    shell.shows("kept").await;
+    *shell.phone.refused.lock().unwrap() = Some(Vec::new());
+    shell.say("x", Vec::new());
+    shell.shows("xkept").await;
+    let fourth = shell.upload(&work.join("c"), "e.txt").await;
+    let fourth_at = fourth.file.path.clone();
+    shell.say("", vec![fourth]);
+    wait("the message waits", || (*shell.phone.failed.lock().unwrap() == 2).then_some(())).await;
+    shell.offers("nano/save-open").await;
+    let front = shell.now().front;
+    let (machine_id, session) = (shell.machine.clone(), shell.session.clone());
+    let saved = shell.core.run(machine_id, session, front, "nano/save-open".to_owned(), None).await;
+    assert!(saved.is_err(), "{saved:?}");
+    assert_eq!(*shell.phone.failed.lock().unwrap(), 2, "the message went");
+    shell.offers("nano/save-open").await;
+    for file in [&second_at, &third_at, &fourth_at] {
+        let _ = std::fs::remove_file(file);
+    }
 }

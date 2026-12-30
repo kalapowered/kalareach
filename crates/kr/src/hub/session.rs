@@ -6,7 +6,7 @@
 use super::password::{self, Asker, Question};
 use super::{AskTicket, Hub, attach, ran, stash};
 use crate::agents::aliases::Alias;
-use crate::agents::screen::reopen::Reopen;
+use crate::agents::screen::reopen::{Arrival, Reopen};
 use crate::agents::{self, Front, Shell};
 use crate::change::{self, Files};
 use crate::hold::{self, Client, Desk, News};
@@ -430,8 +430,8 @@ pub(super) struct Task {
     number: u64,
     full_screen: bool,
     command: Option<Running>,
-    /// The line that starts a new pico for a file, and the words that came with the file.
-    words: Option<(String, String)>,
+    /// The line that starts a new pico for a file, and what that pico is to get.
+    arriving: Option<(String, Arrival)>,
     /// The shell prints our marks.
     marked: bool,
     old: u64,
@@ -550,7 +550,7 @@ impl Task {
             overdue: (!marked).then(|| now + OVERDUE),
             recheck: None,
             tries: 0,
-            words: None,
+            arriving: None,
             save: None,
             unsaved: None,
             saved: None,
@@ -657,7 +657,7 @@ impl Task {
             && let Front::Shell(shell) = &mut self.shell
         {
             let line = shell.reopen(&self.cx, &reopen.command, &reopen.file).await;
-            self.words = (!reopen.words.is_empty()).then_some((line, reopen.words));
+            self.arriving = Some((line, reopen.arrival));
         }
         if self.view.full_screen() || self.view.reads_lines() {
             self.opened();
@@ -724,7 +724,7 @@ impl Task {
                     self.cx.forget_reopen();
                     let whole = line.as_deref().unwrap_or_default();
                     let line = whole.lines().next().unwrap_or_default().trim().to_owned();
-                    self.words.take_if(|(ours, _)| *ours != line);
+                    self.arriving.take_if(|(ours, _)| *ours != line);
                     let since = now();
                     self.cx.hub.update(&self.cx.session, |live| {
                         live.state = SessionState::Working { since };
@@ -750,6 +750,8 @@ impl Task {
                     }
                 }
                 Mark::Ended { exit } => {
+                    // Words that no pico took go with their line.
+                    self.arriving = None;
                     self.asked_no_more();
                     self.early = false;
                     if let Some(command) = self.command.take() {
@@ -1160,6 +1162,11 @@ impl Task {
         self.full_screen = full_screen;
         self.question.soon();
         let had = self.over.is_some();
+        // The same program may get a new module, as when it takes the whole screen.
+        let untyped = match &mut self.over {
+            Some(Front::Screen(screen)) if same => screen.untyped(),
+            _ => None,
+        };
         self.over = program.as_ref().and_then(|program| match program.pid == self.unconnected {
             true => agents::from_screen(program, full_screen),
             false => agents::for_program(&self.cx, program, full_screen),
@@ -1167,9 +1174,10 @@ impl Task {
         if let Some(Front::Screen(screen)) = &mut self.over {
             let line = self.command.as_ref().map(|command| command.line.as_str());
             screen.started_by(line);
-            // The words that came with the file a new pico was started for.
-            if let Some((_, words)) = self.words.take_if(|(ours, _)| line == Some(ours.as_str())) {
-                screen.then_type(words);
+            // What waited for the pico that was started for a file.
+            let ours = self.arriving.take_if(|(ours, _)| line == Some(ours.as_str()));
+            if let Some(arrival) = untyped.or(ours.map(|(_, arrival)| arrival)) {
+                screen.then_type(arrival);
             }
         }
         if !same {
