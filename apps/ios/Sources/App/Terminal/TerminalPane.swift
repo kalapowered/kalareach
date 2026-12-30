@@ -19,7 +19,7 @@ struct TerminalPane: View {
                 TerminalSurface(controller: terminal, size: terminal.size ?? session?.size, textSize: textSize)
                     .padding(.top, 4)
                 ProblemLine()
-                KeyRow(terminal: terminal, session: session)
+                KeyRow(terminal: terminal)
             } else {
                 Color.clear
             }

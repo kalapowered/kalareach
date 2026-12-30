@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-// Esc, Tab, Ctrl, Alt, the arrows and what the program in front needs. A swipe along the row only
-// scrolls it.
+// Esc, Tab, Ctrl, Alt, the arrows and the signs that a phone keyboard hides, the same for every program.
+// A swipe along the row only scrolls it.
 
 import SwiftUI
 
 struct KeyRow: View {
     let terminal: TerminalController
-    let session: Session?
 
     @Environment(AppModel.self) private var model
     @State private var keyboard = false
@@ -44,9 +43,11 @@ struct KeyRow: View {
                 // Enter and Shift Tab answer a dialog and change an agent's mode without the keyboard.
                 key("⏎", "Enter") { terminal.press("\r") }
                 stick("alt", "Alt", terminal.alt) { terminal.tap(ctrl: false) }
-                ForEach(extras, id: \.name) { extra in
-                    key(extra.label, extra.name) { terminal.press(extra.send) }
-                }
+                key("^C", "Control C") { terminal.press("\u{03}") }
+                key("/", "Slash") { terminal.press("/") }
+                key("|", "Pipe") { terminal.press("|") }
+                key("~", "Tilde") { terminal.press("~") }
+                key("-", "Dash") { terminal.press("-") }
                 more
                 key(symbol: "doc.on.clipboard", "Paste") { terminal.paste() }
             }
@@ -65,17 +66,6 @@ struct KeyRow: View {
             } else {
                 _ = terminal.view.becomeFirstResponder()
             }
-        }
-    }
-
-    private var extras: [(label: String, name: String, send: String)] {
-        switch session?.app {
-        case "claude", "codex":
-            [("/", "Slash", "/"), ("^C", "Control C", "\u{03}")]
-        case "nano":
-            [("^O", "Save", "\u{0F}"), ("^X", "Exit", "\u{18}"), ("^W", "Search", "\u{17}"), ("^K", "Cut line", "\u{0B}")]
-        default:
-            [("^C", "Control C", "\u{03}"), ("|", "Pipe", "|"), ("~", "Tilde", "~"), ("/", "Slash", "/"), ("-", "Dash", "-")]
         }
     }
 
