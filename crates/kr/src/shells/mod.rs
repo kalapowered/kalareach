@@ -315,8 +315,9 @@ impl Shell {
     fn ask(&self, call: Call) -> Option<Answer> {
         let id = self.answers()?;
         match call {
-            // It goes into the person's start files, and what is there runs without the engine around it.
-            Call::StartFiles { .. } => module::ask_inside(&id, &call),
+            // What it says runs without the engine around it: from the person's start files, or as
+            // the shell itself.
+            Call::StartFiles { .. } | Call::Launch { .. } => module::ask_inside(&id, &call),
             _ => module::ask(&id, &call),
         }
     }
