@@ -1519,6 +1519,17 @@ async fn a_lost_phone_s_removal_passed_on_by_another_counts_for_nothing_where_it
     assert_eq!(phones(&machine), 2, "the lost phone's removal was taken");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn kr_uninstall_takes_the_computer_off_the_account() {
+    const OWNER: &str = "uli@example.com";
+    let machine = Machine::start();
+    sign_in_machine(&machine, OWNER);
+    assert_eq!(testing::book().account(OWNER).devices.len(), 1);
+    let done = machine::kr(&machine.home).args(["uninstall", "--yes"]).output().expect("kr runs");
+    assert!(done.status.success(), "{done:?}");
+    assert_eq!(testing::book().account(OWNER).devices.len(), 0);
+}
+
 /// Runs `kr sign-in` in a terminal and types each answer after its question. Returns the screen up
 /// to `last`.
 #[cfg(unix)]

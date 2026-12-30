@@ -4,6 +4,8 @@
 //! that are open keep running until they are closed.
 
 use super::traces;
+use crate::hub::ToMain;
+use crate::hub::client::Main;
 use crate::shell::{self, Shell};
 use crate::update::{self, versions};
 use crate::{link, paths, plugins};
@@ -49,6 +51,14 @@ fn uninstall(args: &[String]) -> ExitCode {
     } else {
         None
     };
+    // Off the account first, or its list keeps this computer for good. Best effort, so that no
+    // uninstall hangs without a network.
+    if _lock.is_some()
+        && let Ok(mut main) = Main::start()
+    {
+        let _ = main.wait_for(Some(Duration::from_secs(10)));
+        let _ = main.ask(&ToMain::SignOut);
+    }
     if remove_all() {
         println!("KalaReach is removed. Open terminals keep running until you close them.");
         ExitCode::SUCCESS
