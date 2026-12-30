@@ -21,9 +21,7 @@ use std::io;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread;
-use std::time::Duration;
-#[cfg(unix)]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Saves the window's title and brings it back. Terminals that can't, ignore it.
 const KEEP_TITLE: &[u8] = b"\x1b[22;0t";
@@ -90,12 +88,11 @@ pub fn show(session: &str, fresh: bool, back: Option<&Back>) -> io::Result<Over>
         fit.asks(size);
         sender.fits(size, pixels)?;
     }
+    // Asked after the size was said, so it has the size that the session took from it.
+    let info = conn.info().ok();
     // The main process follows every session and can draw its screen as it is now. Without it,
     // the output that the holder has is replayed.
-    let picture = (!fresh)
-        .then(|| crate::hub::client::snapshot(session, PICTURE))
-        .flatten()
-        .filter(|(_, _, drawing)| !drawing.is_empty());
+    let picture = (!fresh).then(|| picture(session, info.as_ref()?.size)).flatten();
     let fit = Arc::new(Mutex::new(fit));
     let terminal = Terminal { raw: Raw::enter()?, modes: Arc::default(), fit };
     if let Some(back) = back.cloned() {
@@ -112,9 +109,9 @@ pub fn show(session: &str, fresh: bool, back: Option<&Back>) -> io::Result<Over>
     }
     // Without an answer the window stays where and as it started.
     #[cfg(unix)]
-    let mut front = conn.info().ok().map(|info| Front::new(info.shell));
+    let mut front = info.map(|info| Front::new(info.shell));
     let over = (|| -> io::Result<Over> {
-        let from = picture.as_ref().map_or(From::Start, |(offset, ..)| From::Offset(*offset));
+        let from = picture.as_ref().map_or(From::Start, |(offset, _)| From::Offset(*offset));
         let attached = conn.attach(from)?;
         announce(session);
         tty::write(KEEP_TITLE)?;
@@ -128,22 +125,21 @@ pub fn show(session: &str, fresh: bool, back: Option<&Back>) -> io::Result<Over>
         // window and that no window has shown yet. In any other it was answered, by a window or
         // by the main process.
         let old = if fresh && attached.fresh { 0 } else { attached.next };
-        // A new console of Windows draws from the top of a screen that it takes to be empty, so
-        // what stands in this window goes up into its history first.
-        #[cfg(windows)]
-        if old == 0
+        // A picture, and a new console of Windows too, draws from the top of a screen that it takes
+        // to be empty, so what stands in this window goes up into its history first.
+        if (picture.is_some() || cfg!(windows) && old == 0)
             && let Some((window, _)) = tty::size()
         {
-            tty::write(&out_of_the_way(window.rows, tty::rows_used()))?;
+            tty::write(&out_of_the_way(window.rows))?;
         }
         let skip = picture.is_none() && attached.first > 0;
         let mut drawing = Drawing { old, cut: Cutter::default(), skip };
-        if let Some((_, _, picture)) = &picture {
+        if let Some((_, picture)) = &picture {
             drawing.write(&terminal, picture)?;
         }
         // How far the output is, the size that the session has from there on, and a picture of
         // the screen that waits for the output to get as far as it shows.
-        let mut at = picture.as_ref().map_or(attached.first, |(offset, ..)| *offset);
+        let mut at = picture.as_ref().map_or(attached.first, |(offset, _)| *offset);
         let mut size = None;
         let mut next: Option<(u64, Vec<u8>)> = None;
         loop {
@@ -307,13 +303,40 @@ impl Tab {
     }
 }
 
+/// The screen of a session that has this size, from the main process, and the offset where the
+/// output goes on. The main process hears of a new size a moment after the holder, and a picture for
+/// another size would put the cursor in the wrong row.
+fn picture(session: &str, size: TermSize) -> Option<(u64, Vec<u8>)> {
+    let since = Instant::now();
+    loop {
+        let left = PICTURE.checked_sub(since.elapsed())?;
+        let (offset, drawn, picture) = crate::hub::client::snapshot(session, left)?;
+        if picture.is_empty() {
+            return None;
+        }
+        if drawn == size {
+            return Some((offset, picture));
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Scrolls what is on the screen into the terminal's history and goes to the top. Only the rows
 /// that are used, so that no screenful of empty lines goes with them.
 #[cfg(windows)]
-fn out_of_the_way(rows: u16, used: u16) -> Vec<u8> {
+fn out_of_the_way(rows: u16) -> Vec<u8> {
     let mut up = format!("\x1b[{rows};1H").into_bytes();
-    up.extend(std::iter::repeat_n(b'\n', used.min(rows).into()));
-    up.extend(b"\x1b[H");
+    up.extend(std::iter::repeat_n(b'\n', tty::rows_used().min(rows).into()));
+    up.extend(b"\x1b[H\x1b[J");
+    up
+}
+
+/// The same from the cursor's row, which nothing tells here: as many new lines as there are rows
+/// scroll just what is above it and its own.
+#[cfg(unix)]
+fn out_of_the_way(rows: u16) -> Vec<u8> {
+    let mut up = vec![b'\n'; rows.into()];
+    up.extend(b"\x1b[H\x1b[J");
     up
 }
 
