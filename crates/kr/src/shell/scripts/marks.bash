@@ -146,7 +146,7 @@ __kr_last() {
   __kr_history=$__kr_number
   # The terminal answers this with a key that brings back the line that was put aside.
   if [[ -n $__kr_saved ]]; then
-    [[ -n $__kr_new ]] || { __kr_saved= && bind -m emacs '"\e[0n": "\e[57994u\e[57993u\C-x\C-]"'; }
+    [[ -n $__kr_new ]] || { __kr_saved= && bind -m emacs '"\e[0n": "\e[57992u\e[57994u\e[57993u\e[57996u\C-x\C-]"'; }
     printf '\033[5n'
   fi
   __kr_waiting=1
@@ -183,6 +183,9 @@ __kr_empty() {
 
 __kr_back() {
   [[ -n $__kr_saved && -z $__kr_later ]] || return 0
+  # What was typed since, while the phone's command ran, goes on behind it. An older bash counts
+  # bytes here and a newer one letters, and both stop at the end.
+  [[ -z $READLINE_LINE ]] || __kr_point=$((4 * (${#__kr_saved} + ${#READLINE_LINE})))
   READLINE_LINE=$__kr_saved$READLINE_LINE READLINE_POINT=$__kr_point __kr_saved=
 }
 
@@ -220,6 +223,7 @@ __kr_bind() {
     bind -m emacs '"\e[57995u": kill-whole-line'
     bind -m emacs '"\e[57994u": yank'
     bind -m emacs '"\e[57993u": backward-delete-char'
+    bind -m emacs '"\e[57992u": beginning-of-line'
     bind -m vi-insert '"\C-x\C-_": kill-whole-line'
     bind -m vi-command '"\C-x\C-_": kill-whole-line'
     bind -m vi-command '"\C-x\C-o": vi-insertion-mode'

@@ -2163,6 +2163,19 @@ async fn a_line_is_not_typed_behind_what_stands_at_the_prompt() {
     assert_eq!(shell.done("echo half-a-word").await.output.trim(), "half-a-word");
     shell.back().await;
 
+    if shell.name != "zsh" {
+        // What the desk types on while the phone's command runs comes behind what it had typed before.
+        terminal.type_in("echo dé".into());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        shell.begin("sleep 2").await;
+        terminal.type_in(b"sk".to_vec());
+        shell.done("sleep 2").await;
+        shell.back().await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        terminal.type_in(b" end\r".to_vec());
+        assert_eq!(shell.done("echo désk end").await.output.trim(), "désk end");
+        shell.back().await;
+    }
     if shell.name == "zsh" {
         // A value that the phone has the shell edit isn't the desk's line.
         shell.run("x=value").await;
