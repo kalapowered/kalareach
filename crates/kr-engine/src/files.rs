@@ -291,10 +291,17 @@ pub fn remove(own: &Path, name: &str) -> Result<(), Failed> {
     }
 }
 
-/// Makes a folder that only this person can read.
-fn private(folder: &Path) -> io::Result<()> {
+/// Makes a plugin's folder, and the one with all of them around it, for this person alone. Nothing
+/// above: a program that outlives an uninstall must not bring our folder back.
+fn private(own: &Path) -> io::Result<()> {
     let mut make = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
-    make.recursive(true).create(folder)
+    for folder in own.parent().into_iter().chain([own]) {
+        match make.create(folder) {
+            Err(_) if folder.is_dir() => {}
+            made => made?,
+        }
+    }
+    Ok(())
 }

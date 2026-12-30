@@ -5,7 +5,7 @@
 mod support;
 
 use kr_engine::api::{Error, Http, OWN_FILES, On, Reply, Want};
-use kr_engine::{Limits, Stream, Wrong};
+use kr_engine::{Limits, May, Stream, Wrong};
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
 use std::pin::Pin;
@@ -94,6 +94,20 @@ fn it_writes_only_into_its_own_folder() {
     }
     assert_eq!(failed(&write("one-more", b"")), Error::TooLarge);
     assert!(matches!(write("hooks.json", b"three"), Reply::Done));
+}
+
+#[test]
+fn it_makes_its_own_folder_but_not_the_one_of_kalareach() {
+    let place = |may: &mut May| may.own = may.own.with_file_name("root").join("plugin-files/one");
+    let plugin = Plugin::with("gone", limits(), place, Arc::default());
+    let root = plugin.folder.join("root");
+    let write = || plugin.get(Want::Write { name: "file".into() }, b"1").0;
+    std::fs::create_dir(&root).unwrap();
+    assert!(matches!(write(), Reply::Done) && matches!(write(), Reply::Done));
+    // KalaReach was taken off, and the program still runs.
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(failed(&write()), Error::NotFound);
+    assert!(!root.exists());
 }
 
 #[test]
