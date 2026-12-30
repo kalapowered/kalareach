@@ -3,8 +3,8 @@
 //! Which shells a person has on Windows, and whether Windows lets them load our lines.
 
 use super::Start;
-use super::files::beside;
 use crate::paths;
+use crate::plugins::files::beside;
 use crate::shells::Shell;
 use kr_plugin_api::manifest::Check;
 use std::ffi::OsString;

@@ -2041,6 +2041,15 @@ name = "kr-brand"
 version = "0.1.0"
 
 [[package]]
+name = "kr-claude"
+version = "0.1.0"
+dependencies = [
+ "kr-plugin",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kr-cmd"
 version = "0.1.0"
 dependencies = [
@@ -2171,6 +2180,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "kr-bash",
+ "kr-claude",
  "kr-cmd",
  "kr-codex",
  "kr-fish",

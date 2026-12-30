@@ -3,7 +3,7 @@
 //! The person's own shortcuts: the aliases that their shell knows, how often their history says
 //! they use each, and the buttons for them.
 
-use crate::agents::{button, claude};
+use crate::agents::button;
 use crate::plugins::{self, module};
 use crate::shells::Shell;
 use crate::{paths, system};
@@ -85,12 +85,8 @@ impl Alias {
             let own = words.iter().take_while(|word| !word.starts_with(['-', '/'])).count();
             words.drain(..own);
         }
-        let only_settings = match app {
-            "claude" => claude::args::only_settings(&words, wrapped),
-            _ => {
-                module::with_id(app).map_or(words.is_empty(), |app| app.only_sets(&words, wrapped))
-            }
-        };
+        let only_settings =
+            module::with_id(app).map_or(words.is_empty(), |app| app.only_sets(&words, wrapped));
         Some(!only_settings)
     }
 }

@@ -32,30 +32,10 @@ fn main() -> std::process::ExitCode {
     update::mark_in_use();
     // A program in a session that a plugin stands in for, which is `kr` under that name. It takes
     // its words as they are.
-    if let Some(args) = agents::claude::asked() {
-        without_pushary();
-        return agents::claude::launch(args);
-    }
     if let Some((launch, args)) = agents::asked() {
-        without_pushary();
         return launch(args);
     }
     #[cfg(windows)]
     system::read_codes();
     cli::run()
-}
-
-/// The hooks and plugins of Pushary would ask on the phone what KalaReach asks already. The agent
-/// that we start, and what it starts, find no key and no file with one, so they do nothing. The
-/// person's settings and every other program are as before. While KalaReach is off, Pushary stays:
-/// it is then the only one that reaches the phone.
-fn without_pushary() {
-    if system::switched_off() {
-        return;
-    }
-    // SAFETY: no other thread runs yet.
-    unsafe {
-        std::env::remove_var("PUSHARY_API_KEY");
-        std::env::set_var("PUSHARY_CONFIG_FILE", paths::root().join("no-pushary"));
-    }
 }

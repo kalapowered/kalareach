@@ -38,7 +38,7 @@ pub use lock::{elsewhere, folders, runs};
 pub use plugin::{InFront, Parcel};
 pub use proto::{FromMain, Listed, Status, Staying, ToMain};
 pub use run::main;
-pub use session::{Cx, Done, Hook, HookReply, Mail, now};
+pub use session::{Cx, Done, Mail, now};
 pub use talk::{Owner, Queued, older_elsewhere};
 
 use crate::agents::aliases::{self, Alias};
@@ -1138,12 +1138,6 @@ impl Hub {
     fn has_item(&self, session: &str, id: &str) -> bool {
         let state = self.state();
         state.sessions.get(session).is_some_and(|live| live.talk.item(id).is_some())
-    }
-
-    fn written(&self, session: &str, id_start: &str) -> Vec<(String, String)> {
-        let state = self.state();
-        let talk = state.sessions.get(session).map(|live| &live.talk);
-        talk.into_iter().flat_map(|talk| talk.written(id_start)).collect()
     }
 
     fn kind(&self, session: &str, kind: SessionKind) {

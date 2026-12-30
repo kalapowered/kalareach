@@ -2,24 +2,10 @@
 # A paragraph starts with the reason. Then comes a file or a folder in each line, with the names that
 # may stand there, or "*" for any.
 
-# Claude Code's own code, which belongs in its plugin.
-crates/kr/src/agents/claude/ *
-crates/kr/src/agents/mod.rs claude
-crates/kr/src/cli/hook.rs claude
-crates/kr/src/cli/hook_rules.rs claude
-crates/kr/src/cli/mod.rs claude
-crates/kr/src/hold/mod.rs claude
-crates/kr/src/hub/run.rs claude
-crates/kr/src/hub/session.rs claude
-crates/kr/src/main.rs claude
-
 # How editors are read and typed into, which belongs in their plugins.
 crates/kr/src/agents/screen.rs nano pico vim
 crates/kr/src/agents/screen/nano.rs nano pico
 crates/kr/src/agents/screen/reopen.rs nano
-
-# Whether an alias of an agent only sets something. The agent's plugin has to say it.
-crates/kr/src/agents/aliases.rs claude
 
 # What the apps know of a program: that a session is a shell, the keys and pictures for it, and which
 # agent they offer first. The computer has to tell them.

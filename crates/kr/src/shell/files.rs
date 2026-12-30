@@ -5,11 +5,10 @@
 use super::start::text;
 use super::system;
 use crate::paths;
-use crate::plugins;
+use crate::plugins::{self, files::put};
 use crate::shells::Shell;
-use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Writes the files as this version of `kr` has them. Returns the shells whose plugin gave no
 /// answer: those keep the files that they have.
@@ -75,30 +74,10 @@ fn filled(shell: &Shell, script: &str, root: &str, kr: &str) -> Option<String> {
     Some(text + rest)
 }
 
-/// Writes what is new beside what is there, and then puts all of it in place at once, because
-/// shells start while an update does this. One may be reading a file right now, so each is replaced
-/// whole.
-fn put(set: &[(PathBuf, String)]) -> io::Result<()> {
-    let mut new = Vec::new();
-    for (file, text) in set {
-        if fs::read(file).is_ok_and(|old| old == text.as_bytes()) {
-            continue;
-        }
-        let beside = beside(file);
-        fs::write(&beside, text)?;
-        new.push((beside, file));
-    }
-    new.into_iter().try_for_each(|(beside, file)| fs::rename(beside, file))
-}
-
-pub fn beside(file: &Path) -> PathBuf {
-    let name = file.file_name().unwrap_or_default().to_string_lossy();
-    file.with_file_name(format!(".{name}.{}", std::process::id()))
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::fs;
     use std::process::{Command, Stdio};
 
     #[test]

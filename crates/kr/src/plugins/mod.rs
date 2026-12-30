@@ -8,11 +8,13 @@
 //! - `known.rs`: which program runs, and what it does with the terminal.
 //! - `args.rs`: what the arguments of a program mean.
 //! - `keys.rs`: how it writes keys.
+//! - `files.rs`: the files and variables that a program finds of ours.
 //! - `list.rs`: the signed list.
 //! - `module.rs`: the code of those that have some.
 
 mod args;
 mod file;
+pub mod files;
 mod keys;
 mod known;
 pub mod list;
@@ -110,14 +112,12 @@ pub fn stand_ins() -> Vec<String> {
 /// For the shells' scripts: the commands that some variables are hidden from, and these as
 /// `NAME=value`, with nothing for the value if one is taken away.
 pub fn hides() -> Vec<String> {
-    let root = paths::root().to_string_lossy().into_owned();
+    let root = paths::root();
     let (mut commands, mut sets) = (Vec::new(), BTreeSet::new());
     for plugin in all().iter().filter(|plugin| !plugin.session.hide.is_empty()) {
         commands.extend(plugin.program.commands.iter().cloned());
-        for (name, value) in &plugin.session.hide {
-            let value = value.replace("{none}", "").replace("{root}", &root);
-            sets.insert(format!("{name}={value}"));
-        }
+        let hidden = files::filled(&plugin.session.hide, &root);
+        sets.extend(hidden.into_iter().map(|(name, value)| format!("{name}={value}")));
     }
     commands.into_iter().chain(sets).collect()
 }
@@ -185,7 +185,7 @@ fn slips(
     read_one: fn(&str, &str) -> Result<Plugin, String>,
 ) -> Vec<(String, String)> {
     let mut wrong = Vec::new();
-    let coded = coded(&read(MANIFESTS.iter().copied()));
+    let coded = coded(&shipped());
     // Which file names each command.
     let mut taken: BTreeMap<String, String> = BTreeMap::new();
     for (id, text) in files {
@@ -247,7 +247,7 @@ fn text_of(path: &Path) -> Result<String, String> {
 }
 
 fn load(list: Option<&List>) -> Vec<Arc<Plugin>> {
-    let mut all = read(MANIFESTS.iter().copied());
+    let mut all = shipped();
     // The newer list changes and adds. What it leaves out, or writes in a way that this `kr` can't
     // read, stays as it came with `kr`. So does a plugin with code whose module this `kr` can't take.
     if let Some(list) = list {
@@ -350,6 +350,11 @@ fn over(shipped: &BTreeMap<String, Plugin>, new: Plugin) -> Plugin {
         (screen.cursor, screen.quit) = (new.screen.cursor, new.screen.quit);
     }
     Plugin { id, manifest: merged }
+}
+
+/// The plugins as they came with this `kr`, whatever the signed list and a person's own files say.
+fn shipped() -> BTreeMap<String, Plugin> {
+    read(MANIFESTS.iter().copied())
 }
 
 /// What a person's own file can't say stays as the file of the same program that came with `kr` says

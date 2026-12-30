@@ -2,10 +2,18 @@
 
 //! What a plugin's manifest says of the hooks of its program.
 
-use crate::agents::claude::Step;
 use kr_plugin_api::Hook;
 use kr_plugin_api::manifest::{Fixed, Hooks};
 use serde_json::Value;
+
+pub enum Step {
+    /// Tell the main process and don't wait for it, because the program goes on only once this hook
+    /// has ended.
+    Tell,
+    /// Tell the main process. `wait`: a person decides, however long that takes. `then`: print
+    /// this afterwards, if the session is there.
+    Pass { wait: bool, then: Option<Value> },
+}
 
 /// What to do with this event, and what the main process hears of it besides the event itself.
 /// None: this isn't the program that a person talks to.

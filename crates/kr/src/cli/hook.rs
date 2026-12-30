@@ -3,8 +3,7 @@
 //! `kr hook <plugin>`: passes on what a program gave its hook and prints what comes back. Whatever
 //! goes wrong, it prints nothing and succeeds, so the agent goes on as if KalaReach weren't there.
 
-use super::hook_rules;
-use crate::agents::claude::{self, Step};
+use super::hook_rules::{self, Step};
 use crate::hub::client::Main;
 use crate::hub::{FromMain, ToMain, now};
 use crate::{plugins, system};
@@ -34,26 +33,16 @@ fn pass_on(args: &[String]) -> Option<()> {
     let session = std::env::var("KR_SESSION").ok()?;
     let mut event = String::new();
     std::io::stdin().take(MOST).read_to_string(&mut event).ok()?;
-    let mut event: Value = serde_json::from_str(&event).ok()?;
+    let event: Value = serde_json::from_str(&event).ok()?;
     let id: String = system::random::<16>().iter().map(|byte| format!("{byte:02x}")).collect();
-    let plugin = plugins::with_id(&agent);
-    let (step, about) = match plugin.as_ref().and_then(|plugin| plugin.hooks.as_ref()) {
-        Some(rules) => match hook_rules::read(rules, &id, &event, now()) {
-            Some((step, about)) => (step, Some(Box::new(about))),
-            None => return Some(()),
-        },
-        None if agent == "claude" => (claude::before_hook(&mut event), None),
-        None => (Step::Pass { wait: true, then: None }, None),
-    };
-    if matches!(step, Step::Ignore) {
-        return Some(());
-    }
+    let plugin = plugins::with_id(&agent)?;
+    let (step, about) = hook_rules::read(plugin.hooks.as_ref()?, &id, &event, now())?;
+    let about = Some(Box::new(about));
     // Without a main process, the agent goes on as if KalaReach weren't there.
     let mut main = Main::connect().ok()?;
     let panes_of = plugins::panes_of();
     let question = ToMain::Hook { agent, session, id, event, about, panes_of };
     let (wait, then) = match step {
-        Step::Ignore => return Some(()),
         Step::Tell => return main.send(&question).ok(),
         Step::Pass { wait, then } => (wait, then),
     };

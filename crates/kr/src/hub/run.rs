@@ -4,7 +4,7 @@
 //! it was, because what it knows about a session is kept by the session's holder.
 
 use super::{Hub, Staying, attach, list, lock, log, settings, start};
-use crate::{agents, link, paths, push, shell, system, update};
+use crate::{agents, link, paths, plugins, push, shell, system, update};
 use kr_wire::{Event, Machine, MachineSettings};
 use std::fs::File;
 use std::process::ExitCode;
@@ -70,8 +70,8 @@ fn run() -> anyhow::Result<()> {
     system::room_for_files();
     #[cfg(windows)]
     crate::setup::show_version();
-    if let Err(error) = agents::claude::prepare() {
-        tracing::warn!("Claude Code won't be connected: {error}");
+    if let Err(error) = plugins::files::write() {
+        tracing::warn!("some programs won't be connected: {error}");
     }
     let runtime =
         tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;

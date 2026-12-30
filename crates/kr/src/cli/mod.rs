@@ -14,7 +14,7 @@ mod sessions;
 pub(crate) mod status;
 mod switch;
 
-use crate::{agents, hold, hub, setup, system, update, window};
+use crate::{hold, hub, plugins, setup, system, update, window};
 use std::io::IsTerminal;
 use std::process::ExitCode;
 
@@ -175,8 +175,8 @@ fn bare() -> ExitCode {
 fn prepare() {
     system::remember_terminal();
     update::nudge();
-    // Claude Code may be typed before the main process is up.
-    let _ = agents::claude::prepare();
+    // A program that needs them may be typed before the main process is up.
+    let _ = plugins::files::write();
     // Without a service that keeps it running, the first window starts the main process. Not the
     // window of a new version's own test: that one has a main process of its own, and one that is
     // started here would outlive the test.

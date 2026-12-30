@@ -105,9 +105,20 @@ fn asked_as(
     let word = if shim { stem.to_owned() } else { args.next()? };
     let name = names.into_iter().find(|name| match shim {
         true => word.eq_ignore_ascii_case(name),
-        false => word == **name,
+        false => word == **name && crate::plugins::stands_in(name),
     })?;
     Some((name, args.collect()))
+}
+
+/// Runs the program in our place, with these words.
+pub fn plainly(name: &str, packages: &[String], args: &[OsString]) -> ExitCode {
+    match real_program(name) {
+        Some(program) => sys::plain(name, sys::command(&program, packages), args),
+        None => {
+            eprintln!("{name}: command not found");
+            ExitCode::from(127)
+        }
+    }
 }
 
 /// Runs the program in this terminal, with `stand` in between where that works. `plan` reads the
@@ -120,13 +131,10 @@ pub fn launch<P, S: Future<Output = Result<ExitCode, W>>, W: Display>(
     stand: impl FnOnce(Place, P) -> S,
 ) -> ExitCode {
     let Wraps { name, packages } = &wraps;
-    let Some(program) = real_program(name) else {
-        eprintln!("{name}: command not found");
-        return ExitCode::from(127);
-    };
     // One that the program's screen runs is in its group, and would take its place there.
     let nested = std::env::var(STANDS).is_ok_and(|group| group == sys::group().to_string());
     if !nested
+        && let Some(program) = real_program(name)
         && let Some(plan) = plan(args)
         && sys::on_a_terminal()
         && crate::window::inside()
@@ -146,14 +154,7 @@ pub fn launch<P, S: Future<Output = Result<ExitCode, W>>, W: Display>(
             }
         }
     }
-    sys::plain(name, sys::command(&program, packages), args)
-}
-
-/// Runs the program as it is, for a shim that no plugin has any more.
-pub fn alone(name: &str, args: &[OsString]) -> ExitCode {
-    let no_stand = |_: &[OsString]| None::<()>;
-    let wraps = Wraps { name: name.to_owned(), packages: Vec::new() };
-    launch(wraps, args, no_stand, |_, ()| async { Err("no plugin") })
+    plainly(name, packages, args)
 }
 
 /// Where the main process finds the `kr` that stands in front of a terminal's program, by its
@@ -254,7 +255,7 @@ mod tests {
         let asked = |line: &str| {
             let mut words = line.split(' ').map(OsString::from);
             let first = words.next().unwrap();
-            let names = || ["codex", "opencode", "status"].map(String::from).to_vec();
+            let names = || ["claude", "codex", "opencode", "status"].map(str::to_owned).to_vec();
             let left = |name: &OsStr| name == "gemini";
             asked_as(&first, words, names, left).map(|(name, args)| (name, args.len()))
         };
@@ -268,6 +269,9 @@ mod tests {
         assert_eq!(asked("kr gemini"), None);
         // The folder `codex`.
         assert_eq!(asked("opencode codex"), is("opencode", 1));
+        // One whose variables alone change is no command of ours.
+        assert_eq!(asked("/x/shims/claude -c"), is("claude", 1));
+        assert_eq!(asked("kr claude"), None);
         assert_eq!(asked("kr Codex"), None);
         // A command of `kr` stays one, whatever a plugin is called.
         assert_eq!(asked("kr status"), None);

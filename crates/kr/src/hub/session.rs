@@ -191,12 +191,8 @@ impl HookReply {
         (HookReply(send), receive)
     }
 
-    /// Gives the hook what to print. True once it has printed it, so the agent has it.
-    pub async fn send(self, value: serde_json::Value) -> bool {
-        self.print(value).await == Some(true)
-    }
-
-    /// The same. Nothing where the hook went away with it, which may have printed it.
+    /// Gives the hook what to print. True once it has printed it, so the program has it. Nothing
+    /// where the hook went away with it, which may have printed it.
     pub async fn print(self, value: serde_json::Value) -> Option<bool> {
         let (printed, done) = oneshot::channel();
         match self.0.send((value, printed)) {
@@ -390,12 +386,6 @@ impl Cx {
         self.hub.talk(&self.session, |talk| (talk.queue(id, message), None));
     }
 
-    /// The message of this row, if it waits its turn in this conversation.
-    pub fn waits(&self, id: &str, conversation: &str) -> Option<Queued> {
-        let waits = |live: &mut super::Live| live.talk.waits(conversation, id).cloned();
-        self.hub.live(&self.session, waits).flatten()
-    }
-
     /// It didn't get to the agent after all.
     pub fn forget(&self, id: &str) {
         self.hub.talk(&self.session, |talk| (talk.forget(id), None));
@@ -406,12 +396,6 @@ impl Cx {
         // Only a look: the session's task asks at every turn, and `talk` would wake it for that.
         let queued = self.hub.live(&self.session, |live| live.talk.queued(conversation));
         queued.unwrap_or_default()
-    }
-
-    pub fn keeps(&self, conversation: &str, id: &str, pictured: bool) -> bool {
-        let session = &self.session;
-        let keeps = self.hub.talk(session, |talk| (talk.keeps(conversation, id, pictured), None));
-        keeps.unwrap_or_default()
     }
 
     /// Whether a stop may hold messages back: the phones can show them.
@@ -461,10 +445,6 @@ impl Cx {
             (event.is_some(), event)
         });
         deleted == Some(true)
-    }
-
-    pub fn written(&self, id_start: &str) -> Vec<(String, String)> {
-        self.hub.written(&self.session, id_start)
     }
 
     /// Who is at the desk, and when they last typed there.
@@ -2305,9 +2285,7 @@ impl Task {
             Mail::Hook(hook) => {
                 // A hook can be faster than our look at the program in front.
                 self.look_in_front().await;
-                let Some(module) = module::follows(&hook.of) else {
-                    return self.front().hook(&cx, hook).await;
-                };
+                let Some(module) = module::follows(&hook.of) else { return };
                 let front = match &self.over {
                     Some(Front::Plugin(plugin)) => Some(plugin.follower()),
                     _ => None,
@@ -2553,7 +2531,7 @@ impl Task {
         self.cx.hub.update(&self.cx.session, |live| live.restored = false);
         // Only an agent takes a held message, and it may have quit since.
         if matches!(&act, Act::Run { command, .. } if command == "held/send")
-            && !matches!(self.over, Some(Front::Claude(_) | Front::Plugin(_)))
+            && !matches!(self.over, Some(Front::Codex(_) | Front::Plugin(_)))
         {
             let text = "The agent has quit. Start it again to send this.";
             let _ = done.send(agents::no(Why::NothingThere, text));
@@ -2623,13 +2601,6 @@ impl Task {
                 Front::Plugin(plugin) if plugin.takes(&keys) => {
                     return plugin.press(&cx, &keys, done);
                 }
-                // Another key could allow what its screen asks.
-                Front::Plugin(plugin) if plugin.unfollowed() && !plugin.leaves(&keys) => {
-                    plugin.not_followed()
-                }
-                // An app without Claude Code's own Stop sends a bare Esc for it, which would
-                // start at once what waits.
-                Front::Claude(claude) if keys == ["esc"] => return claude.escape(done),
                 _ => self.press(&cx, &keys).await,
             },
             Act::Password { .. } => return,

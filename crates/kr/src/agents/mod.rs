@@ -5,16 +5,14 @@
 //!
 //! - `shell`: commands and output, from the marks that our shell lines print.
 //! - `screen`: any full-screen program, and nano with its own palette.
-//! - `claude`: an agent, through its own hooks.
 //! - `apps`: the programs that can be started, and which of them are installed.
 //! - `aliases`: the shortcuts that the person's own shell knows.
 //!
-//! Agents are built in, with no plugin format: all modules have the functions of [`Front`], and
-//! that is the whole framework.
+//! What a plugin of code knows runs in [`crate::hub`]'s `plugin`. All others here have the functions of
+//! [`Front`].
 
 pub mod aliases;
 pub mod apps;
-pub mod claude;
 pub mod made;
 mod runs;
 pub mod screen;
@@ -22,7 +20,6 @@ mod shell;
 pub(crate) mod terminal_card;
 mod typing;
 
-pub use claude::Claude;
 pub use screen::Screen;
 use shell::Shell;
 pub use shell::links::look as look_for_web_apps;
@@ -31,11 +28,11 @@ pub use typing::{
     NAME_THE_FILE, NOT_WRITTEN, mention, type_in, type_to, typed, unnamed, unread, with_files,
 };
 
-use crate::hub::{Cx, Done, Hook, InFront};
+use crate::hub::{Cx, Done, InFront};
 use crate::plugins::{self, module};
 use crate::shells;
 use crate::stand_in;
-use crate::system::Program;
+use crate::system::{self, Program};
 use crate::term::{Marked, View};
 use kr_wire::{Does, Failure, Got, PaletteCommand, PickChoice, Spot, When, Why};
 use std::ffi::OsString;
@@ -47,10 +44,21 @@ type Launch = Box<dyn Fn(Vec<OsString>) -> ExitCode>;
 /// What runs the program that this process was started as, and the words for it.
 pub fn asked() -> Option<(Launch, Vec<OsString>)> {
     let (name, args) = stand_in::asked()?;
+    let plugin = plugins::for_command(&name);
+    // While KalaReach is off, nothing is hidden: another program that reaches the phone is then the
+    // only one that does.
+    if let Some(plugin) = &plugin
+        && !system::switched_off()
+    {
+        plugins::files::hide(&plugin.session);
+    }
     let run: Launch = match stand_in::plugin::of(&name) {
         Some(module) => Box::new(move |args| stand_in::plugin::launch(&module, args)),
-        // Its plugin is gone, or can't be used, so the program runs by itself.
-        None => Box::new(move |args| stand_in::alone(&name, &args)),
+        // Only its variables were to change, or no plugin has this shim any more.
+        None => {
+            let packages = plugin.map(|plugin| plugin.program.packages.clone()).unwrap_or_default();
+            Box::new(move |args| stand_in::plainly(&name, &packages, &args))
+        }
     };
     Some((run, args))
 }
@@ -63,7 +71,6 @@ pub enum Front {
     /// Boxed, because it keeps far more than the others.
     Shell(Box<Shell>),
     Screen(Box<Screen>),
-    Claude(Claude),
     /// A program that a plugin's module follows. The others above are to become such ones too.
     Plugin(InFront),
 }
@@ -88,7 +95,6 @@ macro_rules! each {
         match $front {
             Front::Shell($module) => $do,
             Front::Screen($module) => $do,
-            Front::Claude($module) => $do,
             Front::Plugin(_) => $other,
         }
     };
@@ -198,7 +204,6 @@ impl Front {
     pub async fn say(&mut self, cx: &Cx, text: &str, files: &[String], when: When, done: Done) {
         let got = match self {
             Front::Plugin(plugin) => return plugin.say(cx, text, files, when, done),
-            Front::Claude(claude) => return claude.say(text, files, when, done),
             Front::Shell(shell) => return shell.say(cx, text, files, done).await,
             Front::Screen(screen) => screen.say(cx, text, files, when).await,
         };
@@ -214,7 +219,6 @@ impl Front {
     pub async fn run(&mut self, cx: &Cx, command: &str, value: Option<&str>, done: Done) {
         match self {
             Front::Plugin(plugin) => plugin.run(cx, command, value, done).await,
-            Front::Claude(claude) => claude.run(command, value, done),
             Front::Shell(shell) => shell.run(cx, command, value, done).await,
             Front::Screen(screen) => screen.run(cx, command, value, done).await,
         }
@@ -242,14 +246,6 @@ impl Front {
         each!(self, module => module.full_output(cx, item).await, else not_now())
     }
 
-    /// The agent's hook command passed this on and waits.
-    pub async fn hook(&mut self, cx: &Cx, hook: Hook) {
-        match self {
-            Front::Claude(claude) => claude.hook(cx, hook).await,
-            _ => claude::hook_behind(cx, hook),
-        }
-    }
-
     /// What the module needs to go on after the main process restarts. Kept with the session. What
     /// plugins save is kept by itself.
     pub fn stash(&self) -> Option<Vec<u8>> {
@@ -261,7 +257,6 @@ impl Front {
         match self {
             Front::Shell(shell) => shell.restore(cx, blob),
             Front::Screen(screen) => screen.restore(cx, blob),
-            Front::Claude(claude) => claude.restore(blob),
             Front::Plugin(_) => {}
         }
     }
@@ -271,7 +266,6 @@ impl Front {
         match self {
             Front::Shell(shell) => shell.shown(cx, view),
             Front::Screen(screen) => screen.shown(cx, view),
-            Front::Claude(claude) => claude.shown(view),
             Front::Plugin(plugin) => plugin.shown(cx, view),
         }
     }
@@ -282,7 +276,6 @@ impl Front {
             Front::Shell(shell) => shell.shown(cx, view),
             Front::Screen(screen) => screen.new_buttons(cx),
             Front::Plugin(plugin) => plugin.new_buttons(cx),
-            Front::Claude(_) => {}
         }
     }
 }
@@ -293,9 +286,6 @@ pub fn for_program(cx: &Cx, program: &Program, full_screen: bool, shell: u32) ->
     let coded = app.as_ref().filter(|app| app.interface.is_some());
     if let Some(module) = coded.and_then(|app| module::follows(&app.id)) {
         return Some(Front::Plugin(cx.in_front(&module, program, shell)));
-    }
-    if app.as_ref().is_some_and(|app| app.id == "claude") {
-        return Some(Front::Claude(Claude::new(cx, program)));
     }
     from_screen(program, full_screen)
 }
