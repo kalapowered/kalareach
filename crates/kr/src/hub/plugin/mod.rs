@@ -284,6 +284,9 @@ impl Cx {
             stirred: Notify::new(),
         });
         follower.state().phones = follower.phones();
+        if front.is_some() {
+            follower.gets_parcel();
+        }
         all.push(Arc::clone(&follower));
         // Whoever has news for it waits until it is there.
         let mut instance = lock(&follower.instance);
@@ -293,9 +296,6 @@ impl Cx {
         drop(instance);
         if !started {
             follower.state().hears = false;
-        }
-        if front.is_some() {
-            follower.gets_parcel();
         }
         tokio::spawn(typing::type_all(Arc::downgrade(&follower), typed));
         tokio::spawn(card::show(Arc::downgrade(&follower), card));
