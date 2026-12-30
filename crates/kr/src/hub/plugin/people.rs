@@ -195,8 +195,13 @@ impl Follower {
             self.cx.mail_later(&self.runtime, Mail::Saves(kept));
             let follower = Arc::clone(self);
             self.runtime.spawn(async move {
-                let _ = is_kept.await;
-                follower.answer(id, talk::got(how));
+                let got = match is_kept.await {
+                    Ok(true) => talk::got(how),
+                    _ => {
+                        no(Why::Unsure, "Nobody knows whether that arrived. Look at the terminal.")
+                    }
+                };
+                follower.answer(id, got);
             });
             return;
         }
