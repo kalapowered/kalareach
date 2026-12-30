@@ -189,9 +189,18 @@ fun Composer(
                         .semantics { contentDescription = placeholder }
                         .contentReceiver { content ->
                             content.consume { item ->
-                                val uri = item.uri?.takeIf { it.scheme == ContentResolver.SCHEME_CONTENT }
-                                    ?: return@consume false
-                                attach(context, store, listOf(uri))
+                                // What has words is pasted as words, also where its app names the
+                                // document that they are from.
+                                val uri = item.uri?.takeIf { item.text.isNullOrEmpty() }
+                                when (uri?.scheme) {
+                                    ContentResolver.SCHEME_CONTENT -> attach(context, store, listOf(uri))
+                                    "http", "https" -> field.edit {
+                                        val (from, to) = selection.min to selection.max
+                                        replace(from, to, uri.toString())
+                                        placeCursorBeforeCharAt(from + uri.toString().length)
+                                    }
+                                    else -> return@consume false
+                                }
                                 true
                             }
                         },
