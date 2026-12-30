@@ -83,9 +83,10 @@ __kr_line_ready() {
   # zsh has drawn by now what stands there already, such as a line that was put aside.
   local typed=$PREBUFFER$BUFFER
   # What was put aside is back. Where more is to be read already, such as the second line of what a
-  # phone sent, that would be added to it: so it comes back at the prompt after this one.
+  # phone sent, that would be added to it, and so would the rest of a loop that a phone sends line by
+  # line: so it comes back at the prompt after this one.
   if [[ -n $__kr_put && -n $BUFFER ]]; then
-    if (( PENDING )); then
+    if (( PENDING )) || [[ $CONTEXT != start ]]; then
       zle .push-line -n 1
     else
       typeset -g __kr_put=

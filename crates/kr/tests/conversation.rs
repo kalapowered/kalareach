@@ -2126,6 +2126,26 @@ async fn a_line_is_not_typed_behind_what_stands_at_the_prompt() {
         shell.back().await;
     }
 
+    // Nor does it come back in the middle of a line that goes on.
+    terminal.type_in(b"echo half-a".to_vec());
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    shell.say("echo in''side &&", Vec::new());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    shell.say("true", Vec::new());
+    wait("inside", || {
+        let inside = |item: Item| match item.what {
+            What::Ran { output, .. } => (plain(&output).trim() == "inside").then_some(()),
+            _ => None,
+        };
+        shell.items().into_iter().find_map(inside)
+    })
+    .await;
+    shell.back().await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    terminal.type_in(b"-word\r".to_vec());
+    assert_eq!(shell.done("echo half-a-word").await.output.trim(), "half-a-word");
+    shell.back().await;
+
     let nothing = match shell.name.as_str() {
         "zsh" => r"nothing() { :; }; zle -N nothing; bindkey -M emacs '\e[57999u' nothing",
         "fish" => r"bind \e\[57999u true",
