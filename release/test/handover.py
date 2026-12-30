@@ -138,13 +138,17 @@ def begin(number):
     """The computer as it is before everything is sent."""
     with contextlib.suppress(FileNotFoundError):
         os.remove(f"{HOME}/go")
-    type_line("busy", "sh ~/until-go.sh")
+    # It prints all the time, so nothing may wait for a pause before it is written down.
+    type_line("busy", "while [ ! -e ~/go ]; do printf .; sleep 0.2; done")
     for agent in AGENTS:
         desk = {
             "works": "do run sh ~/until-go.sh",
             "asks": f"do ask touch /dev/null; echo {number} >> ~/ran-{agent}-asks",
             "question": "do question Which fruit? Apple | Pear",
         }
+        for part in ("idle", "works"):
+            # A kill between a message's text and Enter leaves the text there, and the phone was told to look.
+            person.keys(f"{agent}-{part}", "-N", "120", "BSpace")
         for part, text in desk.items():
             one = Open.every[f"{agent}-{part}"]
             person.keys(one.name, "-l", text)
