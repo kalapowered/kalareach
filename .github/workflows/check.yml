@@ -58,18 +58,23 @@ jobs:
         run: cargo fmt --all --check
       - if: matrix.do == 'lint' || matrix.do == 'lint-and-unit-tests'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # A test that hangs ends its step, not only the job's time, so that the log stays and names it.
       # A test follows the account's own shell, which on a person's Mac is zsh.
       - if: runner.os == 'macOS'
         run: sudo chsh -s /bin/zsh "$USER"
       - if: matrix.do == 'test'
+        timeout-minutes: 15
         run: cargo test --workspace --locked --no-fail-fast
       - if: matrix.do == 'lint-and-unit-tests'
+        timeout-minutes: 15
         run: cargo test --workspace --locked --no-fail-fast --lib --bins
       - if: matrix.do == 'lint-and-unit-tests'
         run: cargo test --workspace --locked --no-fail-fast --doc
       - if: matrix.do == 'integration-tests'
+        timeout-minutes: 15
         run: cargo test --workspace --locked --no-fail-fast --test '[!m]*'
       - if: matrix.do == 'main-process-tests'
+        timeout-minutes: 15
         run: cargo test --workspace --locked --no-fail-fast --test 'm*'
 
   # The iPhone app is built here, on the Intel Mac, which GitHub has to give at once. `iphone` builds
