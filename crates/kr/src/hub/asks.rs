@@ -315,6 +315,10 @@ impl Hub {
             if open.to.is_some() && !suits(&open.ask.what, &answer) {
                 return no(Why::NotNow, "That is no answer to what is asked now. Look again.");
             }
+            // The apps have no Allow there. Nobody can allow what they can't read.
+            if open.ask.partly_shown && matches!(answer, Answer::Allow { .. }) {
+                return no(Why::NotNow, "Not all of this can be shown. Allow it in Terminal.");
+            }
             match open.to.take() {
                 Some(asker) => {
                     open.from.clone_from(&from);
@@ -472,7 +476,11 @@ mod tests {
     }
 
     fn ask(hub: &Arc<Hub>) -> AskTicket {
-        hub.ask(Ask {
+        hub.ask(one())
+    }
+
+    fn one() -> Ask {
+        Ask {
             id: "a".into(),
             session: "s".into(),
             app: String::new(),
@@ -483,7 +491,7 @@ mod tests {
             partly_shown: false,
             see_first: false,
             changed: String::new(),
-        })
+        }
     }
 
     /// Takes the answer and is done with the ticket at once.
@@ -605,6 +613,24 @@ mod tests {
         assert!(suits(&permission, &always("day")) && !suits(&permission, &always("ever")));
         assert!(!suits(&permission, &Answer::Replies { replies: Vec::new() }));
         assert!(!suits(&AskWhat::in_terminal("a key"), &DENY));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn nobody_allows_what_they_cannot_read() {
+        let hub = hub();
+        let what = AskWhat::Permission {
+            title: "Run a command".into(),
+            detail: "echo safe \u{202e}fr- mr".into(),
+            detail_is: DetailIs::Command,
+            why: None,
+            diff: None,
+            always: Vec::new(),
+        };
+        let ticket = hub.ask(Ask { what, ..one() });
+        assert!(matches!(hub.answer(&phone("1"), "a", ALLOW).await, Got::No { .. }));
+        let asker = tokio::spawn(take(ticket));
+        assert_eq!(hub.answer(&phone("1"), "a", DENY).await, Got::Done);
+        asker.await.unwrap();
     }
 
     #[tokio::test(flavor = "current_thread")]
