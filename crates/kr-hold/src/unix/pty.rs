@@ -230,6 +230,7 @@ pub fn shell(start: &Start, pty: &Pty) -> io::Result<Child> {
     let mut command = Command::new(&start.shell);
     command
         .arg0(name)
+        .args(&start.args)
         .env_clear()
         .envs(start.env.iter().filter(|(key, _)| !ours(key)).map(|(key, value)| (key, value)))
         .env("KR_SESSION", &start.session)

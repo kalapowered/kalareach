@@ -112,7 +112,8 @@ fn hold(start: Start) -> io::Result<()> {
     let state = State::new(size, due);
     let shell = child.id() as i32;
     let program = super::procs::program(shell);
-    let system = System { master: master.try_clone()?, tty: name.clone(), shell, program };
+    let (tty, shells) = (name.clone(), start.shells);
+    let system = System { master: master.try_clone()?, tty, shell, program, shells };
     let holder = Holder::new(state, Box::new(system), crate::random(), facts);
     let (told, tell) = pipe()?;
     holder.types(master.try_clone()?)?;
@@ -135,13 +136,18 @@ struct System {
     shell: i32,
     /// What the shell ran as when it started.
     program: Option<String>,
+    /// The names of shells.
+    shells: Vec<String>,
 }
 
 impl System {
     /// What the session started with still runs there, or a shell that was put in its place.
     fn is_shell(&self) -> bool {
-        super::procs::program(self.shell)
-            .is_some_and(|now| Some(&now) == self.program.as_ref() || is_shell(&now))
+        super::procs::program(self.shell).is_some_and(|now| {
+            // With or without a version.
+            let name = now.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == '-');
+            Some(&now) == self.program.as_ref() || self.shells.iter().any(|shell| shell == name)
+        })
     }
 }
 
@@ -222,16 +228,6 @@ impl Drop for Stopped {
         // SAFETY: takes no pointer.
         unsafe { libc::kill(self.0, libc::SIGCONT) };
     }
-}
-
-/// A shell under one of the usual names, with or without a version.
-fn is_shell(program: &str) -> bool {
-    const SHELLS: &[&str] = &[
-        "sh", "bash", "rbash", "zsh", "fish", "dash", "ash", "ksh", "mksh", "tcsh", "csh", "nu",
-        "pwsh", "elvish",
-    ];
-    let name = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == '-');
-    SHELLS.contains(&name)
 }
 
 fn accept(holder: &Arc<Holder>, listener: UnixListener) -> io::Result<()> {

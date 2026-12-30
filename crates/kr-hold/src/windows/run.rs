@@ -16,7 +16,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
@@ -98,7 +98,7 @@ fn hold(start: Start) -> io::Result<()> {
     let last = Arc::new(AtomicU64::new(holder::now()));
     let (code, ended) = mpsc::channel();
     watch(&holder, console, shell, closed, last.clone(), code)?;
-    let title = ShellTitle::of(&start.shell);
+    let title = ShellTitle::of(&start);
     read(&holder, printed, title, last, ended)?;
 
     say("ok");
@@ -117,22 +117,7 @@ fn shell(console: &Pseudoconsole, start: &Start) -> io::Result<(OwnedHandle, u32
     let mut env: Vec<(OsString, OsString)> =
         start.env.iter().filter(|(name, _)| !ours(name)).cloned().collect();
     env.push(("KR_SESSION".into(), start.session.clone().into()));
-    let name = start.shell.file_stem().map(OsStr::to_ascii_lowercase);
-    let name = name.as_deref().and_then(OsStr::to_str).unwrap_or_default();
-    let args: &[&OsStr] = match name {
-        // PowerShell would greet the person again in the same window.
-        "pwsh" | "powershell" => &[OsStr::new("-NoLogo")],
-        // Git Bash, whose windows are login shells. Its profile would go to the home folder.
-        "bash" if start.login => {
-            env.push(("CHERE_INVOKING".into(), "1".into()));
-            &[OsStr::new("--login"), OsStr::new("-i")]
-        }
-        "cmd" => {
-            mark_prompts(&mut env, &start.session);
-            &[]
-        }
-        _ => &[],
-    };
+    let args: Vec<&OsStr> = start.args.iter().map(OsString::as_os_str).collect();
     // The folder may be gone. A shell in the wrong folder beats no shell.
     let home = start.var("USERPROFILE").map(PathBuf::from);
     let folder = [Some(start.folder.clone()), home]
@@ -140,22 +125,7 @@ fn shell(console: &Pseudoconsole, start: &Start) -> io::Result<(OwnedHandle, u32
         .flatten()
         .find(|folder| folder.is_dir())
         .unwrap_or_else(|| r"C:\".into());
-    console.spawn(&start.shell, args, &env, &folder)
-}
-
-/// cmd draws its prompt from `PROMPT`, so that says where a prompt starts and ends (OSC 133 A and
-/// B), around what the person has there. cmd can't say when a command starts.
-fn mark_prompts(env: &mut Vec<(OsString, OsString)>, session: &str) {
-    const MARK: &str = "$E]133;A;aid=";
-    const END: &str = "$E]133;B;aid=";
-    let at = env.iter().position(|(name, _)| name.eq_ignore_ascii_case("PROMPT"));
-    let own = at.map(|at| env.remove(at).1);
-    let own = own.as_deref().and_then(OsStr::to_str).unwrap_or("$P$G");
-    // Inherited from a session, the marks of that one are around it.
-    let marked = own.strip_prefix(MARK).and_then(|rest| rest.split_once(r"$E\"));
-    let own = marked.map_or(own, |(_, rest)| rest.rsplit_once(END).map_or(rest, |(own, _)| own));
-    let marked = format!(r"{MARK}{session}$E\{own}{END}{session};said=no$E\");
-    env.push(("PROMPT".into(), marked.into()));
+    console.spawn(&start.shell, &args, &env, &folder)
 }
 
 struct System {
@@ -355,26 +325,27 @@ fn read(
     .map(drop)
 }
 
-/// The titles that name the window after the shell's file. The pseudoconsole starts with one, and
-/// PowerShell puts it back after every program that it runs. The first is left out, so that the
-/// window keeps the title it had; the later ones say the shell's name instead of its path.
+/// The titles that name the window after the shell's file. The pseudoconsole starts with one, and a
+/// shell may put it back after every program that it runs. The first is left out, so that the window
+/// keeps the title it had; the later ones say the shell's name instead of its path.
 struct ShellTitle {
     file: String,
-    name: &'static str,
+    /// Without one the titles stay as they are.
+    name: Option<String>,
     /// Whether the first one has passed.
     started: bool,
 }
 
 impl ShellTitle {
-    fn of(shell: &Path) -> ShellTitle {
-        let file = shell.file_name().map(|name| name.to_string_lossy().to_lowercase());
-        let file = file.unwrap_or_default();
-        let name = if file == "cmd.exe" { "Command Prompt" } else { "PowerShell" };
+    fn of(start: &Start) -> ShellTitle {
+        let file = start.shell.file_name().map(|name| name.to_string_lossy().to_lowercase());
+        let (file, name) = (file.unwrap_or_default(), start.title.clone());
         ShellTitle { file, name, started: false }
     }
 
     fn rewrite<'a>(&mut self, bytes: &'a [u8]) -> Cow<'a, [u8]> {
         const OPEN: &[u8] = b"\x1b]0;";
+        let Some(name) = &self.name else { return Cow::Borrowed(bytes) };
         let mut out = Vec::new();
         let (mut done, mut at) = (0, 0);
         while let Some(from) = bytes[at..].windows(OPEN.len()).position(|part| part == OPEN) {
@@ -388,7 +359,7 @@ impl ShellTitle {
             out.extend_from_slice(&bytes[done..from]);
             if std::mem::replace(&mut self.started, true) {
                 out.extend_from_slice(OPEN);
-                out.extend_from_slice(self.name.as_bytes());
+                out.extend_from_slice(name.as_bytes());
                 out.push(7);
             }
             done = at;
@@ -430,8 +401,8 @@ fn quiet() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{ESCAPE, Keys, ShellTitle};
+    use crate::Start;
     use std::io::Write as _;
-    use std::path::Path;
 
     #[test]
     fn a_lone_escape_goes_in_as_a_key_and_anything_else_as_it_is() {
@@ -444,13 +415,16 @@ mod tests {
 
     #[test]
     fn a_title_that_is_the_shells_path_is_left_out_and_then_named() {
-        let mut title = ShellTitle::of(Path::new(r"C:\Windows\System32\cmd.exe"));
-        let out = title.rewrite(b"a\x1b]0;C:\\WINDOWS\\SYSTEM32\\cmd.exe\x07b");
+        let title = |shell: &str, name: &str| {
+            let (shell, title) = (shell.into(), Some(name.to_owned()));
+            ShellTitle::of(&Start { shell, title, ..Start::default() })
+        };
+        let mut cmd = title(r"C:\Windows\System32\cmd.exe", "Command Prompt");
+        let out = cmd.rewrite(b"a\x1b]0;C:\\WINDOWS\\SYSTEM32\\cmd.exe\x07b");
         assert_eq!(&*out, b"ab");
         let later = b"c\x1b]0;C:\\Windows\\System32\\cmd.exe\x07d\x1b]0;my own\x07";
-        assert_eq!(&*title.rewrite(later), b"c\x1b]0;Command Prompt\x07d\x1b]0;my own\x07");
-        let mut title = ShellTitle::of(Path::new("pwsh.exe"));
+        assert_eq!(&*cmd.rewrite(later), b"c\x1b]0;Command Prompt\x07d\x1b]0;my own\x07");
         let mine = b"\x1b]0;my own\x07";
-        assert_eq!(&*title.rewrite(mine), mine);
+        assert_eq!(&*title("pwsh.exe", "PowerShell").rewrite(mine), mine);
     }
 }

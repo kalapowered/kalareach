@@ -437,6 +437,17 @@ fn a_question_after_a_stop_gets_its_answer_although_half_a_line_stood_there() {
 }
 
 #[test]
+fn a_shell_gets_its_words_and_another_one_may_take_its_place() {
+    let session = Session::start_as("words", |start| {
+        start.args = vec!["-c".into(), "echo wo''rds; exec cat".into()];
+        start.shells = vec!["cat".into()];
+    });
+    session.attach("one").until("words\r\n");
+    let mut main = Conn::connect(&session.socket, "test", false).unwrap();
+    until("cat counts as a shell", || main.info().unwrap().alone);
+}
+
+#[test]
 fn two_type_at_once_and_what_is_sent_twice_is_typed_once() {
     let session = Session::start("typing");
     let mut one = session.attach("one");

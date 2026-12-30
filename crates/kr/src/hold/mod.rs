@@ -5,8 +5,10 @@
 //! runtime because it must work with every later version of `kr`.
 //!
 //! - `client.rs`: how the main process talks to a holder.
+//! - `shell.rs`: what a holder has to be told about its shell.
 
 mod client;
+mod shell;
 #[cfg_attr(windows, path = "windows.rs")]
 #[cfg_attr(unix, path = "unix.rs")]
 mod transport;
@@ -25,6 +27,7 @@ pub fn start(start: &Start) -> io::Result<Started> {
     load_plugin(&mut start.env);
     #[cfg(windows)]
     shims_first(&mut start.env);
+    shell::describe(&mut start);
     kr_hold::start(&start)
 }
 

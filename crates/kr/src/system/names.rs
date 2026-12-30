@@ -19,27 +19,29 @@ const PACKAGES: &[(&str, &str)] = &[
     ("@sourcegraph/amp", "amp"),
 ];
 
-/// A shell, by the name of what runs. A program that took a shell's place with `exec` is none.
+/// Shells, by the name of what runs. A program that took a shell's place with `exec` is none.
+pub const SHELLS: &[&str] = &[
+    "sh",
+    "bash",
+    "rbash",
+    "zsh",
+    "fish",
+    "dash",
+    "ash",
+    "ksh",
+    "mksh",
+    "csh",
+    "tcsh",
+    "nu",
+    "xonsh",
+    "elvish",
+    "pwsh",
+    "powershell",
+    "cmd",
+    "busybox",
+];
+
 pub fn shell(name: &str) -> bool {
-    const SHELLS: &[&str] = &[
-        "sh",
-        "bash",
-        "zsh",
-        "fish",
-        "dash",
-        "ash",
-        "ksh",
-        "mksh",
-        "csh",
-        "tcsh",
-        "nu",
-        "xonsh",
-        "elvish",
-        "pwsh",
-        "powershell",
-        "cmd",
-        "busybox",
-    ];
     SHELLS.contains(&name)
 }
 

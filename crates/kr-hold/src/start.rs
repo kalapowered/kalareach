@@ -20,6 +20,16 @@ pub struct Start {
     pub shell: PathBuf,
     /// Run it as a login shell.
     pub login: bool,
+    /// What the shell is started with.
+    #[serde(with = "os::list")]
+    pub args: Vec<OsString>,
+    /// Names of programs that are shells. `exec` can put another program where the shell was, and
+    /// only a shell there still counts as one.
+    pub shells: Vec<String>,
+    /// Windows: what the title says in place of the shell's file, whose path the pseudoconsole puts
+    /// there. The first time it is left out, so that the window keeps the title it had. Without
+    /// this, the path stays.
+    pub title: Option<String>,
     #[serde(with = "os::one")]
     pub folder: PathBuf,
     /// The whole environment of the shell. The holder only adds `KR_SESSION` and `KR_TTY`.
@@ -121,6 +131,20 @@ mod os {
             from: D,
         ) -> Result<T, D::Error> {
             Ok(Text::deserialize(from)?.into_os().into())
+        }
+    }
+
+    pub mod list {
+        use super::Text;
+        use serde::{Deserialize, Deserializer, Serializer};
+        use std::ffi::OsString;
+
+        pub fn serialize<S: Serializer>(all: &[OsString], to: S) -> Result<S::Ok, S::Error> {
+            to.collect_seq(all.iter().map(|one| Text::of(one)))
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<OsString>, D::Error> {
+            Ok(Vec::<Text>::deserialize(from)?.into_iter().map(Text::into_os).collect())
         }
     }
 
