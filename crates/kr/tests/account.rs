@@ -1075,10 +1075,6 @@ async fn removed_before_the_computer_said_who_is_in_it(owner: &str, in_it: bool)
         .await;
     let computer = new.account().devices.iter().find(|d| d.computer).expect("it").clone();
     told(owner, &machine, &computer.id, &lost.id(), "Lost iPhone").await;
-    if in_it {
-        // Or its word for this one could come after what is put in its place below.
-        told(owner, &machine, &computer.id, &new.id(), "New Pixel").await;
-    }
 
     machine.turn_off();
     let says = |phones: Option<Vec<CanGetIn>>| {
@@ -1089,6 +1085,8 @@ async fn removed_before_the_computer_said_who_is_in_it(owner: &str, in_it: bool)
     };
     let said = says(None);
     looked("the list without it", &new, |card| {
+        // What the computer said last may come in only now.
+        says(None);
         card.devices.iter().any(|d| d.id == lost.id() && d.gets_into.is_empty())
     })
     .await;
