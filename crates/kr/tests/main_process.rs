@@ -1636,6 +1636,55 @@ fn a_message_that_waits_behind_a_question_does_not_run_after_stop() {
     until("it is held after a restart too", held);
 }
 
+/// A command in the background has ended while Claude Code worked. The Esc of Stop makes it begin a
+/// turn for that, which Stop ends too. At rest no Esc follows: two open a list there, in which the
+/// next key can take back what Claude Code has done.
+#[test]
+fn stop_ends_the_turn_for_a_background_command_and_presses_nothing_at_rest() {
+    let script = r#"
+        stty raw -echo
+        rule=$(printf '─%.0s' {1..40})
+        prompt() { printf '\e[H\e[2J%s\r\n❯\r\n%s\r\n  manual mode on%s\r\n' "$rule" "$rule" "$1"; }
+        prompt ' · esc to interrupt'
+        while key=$(dd bs=1 count=1 2>/dev/null | od -An -tx1 | tr -d ' ') && [ -n "$key" ]; do
+            printf '%s ' "$key" >> keys
+            case $key$ran in
+                1b) ran=1; cat news >> ../conversation.jsonl ;;
+                1b1) ran=2; cat stopped >> ../conversation.jsonl; prompt '' ;;
+            esac
+        done
+    "#;
+    let (claude, _main) = StandIn::run("news", script, &[asked("u1", "Build it")]);
+    let prompted = |text: &str| {
+        let pid = std::process::id().to_string();
+        claude
+            .hook(json!({ "hook_event_name": "UserPromptSubmit", "prompt": text, "kr_pid": pid }));
+    };
+    let work = PathBuf::from(claude.home.work());
+    let news = "<task-notification>\n<summary>It has ended</summary>\n</task-notification>";
+    let stopped = |uuid: &str| asked(uuid, "[Request interrupted by user]");
+    let after = format!("{}\n{}\n", stopped("u2"), asked("u3", news));
+    std::fs::write(work.join("news"), after).unwrap();
+    std::fs::write(work.join("stopped"), format!("{}\n", stopped("u4"))).unwrap();
+    // A subagent keeps it busy, also at rest.
+    claude.says_it_is("busy");
+    prompted("Build it");
+    until("it works", || claude.works() == (true, true));
+
+    let keys = || std::fs::read_to_string(work.join("keys")).unwrap_or_default();
+    let front = status(&claude.home)[0]["session"]["front"].clone();
+    let stop = json!({ "do": "run", "session": claude.id, "front": front,
+                       "command": "claude/stop" });
+    std::thread::scope(|scope| {
+        let tapped = scope.spawn(|| call(&claude.home, stop, Some("stop")));
+        until("Stop has begun", || keys().starts_with("1b"));
+        (0..3).for_each(|_| prompted(news));
+        assert_eq!(tapped.join().unwrap()["got"], "done");
+    });
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(keys().trim(), "1b 1b");
+}
+
 /// A long reply has no hooks before its end, so only what Claude Code says below its prompt tells
 /// that it works. What it writes down about itself is busy too while only a subagent works.
 #[test]

@@ -172,6 +172,24 @@ async fn take_back(
     Ok(None)
 }
 
+/// Whether there is something for an Esc to end. At rest two of them open the list of what to go
+/// back to, so only a person's first may go where that isn't sure. What just began takes a moment
+/// to show.
+async fn has_work(screen: &Screen, me: &Follower, first: bool) -> bool {
+    let until = Instant::now() + CLOSES;
+    loop {
+        let now = look(me).await;
+        let unsure = first && (!now.rests || !screen::input(&screen.rows()));
+        if now.works || now.begun.is_some() || unsure {
+            return true;
+        }
+        if Instant::now() > until {
+            return false;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// What an Esc came to.
 enum After {
     Rests,
@@ -180,13 +198,13 @@ enum After {
     GoesOn,
 }
 
-/// `over`: something stood over the prompt. `left`: how many messages had left the queue before.
-/// `was`: what stood in the box.
+/// `over`: something stood over the prompt. `before`: how things were. `was`: what stood in the
+/// box.
 async fn after_esc(
     screen: &Screen,
     me: &Follower,
     over: bool,
-    left: usize,
+    before: &Waiting,
     was: Option<&str>,
 ) -> After {
     let pressed = Instant::now();
@@ -194,11 +212,14 @@ async fn after_esc(
         sleep(Duration::from_millis(50)).await;
         let now = look(me).await;
         let back = now.begun.as_ref().and_then(|last| in_box(screen, last, was));
-        if back.is_some() || !now.works && now.queued.is_empty() && now.begun.is_none() {
+        // The next turn: for what waited, or because work in the background has ended.
+        let unasked = now.unasked > before.unasked;
+        let quiet = !now.works && now.queued.is_empty() && now.begun.is_none() && !unasked;
+        if back.is_some() || quiet {
             return After::Rests;
         }
         let since = pressed.elapsed();
-        if now.left > left && since > BEGINS {
+        if (now.left > before.left || unasked) && since > BEGINS {
             return After::Again;
         }
         if since > CLOSES && !now.works {
@@ -245,11 +266,11 @@ async fn stop_all(
     // An app from before shows a held message as one that waits, with no way to send it.
     let holds = cx.shows_held();
     let mut now = waiting(me).await;
-    // Claude Code takes what still waits after an Esc, one after another or all at once. Stopped
-    // again before it has answered, it puts the words back into the box. Each Esc has a reason:
-    // two of them at rest open the list of what to go back to.
-    let mut most = now.queued.len() + 3;
-    let (mut boxed, mut aside, mut up) = (None, false, true);
+    // Claude Code takes what still waits after an Esc, one after another or all at once, also the
+    // news of what ended in the background. Stopped again before it has answered, it puts a
+    // person's words back into the box.
+    let mut most = now.queued.len() + 5;
+    let (mut boxed, mut aside, mut up, mut first) = (None, false, true, by != By::Itself);
     let stopped = loop {
         // The person has said something meanwhile, and that turn is theirs.
         if by == By::Itself && !now.halted {
@@ -279,11 +300,14 @@ async fn stop_all(
                 now = look(me).await;
             }
         }
-        if !screen.type_in(cx, ESC).await? {
-            break Stopped::Gone;
-        }
-        most -= 1;
-        let after = after_esc(screen, me, over, now.left, was.as_deref()).await;
+        // As a key it goes where the person sends it.
+        let key = first && by == By::Key;
+        let after = match key || has_work(screen, me, first).await {
+            false => After::Rests,
+            true if !screen.type_in(cx, ESC).await? => break Stopped::Gone,
+            true => after_esc(screen, me, over, &now, was.as_deref()).await,
+        };
+        (first, most) = (false, most - 1);
         now = look(me).await;
         match after {
             After::Again if most > 0 => {}

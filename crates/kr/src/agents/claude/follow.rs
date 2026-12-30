@@ -180,8 +180,12 @@ pub struct Waiting {
     pub begun: Option<String>,
     /// How many have left the queue since Stop.
     pub left: usize,
+    /// How many turns have begun that nobody asked for.
+    pub unasked: usize,
     /// Claude Code works, as far as it writes that down.
     pub works: bool,
+    /// Nothing at all says that it works. Neither is so while that isn't sure.
+    pub rests: bool,
     /// The person stopped Claude Code and has said nothing since.
     pub halted: bool,
 }
@@ -363,6 +367,11 @@ pub struct Follow {
     pub(super) keyboard: Arc<tokio::sync::Mutex<()>>,
     /// The name of its folder, if it has a terminal of its own: see [`super::behind`].
     pub(super) behind: Option<String>,
+}
+
+/// Somebody's words stand in the prompt.
+fn half_typed(rows: &[String]) -> bool {
+    screen::prompt(rows).is_some_and(|held| !say::empty(&held))
 }
 
 /// The person said something. A conversation that `/clear` began has only that at first.
@@ -973,9 +982,12 @@ impl Follow {
             _ if in_view => self.runs(),
             status => begun.is_some() || status == Some(true) && self.reading.turn,
         };
+        let silent = in_view && !self.summarising && !say::turns(&rows);
+        let rests = silent && (self.status() == Some(false) || !works && !half_typed(&rows));
+        let unasked = self.reading.unasked;
         let left = self.taking.as_ref().map_or(0, |taking| taking.left);
         let queued = self.reading.waiting();
-        Waiting { queued, coming, keeps, begun, left, works, halted: self.halted }
+        Waiting { queued, coming, keeps, begun, left, unasked, works, rests, halted: self.halted }
     }
 
     /// Whether Claude Code writes down that it is busy. It does that too while only a subagent
@@ -986,12 +998,12 @@ impl Follow {
     }
 
     /// Whether it says below its prompt that a turn runs. A subagent in the background is none.
-    /// With a half line in the prompt it doesn't say so, and only what it writes down tells.
+    /// With a half line in the prompt it doesn't say so, and only what it writes down tells, as
+    /// long as nothing else keeps it busy.
     pub(super) fn runs(&self) -> bool {
         let rows = self.screen.rows();
-        let draft = screen::prompt(&rows).is_some_and(|held| !say::empty(&held));
-        let asked = self.reading.turn && !self.reading.answered;
-        say::turns(&rows) || draft && asked && self.status() == Some(true)
+        let asked = self.reading.turn && !self.reading.answered && !self.reading.is_in_background();
+        say::turns(&rows) || half_typed(&rows) && asked && self.status() == Some(true)
     }
 
     /// Stop is done.

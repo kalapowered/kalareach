@@ -131,6 +131,8 @@ pub struct Reading {
     /// No person asked for the newest turn: work in the background has ended, or another agent
     /// said something.
     pub news: bool,
+    /// How many turns nobody asked for.
+    pub unasked: usize,
     /// The person has said something in this conversation.
     pub talked: bool,
     /// Claude has given its answer. Hooks may still run before the turn is over.
@@ -269,8 +271,7 @@ impl Reading {
     fn said(&mut self, text: &str, id: &str, at: u64, out: &mut Vec<Entry>) {
         let text = text.trim();
         if text.starts_with("<task-notification>") {
-            self.begins();
-            self.news = true;
+            self.begins_unasked();
             return self.background_ended(text, at, out);
         }
         if text.starts_with("<local-command-stdout>") {
@@ -280,8 +281,7 @@ impl Reading {
             return self.shell_printed(text, out);
         }
         if text.starts_with("<agent-message ") {
-            self.begins();
-            self.news = true;
+            self.begins_unasked();
         }
         if text.is_empty() || ITS_OWN.iter().any(|own| text.starts_with(own)) {
             return;
@@ -327,6 +327,17 @@ impl Reading {
         self.turn = true;
         self.answered = false;
         self.news = false;
+    }
+
+    fn begins_unasked(&mut self) {
+        self.begins();
+        self.news = true;
+        self.unasked += 1;
+    }
+
+    /// Whether work goes on in the background.
+    pub fn is_in_background(&self) -> bool {
+        !self.background.is_empty()
     }
 
     /// The message of a phone's that a record with these words is.
