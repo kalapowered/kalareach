@@ -1747,17 +1747,30 @@ def killed_midway(r):
             found = subprocess.run(["pwsh" if shutil.which("pwsh") else "powershell", "-NoProfile",
                                     "-Command", newest], capture_output=True, text=True)
             return int(found.stdout) if found.stdout.strip() else None
+
+        def about(pid):
+            """Its name, then its state, parent, group, session, terminal and the group in front."""
+            with open(f"/proc/{pid}/stat") as file:
+                stat = file.read()
+            name = stat[stat.index("(") + 1:stat.rindex(")")]
+            return name, *stat[stat.rindex(")") + 2:].split()
+
+        def is_ours(pid):
+            """Claude Code's own service gives terminals to others by the same name."""
+            while pid != "0":
+                with open(f"/proc/{pid}/cmdline") as file:
+                    if file.read().startswith(r.scratch):
+                        return True
+                pid = about(pid)[2]
+            return False
+
         for pid in filter(str.isdigit, os.listdir("/proc")):
             try:
-                with open(f"/proc/{pid}/stat") as file:
-                    stat = file.read()
+                name, _, _, group, _, terminal, front, *_ = about(pid)
+                if name == "claude" and terminal != "0" and group == front and is_ours(pid):
+                    return int(pid)
             except OSError:
                 continue
-            # After the name: state, parent, group, session, terminal, group in front.
-            fields = stat[stat.rindex(")") + 2:].split()
-            name = stat[stat.index("(") + 1:stat.rindex(")")]
-            if name == "claude" and fields[4] != "0" and fields[2] == fields[5]:
-                return int(pid)
 
     history = os.path.join(r.scratch, "history.txt")
     cut = 0
