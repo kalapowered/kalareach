@@ -59,14 +59,15 @@ fun NotificationOffer(model: AppModel) {
         done()
         PushSetup.refresh(context, model)
     }
-    // Where nothing can arrive, the offer would be a promise: say so instead, and switch nothing.
+    // Where no computer's notification can arrive, the offer would be a promise: say so instead. The
+    // permission is still asked for, as the app says by itself when what was sent didn't get through.
     val never = remember { PushSetup.impossible(context) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         done()
         PushSetup.refresh(context, model)
     }
     // Open in full: with large text half a screen would hide the way to say no.
-    KalaSheet(onDismiss = { if (never == null) notNow() else done() }, state = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    KalaSheet(onDismiss = ::notNow, state = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(
             Modifier.navigationBarsPadding().fillMaxWidth().padding(horizontal = Space.page).testTag("notification-offer"),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -87,10 +88,6 @@ fun NotificationOffer(model: AppModel) {
                     never ?: stringResource(R.string.notify_why), Modifier.padding(top = Space.xs, bottom = Space.l),
                     style = Type.body, color = p.inkSecond, textAlign = TextAlign.Center,
                 )
-            }
-            if (never != null) {
-                KalaButton(stringResource(R.string.ok), ::done, Modifier.fillMaxWidth().padding(bottom = Space.s))
-                return@Column
             }
             KalaButton(stringResource(R.string.allow_notifications), {
                 if (Build.VERSION.SDK_INT >= 33) {

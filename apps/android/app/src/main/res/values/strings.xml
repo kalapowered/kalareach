@@ -151,8 +151,8 @@
     <string name="push_waiting_note">Open KalaReach while that computer is on.</string>
     <string name="no_push_address">Google couldn’t set up notifications on this phone.</string>
     <string name="notify_never">No notifications on this phone</string>
-    <string name="push_no_play_services">This phone has no Google Play services, so notifications can’t reach it. Open KalaReach to see what waits for you.</string>
-    <string name="push_not_built">This build of KalaReach can’t receive notifications. Open it to see what waits for you.</string>
+    <string name="push_no_play_services">This phone has no Google Play services, so your computers’ notifications can’t reach it. Open KalaReach to see what waits for you. With notifications on, it still says when something you sent didn’t get through.</string>
+    <string name="push_not_built">This build of KalaReach can’t receive your computers’ notifications. Open it to see what waits for you. With notifications on, it still says when something you sent didn’t get through.</string>
     <string name="maker_title">Let KalaReach start by itself</string>
     <string name="maker_note">This phone may stop it in the background, and then notifications stay away. Allow it to start by itself and lift its battery limit.</string>
     <string name="notify_title">Answer from your lock screen</string>
