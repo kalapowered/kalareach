@@ -2378,8 +2378,7 @@ impl Task {
         }
         // An agent may have ended while no main process was there, and what waited for it with it.
         // One that is only suspended still has what it took.
-        let left = self.resume.is_some() || self.cx.hub.plugins.has_left(&self.cx.session);
-        if kept.is_some() && !as_before && left {
+        if kept.is_some() && !as_before {
             for id in self
                 .cx
                 .hub
@@ -2815,15 +2814,14 @@ impl Task {
         let gone = program.is_some() && !one_program(&program, &self.program)
             || drew != self.another_draws();
         // One that somebody at the desk has just started isn't what a phone's words for the prompt
-        // are for. One that a phone's own words started is.
+        // are for. One that a phone's own words started is. A key that is still to come is one from
+        // before the clock went back.
         let desks = program.is_none()
             && self.program.is_some()
-            && self
-                .cx
-                .hold
-                .info()
-                .await
-                .is_ok_and(|info| info.desk.typed > self.cx.hub.phone_typed(&self.cx.session));
+            && self.cx.hold.info().await.is_ok_and(|info| {
+                let phone = self.cx.hub.phone_typed(&self.cx.session);
+                (phone + 1..=now()).contains(&info.desk.typed)
+            });
         let taken = desks || !over && self.over.is_some();
         // Stop is for the command line, not for one program of it: a loop brings another one in
         // front all the time, and Ctrl-C ends the line whichever of them it finds.

@@ -222,11 +222,6 @@ impl Plugins {
         lock(&self.left).extend(left.into_iter().map(|left| (session.to_owned(), left)));
     }
 
-    /// Whether something is left there for a process that wasn't heard of since.
-    pub fn has_left(&self, session: &str) -> bool {
-        lock(&self.left).iter().any(|(of, _)| of == session)
-    }
-
     fn take_left(
         &self,
         session: &str,
