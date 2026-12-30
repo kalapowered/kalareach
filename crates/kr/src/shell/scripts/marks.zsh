@@ -3,10 +3,10 @@
 # shell is in (OSC 7), so that the phone can follow. Nothing that you see changes.
 
 (( ${+__kr_marks} )) && return 0
-typeset -g __kr_marks=1 __kr_ran=0 __kr_pwd= __kr_esc_was=
+typeset -g __kr_marks=1 __kr_ran=0 __kr_pwd= __kr_esc_was= __kr_spelt=
 # A shell started inside this one finds it set, and hands nothing over as the session's own.
 [[ ${KR_SHELL-} == $KR_SESSION:* ]] || export KR_SHELL=$KR_SESSION:$$
-typeset -ga __kr_kept=() __kr_spelling=()
+typeset -ga __kr_kept=()
 
 # The bytes of $1 as they go into a URL, in REPLY.
 __kr_encode() {
@@ -100,19 +100,19 @@ __kr_path() {
 __kr_aside() {
   zle -K main
   [[ -z $PREBUFFER$BUFFER ]] || zle push-input
-  local name
-  for name in correct correct_all; do
-    [[ ! -o $name ]] || __kr_spelling+=($name)
-  done
-  unsetopt correct correct_all
+  if [[ -z $__kr_spelt && ( -o correct || -o correct_all ) ]]; then
+    typeset -g __kr_spelt=1 __kr_words=${CORRECT_IGNORE-} __kr_files=${CORRECT_IGNORE_FILE-}
+    typeset -g CORRECT_IGNORE='*' CORRECT_IGNORE_FILE='*'
+  fi
   print -n "\e]133;S;aid=$KR_SESSION\a" >$TTY
 }
 
 # Before what was typed runs, which may set these itself.
 __kr_spells() {
-  [[ -n ${__kr_spelling[@]} ]] || return 0
-  setopt "${__kr_spelling[@]}"
-  typeset -ga __kr_spelling=()
+  [[ -n $__kr_spelt ]] || return 0
+  typeset -g __kr_spelt= CORRECT_IGNORE=$__kr_words CORRECT_IGNORE_FILE=$__kr_files
+  [[ -n $__kr_words ]] || unset CORRECT_IGNORE
+  [[ -n $__kr_files ]] || unset CORRECT_IGNORE_FILE
 }
 
 # With the usual keys, a lone Esc waits for the key after it. When that is the phone's, its first byte
