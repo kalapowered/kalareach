@@ -263,10 +263,9 @@ class Screens: XCTestCase {
         tap("allow")
         // While "Allowed" stands, it stands beside Deny. The card goes soon after.
         Thread.sleep(forTimeInterval: 0.3)
-        let deny = app.buttons["deny"]
-        if deny.exists {
-            XCTAssertEqual(app.buttons["allow"].frame.midY, deny.frame.midY, accuracy: 1)
-        }
+        let (allow, deny) = (app.buttons["allow"].frame.midY, app.buttons["deny"].frame.midY)
+        // A button that went with its card has no place.
+        if allow.isFinite, deny.isFinite { XCTAssertEqual(allow, deny, accuracy: 1) }
         shot("23-allowed")
         XCTAssertTrue(exists("stop"))
         shot("24-working")
