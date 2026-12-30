@@ -44,6 +44,12 @@ fun AppModel.offerIfNew() {
         return
     }
     if (accountShown) return
+    // Found out while nobody was looking: it can't wait for somebody to open the account page.
+    if (account.warning != null && !warned) {
+        warned = true
+        go(Go.Account)
+        return
+    }
     val new = account.devices.filter {
         !it.here && (it.computer || (it.newer && it.getsInto.isEmpty())) && !it.heldBack &&
             it.id !in prefs.declined && it.id !in offeredNow

@@ -112,6 +112,8 @@ final class AppModel {
     @ObservationIgnored var askUp = false
     /// The account page, from the first screen.
     var accountSheet = false
+    /// The account's warning has brought its page up, since the app opened.
+    @ObservationIgnored var warned = false
     /// New things on the account that the person said "Not now" to.
     var declined = Set(UserDefaults.standard.stringArray(forKey: AppModel.declinedKey) ?? [])
 

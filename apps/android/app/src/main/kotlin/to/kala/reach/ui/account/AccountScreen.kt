@@ -24,6 +24,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,6 +77,11 @@ fun AccountScreen(model: AppModel) {
     // The address of a full account that the code was right for.
     var full by rememberSaveable { mutableStateOf<String?>(null) }
     val account = model.account
+
+    // Seen here, so it doesn't bring the page up again.
+    LaunchedEffect(account.warning) {
+        if (account.warning != null) model.warned = true
+    }
 
     DisposableEffect(Unit) {
         model.accountShown = true
@@ -131,19 +137,34 @@ fun AccountScreen(model: AppModel) {
                     HowCut.COMING -> R.string.still_in
                     HowCut.OFF -> R.string.still_in_off
                     HowCut.BY_HAND -> R.string.cut_off_by_hand
-                    HowCut.AGAIN -> R.string.paired_again
+                    HowCut.AGAIN -> R.string.still_lets_in
                 }
-                Text(
-                    stringResource(line, left.computer, left.phone),
-                    Modifier.padding(horizontal = Space.page, vertical = Space.s),
-                    style = Type.secondary, color = if (left.how == HowCut.BY_HAND) p.danger else p.inkSecond,
-                )
+                Column(Modifier.padding(horizontal = Space.page, vertical = Space.s)) {
+                    Text(
+                        stringResource(line, left.computer, left.phone),
+                        style = Type.secondary, color = if (left.how == HowCut.BY_HAND) p.danger else p.inkSecond,
+                    )
+                    if (left.how == HowCut.AGAIN) {
+                        TextAction(stringResource(R.string.hide_this), { model.core.hideWaiting(left) })
+                    }
+                }
             }
             item {
                 Text(
                     stringResource(R.string.account),
                     Modifier.padding(horizontal = Space.page).semantics { heading() }, style = Type.pageTitle,
                 )
+            }
+            account.warning?.let { words ->
+                item {
+                    Column(Modifier.padding(horizontal = Space.page, vertical = Space.s)) {
+                        Text(words, style = Type.body, color = p.danger)
+                        TextAction(stringResource(R.string.hide_this), {
+                            model.core.dismissWarning()
+                            model.warned = false
+                        })
+                    }
+                }
             }
             val address = account.email
             if (address == null) {

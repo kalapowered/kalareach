@@ -48,6 +48,12 @@ extension AppModel {
             join = JoinRequest(kind: .letIn)
             return
         }
+        // Found out while nobody was looking: it can't wait for somebody to open the account page.
+        if account.warning != nil, !warned {
+            warned = true
+            accountSheet = true
+            return
+        }
         // Not right after pairing either: the offer of notifications comes first then.
         guard !justPaired, !typing, !asksToShow.contains(where: { !hasCard($0) }) else { return }
         let new = account.devices.filter {

@@ -178,6 +178,10 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
 
     override suspend fun rejectLetIn() = signOut()
 
+    override fun dismissWarning() = nowAccount(account.copy(warning = null))
+
+    override fun hideWaiting(line: Waiting) = nowAccount(account.copy(waiting = account.waiting - line))
+
     /**
      * Shows numbers, three for a computer and six for a new phone, and says yes a moment after one is
      * tapped. A phone that waits shows one, and is let in a moment later.

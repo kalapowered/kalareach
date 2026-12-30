@@ -20,6 +20,16 @@ struct AccountView: View {
 
     var body: some View {
         List {
+            if let warning = model.account.warning {
+                Section {
+                    Label(warning, systemImage: "exclamationmark.triangle")
+                    Button("Hide this") {
+                        model.core.dismissWarning()
+                        model.warned = false
+                    }
+                    .accessibilityIdentifier("hide-warning")
+                }
+            }
             if let address = model.account.email {
                 signedIn(address)
             } else {
@@ -34,6 +44,10 @@ struct AccountView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $join) { request in
             JoinSheet(request: request).environment(model).tint(Color.sageText)
+        }
+        // Seen here, so it doesn't bring the page up again.
+        .onChange(of: model.account.warning, initial: true) { _, warning in
+            if warning != nil { model.warned = true }
         }
         // While this page is up, it is here that the closing screen has to come.
         .onChange(of: model.account.letIn, initial: true) { _, letIn in
@@ -188,7 +202,11 @@ struct AccountView: View {
                             "To remove \(left.phone) from \(left.computer), type kr remove there.",
                             systemImage: "exclamationmark.triangle")
                     case .again:
-                        Text("\(left.phone) was paired with \(left.computer) again. Type kr remove there if it should go.")
+                        VStack(alignment: .leading, spacing: Space.xs) {
+                            Text("\(left.computer) still lets \(left.phone) in. Type kr remove there if it should go.")
+                            Button("Hide this") { model.core.hideWaiting(line: left) }
+                                .buttonStyle(.plainLink)
+                        }
                     }
                 }
             }

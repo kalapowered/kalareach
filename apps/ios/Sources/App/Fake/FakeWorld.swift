@@ -52,6 +52,10 @@ final class FakeWorld {
 
     func signOut() { account = AccountCard(email: nil, devices: [], waiting: []) }
 
+    func dismissWarning() { account.warning = nil }
+
+    func hideWaiting(_ line: Waiting) { account.waiting.removeAll { $0 == line } }
+
     func letInAnswered() {
         account.letIn = nil
     }

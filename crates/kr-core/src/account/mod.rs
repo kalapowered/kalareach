@@ -126,6 +126,22 @@ struct Written {
     unwanted: bool,
     /// When a wrong number was last tapped to let a new phone in.
     guessed: Millis,
+    /// "That wasn't me" found this phone signed out already, so others may still be signed in to
+    /// this address. Said until the person puts it away: it is often found while nobody is
+    /// looking.
+    unsure: Option<String>,
+    /// Computers that didn't take a removal. Said until one does there, or the person puts the
+    /// line away.
+    kept: Vec<Kept>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Kept {
+    computer: String,
+    removed: String,
+    /// The names, for the line.
+    phone: String,
+    name: String,
 }
 
 impl Written {
@@ -141,6 +157,8 @@ impl Written {
             removals: std::mem::take(&mut self.removals),
             dropped: std::mem::take(&mut self.dropped),
             guessed: self.guessed,
+            unsure: self.unsure.clone(),
+            kept: std::mem::take(&mut self.kept),
             ..Written::default()
         }
     }
@@ -154,9 +172,6 @@ pub(crate) struct Account {
     watchers: Mutex<Vec<Weak<Mailbox<AccountNews>>>>,
     /// The computers that couldn't be reached at the last try.
     off: Mutex<BTreeSet<String>>,
-    /// Removals that a computer didn't take, because the phone was paired there again. Said until
-    /// the app closes.
-    again: Mutex<BTreeSet<Waiting>>,
     /// The disk didn't take the last write of the file.
     unkept: AtomicBool,
     /// How many comparisons wait for another phone to dial this one.
@@ -175,7 +190,6 @@ impl Account {
             one: tokio::sync::Mutex::new(()),
             watchers: Mutex::default(),
             off: Mutex::default(),
-            again: Mutex::default(),
             unkept: AtomicBool::new(false),
             waiting: Mutex::default(),
         }
@@ -406,7 +420,10 @@ async fn reject_let_in(shared: &Shared) -> Result<(), Trouble> {
     // Not beside a refresh, which could say it at the same time and make one of the two look late.
     let _one = shared.account.one.lock().await;
     if shared.account.signed().is_none() {
-        change(shared, |written| written.let_in = None);
+        change(shared, |written| {
+            written.let_in = None;
+            written.unsure.get_or_insert_default();
+        });
         return Err(Trouble::here(GONE_ALREADY));
     }
     change(shared, |written| {
@@ -432,6 +449,7 @@ async fn sign_everybody_out(shared: &Shared) -> Result<(), Trouble> {
     match said {
         Ok(()) => forget_sign_in(shared, true),
         Err(AccountError::SignedOut) => {
+            change(shared, |written| written.unsure = Some(signed.at.email.clone()));
             forget_sign_in(shared, true);
             return Err(Trouble::here(GONE_ALREADY));
         }
@@ -503,6 +521,18 @@ impl Core {
     pub async fn reject_let_in(&self) -> Result<(), Trouble> {
         let shared = self.shared.clone();
         self.on_runtime(async move { reject_let_in(&shared).await }).await
+    }
+
+    /// Puts `AccountCard::warning` away.
+    pub fn dismiss_warning(&self) {
+        change(&self.shared, |written| written.unsure = None);
+    }
+
+    /// Puts a line of `AccountCard::waiting` away: one that says that a computer keeps a phone.
+    pub fn hide_waiting(&self, line: Waiting) {
+        change(&self.shared, |written| {
+            written.kept.retain(|kept| kept.phone != line.phone || kept.name != line.computer);
+        });
     }
 
     /// Takes a computer or phone off the account and off the other devices.

@@ -4,8 +4,8 @@
 //! the computers that another phone signed it into.
 
 use super::{
-    HowCut, OwnPhone, Sent, Signed, Waiting, Written, change, forget_sign_in, keep, lock,
-    put_removed, server, tell, trouble,
+    Kept, OwnPhone, Sent, Signed, Written, change, forget_sign_in, keep, lock, put_removed, server,
+    tell, trouble,
 };
 use crate::model::{Record, now};
 use crate::push;
@@ -33,6 +33,8 @@ const AGAIN: Duration = Duration::from_secs(15);
 const STEP: Duration = Duration::from_secs(10);
 /// Removals by other people's phones that are remembered as taken into account.
 const MOST_DROPPED: usize = 200;
+/// The most lines about computers that keep a phone. Removals are rare.
+const MOST_KEPT: usize = 40;
 
 /// Goes on for as long as the core does.
 pub(crate) async fn keep_fresh(shared: Arc<Shared>) {
@@ -136,6 +138,7 @@ pub(super) async fn refresh(shared: &Arc<Shared>) -> Result<(), Trouble> {
         if written.let_in.as_ref().is_some_and(|let_in| !listed(&let_in.key)) {
             written.let_in = None;
         }
+        forget_kept(written);
         for sent in &mut written.removals {
             // A computer that says the phone is out has nothing more to hear.
             sent.waiting.retain(|computer| {
@@ -260,6 +263,33 @@ pub(crate) async fn heed(
         push::forget(shared, &removal.removed).await;
     }
     true
+}
+
+/// Keeps the line that says that a computer didn't take a removal.
+fn keep_line(
+    written: &mut Written,
+    computer: &str,
+    removed: &str,
+    phone: Option<String>,
+    name: String,
+) {
+    written.kept.retain(|kept| kept.computer != computer || kept.removed != removed);
+    let phone = phone.unwrap_or_else(|| "A phone".to_owned());
+    let (computer, removed) = (computer.to_owned(), removed.to_owned());
+    written.kept.push(Kept { computer, removed, phone, name });
+    if written.kept.len() > MOST_KEPT {
+        written.kept.remove(0);
+    }
+}
+
+/// A computer that says the phone is out has taken it off, by whatever way.
+fn forget_kept(written: &mut Written) {
+    let devices = &written.devices;
+    written.kept.retain(|kept| {
+        let listed = devices.iter().find(|device| device.key == kept.computer);
+        let told = listed.and_then(|listed| listed.phones.as_ref());
+        told.is_none_or(|told| told.iter().any(|listed| listed.phone == kept.removed))
+    });
 }
 
 /// Whether a removal names a pairing with this computer. It names none if it is from an app of
@@ -400,6 +430,9 @@ pub(crate) async fn deliver(shared: &Arc<Shared>) -> bool {
                 Reach::Heard => {
                     lock(&shared.account.off).remove(&computer);
                     change(&shared, |written| {
+                        written.kept.retain(|kept| {
+                            kept.computer != computer || kept.removed != removal.removed
+                        });
                         for sent in &mut written.removals {
                             if sent.removal == removal {
                                 sent.waiting.retain(|waits| *waits != computer);
@@ -419,14 +452,12 @@ pub(crate) async fn deliver(shared: &Arc<Shared>) -> bool {
                     lock(&shared.account.off).remove(&computer);
                     let name = shared.model().name_of(&computer);
                     change(&shared, |written| {
-                        let sent = written.removals.iter_mut().filter(|s| s.removal == removal);
-                        for sent in sent {
+                        let mut phone = None;
+                        for sent in written.removals.iter_mut().filter(|s| s.removal == removal) {
                             sent.waiting.retain(|waits| *waits != computer);
-                            let phone = sent.phone.clone().unwrap_or_else(|| "A phone".to_owned());
-                            let line =
-                                Waiting { phone, computer: name.clone(), how: HowCut::Again };
-                            lock(&shared.account.again).insert(line);
+                            phone = phone.or_else(|| sent.phone.clone());
                         }
+                        keep_line(written, &computer, &removal.removed, phone, name);
                     });
                 }
                 Reach::Off => {
@@ -444,7 +475,7 @@ pub(crate) async fn deliver(shared: &Arc<Shared>) -> bool {
 
 enum Reach {
     Heard,
-    /// It keeps the phone, which was paired there again.
+    /// It keeps the phone: that was paired there again, or it didn't take the removal.
     Again,
     /// It couldn't be connected to.
     Off,

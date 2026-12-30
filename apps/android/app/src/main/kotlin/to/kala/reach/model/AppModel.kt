@@ -178,6 +178,9 @@ class AppModel(
     /** The account page is up. */
     var accountShown = false
 
+    /** The account's warning has brought its page up, since the app opened. */
+    var warned = false
+
     /** The comparison sheet. */
     var join by mutableStateOf<JoinRequest?>(null)
 

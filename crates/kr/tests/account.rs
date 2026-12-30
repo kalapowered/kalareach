@@ -831,6 +831,31 @@ async fn a_new_phone_takes_nothing_before_done_and_one_wrong_number_ends_it() {
     assert!(format!("{why:?}").contains("already been signed out"), "{why:?}");
     wait("signed out", || new.account().email.is_none()).await;
     assert_eq!(new.account().let_in, None);
+    new.core.dismiss_warning();
+    wait("the warning put away", || new.account().warning.is_none()).await;
+
+    // The same while it was still on its way: nobody is looking when that is found out, so it
+    // stays on the account page until it is put away, also over a restart of the app.
+    old.sign_in_as(OWNER).await;
+    new.sign_in_as(OWNER).await;
+    let (_waiting, letting, shown, _) = asks(&new, &old).await;
+    letting.pick(shown);
+    assert!(matches!(new.ended().await, JoinStep::Done { .. }), "{:?}", new.step());
+    testing::book().account(OWNER).down = true;
+    new.core.reject_let_in().await.expect_err("our server is down");
+    testing::book().account(OWNER).devices.retain(|device| device.key != new.id());
+    testing::book().account(OWNER).down = false;
+    let _ = new.core.refresh_account().await;
+    wait("signed out", || new.account().email.is_none()).await;
+    let keys = new.keys.clone();
+    drop(new);
+    let new = Phone::new(&machine, "new", "Nina's iPad", keys);
+    looked("that it is said", &new, |card| card.warning.is_some()).await;
+    let warning = new.account().warning.expect("said");
+    assert!(warning.contains("may still be signed in"), "{warning}");
+    new.core.dismiss_warning();
+    wait("the warning put away", || new.account().warning.is_none()).await;
+    old.core.remove_device(new.id()).await.expect("removed");
 
     // A wrong number ends the request, and no next one can be made for a while.
     new.sign_in_as(OWNER).await;
@@ -1361,6 +1386,35 @@ async fn a_full_account_is_cleared_by_whoever_reads_its_mail_when_they_say_so() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn what_a_phone_signed_while_removed_counts_for_nothing_and_it_can_say_it_again() {
+    const OWNER: &str = "rae@example.com";
+    let machine = Machine::start();
+    sign_in_machine(&machine, OWNER);
+    let (lost, new) = lost_and_new(&machine, OWNER).await;
+    let devices = new.account().devices;
+    let computer = devices.iter().find(|d| d.computer).expect("the computer").name.clone();
+    wait("the computer on the new phone", || new.connected()).await;
+
+    // The computer removes the new phone, which then removes the lost one. The computer doesn't
+    // take it from that key, also once a person let it in again, and the app goes on saying who
+    // can get in.
+    machine.remove(&pairing(&machine, "New Pixel"));
+    wait("the new phone to hear it", || !new.connected()).await;
+    gets_into("the lost phone at the computer", &new, &lost.id(), &[computer.as_str()]).await;
+    new.core.remove_device(lost.id()).await.expect("removed");
+    let (_pair, code) = machine.show_code();
+    new.core.pair(code.link(), new.seen.clone()).await.expect("paired again");
+    wait("the computer on the new phone again", || new.connected()).await;
+    gets_into("the lost phone still there", &new, &lost.id(), &[computer.as_str()]).await;
+    assert_eq!(phones(&machine), 2);
+
+    // Removed again, it goes.
+    new.core.remove_device(lost.id()).await.expect("removed");
+    wait("the lost phone to be cut off", || phones(&machine) == 1).await;
+    pairing(&machine, "New Pixel");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_computer_that_is_added_again_stays_on_a_new_phone() {
     const OWNER: &str = "ola@example.com";
     let machine = Machine::start();
@@ -1405,6 +1459,64 @@ async fn a_computer_that_is_added_again_stays_on_a_new_phone() {
         assert!(here(phone), "the computer was dropped: {:?}", phone.account());
     }
     wait("the computer on the iPad again", || away.connected()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_phone_s_removal_passed_on_by_another_counts_for_nothing_where_it_was_removed() {
+    const OWNER: &str = "cy@example.com";
+    let machine = Machine::start();
+    sign_in_machine(&machine, OWNER);
+    let lost = Phone::new(&machine, "lost", "Cy's iPhone", Arc::default());
+    lost.sign_in_as(OWNER).await;
+    let devices = lost.account().devices;
+    let computer = devices.iter().find(|d| d.computer).expect("it").clone();
+    add(&lost, &machine, &computer.id).await;
+
+    // The new phone is let in by the lost one, so that it takes its removals.
+    let new = Phone::new(&machine, "new", "Cy's Pixel", Arc::default());
+    new.sign_in_as(OWNER).await;
+    let (waiting, joining, number, _numbers) = asks(&new, &lost).await;
+    joining.pick(number);
+    assert!(matches!(lost.ended().await, JoinStep::Done { .. }), "{:?}", lost.step());
+    drop(waiting);
+    new.core.confirm_let_in();
+    wait("the computer on the new phone", || new.connected()).await;
+    let other = Phone::new(&machine, "other", "Cy's iPad", Arc::default());
+    other.sign_in_as(OWNER).await;
+    let (_pair, code) = machine.show_code();
+    other.core.pair(code.link(), other.seen.clone()).await.expect("paired");
+    gets_into("the iPad at the computer", &lost, &other.id(), &[computer.name.as_str()]).await;
+
+    // The person removes the lost phone at the computer and signs that out, so that only a phone
+    // can tell it anything.
+    machine.remove(&pairing(&machine, "Cy's iPhone"));
+    wait("the lost phone to hear it", || !lost.connected()).await;
+    ask(&machine, json!({"to": "sign_out"}));
+    lost.core.remove_device(other.id()).await.expect("removed");
+    // The computer doesn't take it, and says so: the line stays, as one for kr remove.
+    let kept = |card: AccountCard| {
+        card.waiting.iter().any(|left| left.computer == computer.name && left.how == HowCut::Again)
+    };
+    looked("the computer to keep the iPad", &new, kept).await;
+    assert_eq!(phones(&machine), 2, "the lost phone's removal was taken");
+
+    // The line stays over a restart of the app, until it is put away.
+    let keys = new.keys.clone();
+    drop(new);
+    let new = Phone::new(&machine, "new", "Cy's Pixel", keys);
+    looked("the line after a restart", &new, kept).await;
+    let line = new.account().waiting.into_iter().find(|left| left.how == HowCut::Again);
+    new.core.hide_waiting(line.expect("the line"));
+    wait("the line put away", || new.account().waiting.is_empty()).await;
+
+    // A server that lies names another first signer in the lost phone's removal. The phone that
+    // passes it on adds who it had it from, so the computer still knows.
+    let account = testing::book().account(OWNER).id.clone();
+    let mut forged = removal(&account, other.id(), now(), &lost.key());
+    forged.earlier = vec![SecretKey::from_bytes(&[31; 32]).public().to_string()];
+    testing::book().account(OWNER).removals.push(forged);
+    looked("the computer to keep the iPad again", &new, kept).await;
+    assert_eq!(phones(&machine), 2, "the lost phone's removal was taken");
 }
 
 /// Runs `kr sign-in` in a terminal and types each answer after its question. Returns the screen up

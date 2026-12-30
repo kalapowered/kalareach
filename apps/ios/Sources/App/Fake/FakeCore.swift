@@ -174,6 +174,14 @@ final class FakeCore: CoreProtocol, @unchecked Sendable {
     func rejectLetIn() async throws {
         await world.signOut()
     }
+
+    func dismissWarning() {
+        main { $0.dismissWarning() }
+    }
+
+    func hideWaiting(line: Waiting) {
+        main { $0.hideWaiting(line) }
+    }
 }
 
 private final class FakeAccountWatch: AccountWatch, @unchecked Sendable {

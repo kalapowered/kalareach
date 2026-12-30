@@ -3,7 +3,7 @@
 //! What the app shows of the account. Who can get into a computer is what that computer last told
 //! the account.
 
-use super::{Written, held, lock, sync};
+use super::{GONE_ALREADY, Written, held, lock, sync};
 use crate::shared::Shared;
 use kr_net::{Listed, plain_name};
 
@@ -27,6 +27,10 @@ pub struct AccountCard {
     /// itself.
     #[uniffi(default = false)]
     pub signing_out: bool,
+    /// What the person has to know, signed in or not. Show it until they put it away: see
+    /// `dismiss_warning`.
+    #[uniffi(default = None)]
+    pub warning: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -62,20 +66,34 @@ pub enum HowCut {
     Off,
     /// Nothing that this phone can do reaches it: kr remove has to be typed there.
     ByHand,
-    /// It was paired with that computer again, so it stays there until kr remove is typed.
+    /// The computer keeps it: it was paired there again, or the computer didn't take the
+    /// removal. Said until it goes there, or the person hides the line: see `hide_waiting`.
     Again,
 }
 
 pub(super) fn card(shared: &Shared) -> AccountCard {
     let written = lock(&shared.account.written).clone();
     let waiting = waiting(shared, &written);
+    let warning = written.unsure.as_deref().map(|email| match email {
+        "" => GONE_ALREADY.to_owned(),
+        email => format!(
+            "This phone had already been signed out of {email}, so others may still be signed in \
+             there. Change your email password, then sign in and delete the account."
+        ),
+    });
     let Some(signed) = shared.account.signed() else {
-        return AccountCard { waiting, ..AccountCard::default() };
+        return AccountCard { waiting, warning, ..AccountCard::default() };
     };
     // Somebody else is in the account, so nothing in it is offered while the server is being told.
     if written.unwanted {
         let email = Some(signed.at.email);
-        return AccountCard { email, waiting, signing_out: true, ..AccountCard::default() };
+        return AccountCard {
+            email,
+            waiting,
+            warning,
+            signing_out: true,
+            ..AccountCard::default()
+        };
     }
     let me = shared.net.key().public().to_string();
     let joined = written.devices.iter().find(|device| device.key == me).map(|device| device.added);
@@ -131,6 +149,7 @@ pub(super) fn card(shared: &Shared) -> AccountCard {
         looking,
         let_in,
         signing_out: false,
+        warning,
     }
 }
 
@@ -187,7 +206,10 @@ fn waiting(shared: &Shared, written: &Written) -> Vec<Waiting> {
             waiting.push(Waiting { phone: phone.to_owned(), computer: name, how });
         }
     }
-    waiting.extend(lock(&shared.account.again).iter().cloned());
+    waiting.extend(written.kept.iter().map(|kept| {
+        let (phone, computer) = (kept.phone.clone(), kept.name.clone());
+        Waiting { phone, computer, how: HowCut::Again }
+    }));
     waiting.sort();
     waiting.dedup();
     waiting
