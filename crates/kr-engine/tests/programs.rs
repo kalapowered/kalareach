@@ -5,8 +5,8 @@
 
 mod support;
 
-use kr_engine::Program;
 use kr_engine::api::{Error, Reply, Run, Want};
+use kr_engine::{Program, Settings};
 use std::time::{Duration, Instant};
 use support::{Plugin, all, failed, limits, next, stream};
 
@@ -33,6 +33,10 @@ const MARKS: &str = "touch started";
 const MARKS: &str = "New-Item started";
 
 fn shell(plugin: &str) -> Plugin {
+    shell_with(plugin, Settings::default())
+}
+
+fn shell_with(plugin: &str, set: Settings) -> Plugin {
     let run = |may: &mut kr_engine::May| {
         let (path, before): (_, &[&str]) = if cfg!(windows) {
             ("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command"])
@@ -42,7 +46,7 @@ fn shell(plugin: &str) -> Plugin {
         may.run = Some(Program {
             path: path.into(),
             before: before.iter().map(Into::into).collect(),
-            set: Vec::new(),
+            set,
             lines: [SHORT, LONG, LEAVES, MARKS].map(|line| vec![line.into()]).to_vec(),
         });
         may.elsewhere = |path| {
@@ -80,6 +84,20 @@ fn it_starts_its_own_program_and_no_other() {
     let (text, exit) = all(&plugin, of);
     assert_eq!(exit, Some(137));
     gone(&text);
+}
+
+/// The host hears of some only from a hook, long after the plugin has started.
+#[test]
+fn a_setting_that_comes_later_is_there_for_the_next_start() {
+    let set = Settings::default();
+    let plugin = shell_with("settings", set.clone());
+    let run = || {
+        let run = Run { args: vec![SHORT.into()], folder: plugin.theirs(""), ..Run::default() };
+        all(&plugin, stream(&plugin.get(Want::Run(run), b"").0)).0.trim().to_owned()
+    };
+    assert!(!run().ends_with("-later"));
+    set.lock().unwrap().insert("KR_B".into(), "later".into());
+    assert!(run().ends_with("-later"));
 }
 
 #[test]

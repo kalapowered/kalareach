@@ -276,9 +276,12 @@ fn own_program(follower: &Follower) -> Option<kr_engine::Program> {
     let process = &follower.process;
     let allow = &follower.module().manifest.allow;
     let lines = allow.run.clone();
-    // It answers for the settings of this process, which need not be those of the main process.
-    let set = |name: &String| Some((name.clone(), config(follower, name)?));
-    let set = allow.config.keys().filter_map(set).collect();
+    // It answers for the settings of this process, which need not be those of the main process. On
+    // Windows only a hook brings them, and later.
+    let known = |name: &String| Some((name.clone(), config(follower, name)?));
+    let known: Vec<_> = allow.config.keys().filter_map(known).collect();
+    lock(&follower.config).extend(known);
+    let set = Arc::clone(&follower.config);
     if let Some(rules) = follower.module().manifest.stand_in.as_ref().filter(|_| process.stand_in) {
         let path = stand_in::real_program(&rules.command)?;
         return Some(kr_engine::Program { path, before: Vec::new(), set, lines });

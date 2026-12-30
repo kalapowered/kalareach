@@ -39,7 +39,7 @@ use crate::change;
 use crate::hold;
 use crate::plugins::{Module, module};
 use crate::system;
-use kr_engine::{Instance, Readable};
+use kr_engine::{Instance, Readable, Settings};
 use kr_plugin_api::{self as api, Event, Show};
 use screen::Picture;
 use std::collections::{BTreeMap, HashMap};
@@ -79,7 +79,7 @@ pub struct Follower {
     instance: Mutex<Option<Instance>>,
     /// Where its program keeps its files, by the variables of the manifest, as a hook of it said. Not
     /// every system tells the variables of a process.
-    config: Mutex<BTreeMap<String, String>>,
+    config: Settings,
     reads: Readable,
     /// Held while a message that waits is changed, so that what the instance is told of them and
     /// what it did itself come in one order.
@@ -334,7 +334,7 @@ impl Cx {
             runtime: Handle::current(),
             state: Mutex::new(state),
             instance: Mutex::default(),
-            config: Mutex::new(config),
+            config: Arc::new(Mutex::new(config)),
             reads: Readable::default(),
             messages: Mutex::default(),
             keyboard: Arc::default(),

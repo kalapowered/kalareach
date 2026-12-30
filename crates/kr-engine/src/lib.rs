@@ -38,7 +38,7 @@ pub use http::Local;
 pub use instance::{Down, Host, Instance};
 pub use kr_plugin_api as api;
 pub use mail::Asked;
-pub use processes::{Program, Tree};
+pub use processes::{Program, Settings, Tree};
 pub use streams::Stream;
 
 use std::fmt;

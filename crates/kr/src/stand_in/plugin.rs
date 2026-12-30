@@ -7,7 +7,7 @@ use super::drive::{Answer, Asks, Module as Driven, drive};
 use super::{Place, Plainly, Proxy, Wraps};
 use crate::plugins::{Module, Plugin, module};
 use crate::{plugins, really, system};
-use kr_engine::{Asked, Down, Instance, Level, Limits, May};
+use kr_engine::{Asked, Down, Instance, Level, Limits, May, Settings};
 use kr_plugin_api::manifest::StandInRules;
 use kr_plugin_api::stand_in::StandIn;
 use kr_plugin_api::{Error, Event, On, Reply, Role, Start, Want};
@@ -184,7 +184,8 @@ fn may(module: &Module, place: &Place, folder: &Path, config: &BTreeMap<String, 
     let own = module::files(&module.id);
     let lines = allow.run.clone();
     let path = place.program.clone();
-    let program = || kr_engine::Program { path, before: Vec::new(), set: Vec::new(), lines };
+    let program =
+        || kr_engine::Program { path, before: Vec::new(), set: Settings::default(), lines };
     May {
         read: read.into(),
         own,

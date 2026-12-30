@@ -5,10 +5,11 @@
 use crate::api::{Error, Run};
 use crate::files::{Failed, May, failed, is_in};
 use crate::streams::{Source, Stream};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdout, Command};
@@ -21,6 +22,10 @@ use tokio::time::{Instant, sleep, timeout_at};
 const REST: Duration = Duration::from_millis(250);
 const HOLDS: usize = 1 << 20;
 
+/// Variables of a program and their values. The host can add to them while an instance runs, and
+/// what is started from then on has them.
+pub type Settings = Arc<Mutex<BTreeMap<String, String>>>;
+
 /// The program that a plugin is for.
 #[derive(Clone, Debug)]
 pub struct Program {
@@ -28,7 +33,7 @@ pub struct Program {
     /// What comes before its own arguments: the script that Node runs.
     pub before: Vec<OsString>,
     /// Variables that it gets with other values than we have.
-    pub set: Vec<(String, String)>,
+    pub set: Settings,
     /// What the plugin may give it, word for word.
     pub lines: Vec<Vec<String>>,
 }
@@ -71,7 +76,7 @@ pub fn start(
     }
     let mut command = Command::new(&program.path);
     command.args(&program.before).args(&run.args).current_dir(folder);
-    command.envs(program.set.iter().map(|(name, value)| (name, value)));
+    command.envs(&*program.set.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
     for name in &run.unset {
         match name.strip_suffix('*') {
             Some(start) => {
