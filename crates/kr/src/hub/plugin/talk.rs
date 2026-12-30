@@ -197,12 +197,14 @@ pub fn got(did: Did) -> Got {
     Got::No { failure: Failure { why, text } }
 }
 
-/// What it sends its program is the plugin's own business. It is JSON where it can be, as it was
-/// before plugins, so that a message that waited then still goes out.
+/// What it sends its program is the plugin's own business, and comes back as it was. It is kept as
+/// JSON where that says the same again, as it was before plugins, so that a message that waits goes
+/// out also when an update is taken back.
 pub fn queued(Message { conversation, said, send }: Message) -> Queued {
     let files = all(said.files);
+    let same = |json: &Value| serde_json::to_string(json).is_ok_and(|again| again == send);
     let send = match serde_json::from_str(&send) {
-        Ok(json @ (Value::Object(_) | Value::Array(_))) => json,
+        Ok(json @ (Value::Object(_) | Value::Array(_))) if same(&json) => json,
         _ => Value::String(send),
     };
     Queued { conversation, text: said.text, files, send, ..Queued::default() }
@@ -215,4 +217,22 @@ pub fn message(Queued { conversation, text, files, send, .. }: Queued) -> Messag
         json => json.to_string(),
     };
     Message { conversation, said, send }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_plugin_sends_comes_back_as_it_was() {
+        for send in ["", "words", "[ 1, 2 ]", "[1,2]", r#"{"b":1,"a":[1.0]}"#, "[1e2]", "\"a\""] {
+            let message = Message { send: send.to_owned(), ..Message::default() };
+            let kept = serde_json::to_string(&queued(message)).unwrap();
+            let back: Queued = serde_json::from_str(&kept).unwrap();
+            assert_eq!(super::message(back).send, send);
+        }
+        // As a version from before plugins reads it.
+        let message = Message { send: r#"{"a":1}"#.to_owned(), ..Message::default() };
+        assert_eq!(queued(message).send["a"], 1);
+    }
 }
