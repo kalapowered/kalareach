@@ -1305,7 +1305,7 @@ impl Task {
                     let whole = line.as_deref().unwrap_or_default();
                     let line = whole.lines().next().unwrap_or_default().trim().to_owned();
                     self.arriving.take_if(|(ours, _)| *ours != line);
-                    let split = self.reads().split(&line);
+                    let split = self.reads().split(whole);
                     let starts = split.programs();
                     let since = now();
                     self.cx.hub.update(&self.cx.session, |live| {
