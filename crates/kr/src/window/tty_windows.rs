@@ -21,8 +21,10 @@ use windows_sys::Win32::System::Console::{
 use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
 const UTF8: u32 = 65001;
-/// A window can change size without the console saying so, so the size is looked at this often.
-const LOOK: u32 = 250;
+/// The console says at once when its buffer changes, which in Windows Terminal is every change of
+/// size. The old console window can change height without that, so the size is looked at this often
+/// too: seldom enough that a window where nothing happens wakes about once a second.
+const LOOK: u32 = 2000;
 /// How long the rest of an answer is waited for.
 const REST: Duration = Duration::from_millis(30);
 const ALT: u16 = 0x12;
