@@ -395,7 +395,7 @@ impl Follow {
                 // The conversation may be there already, or its newest part: from before a restart
                 // or an update. What is older than that and isn't there would be added after the
                 // newest, so it stays out.
-                let newest = held.iter().rposition(|held| *held);
+                let newest = newest_held(&items, &held);
                 let older = |at: usize| newest.is_some_and(|newest| at < newest);
                 let mut made: Vec<MadeBack> = made
                     .into_iter()
@@ -1122,9 +1122,25 @@ fn back_in(limits: &Value, now: u64) -> Option<String> {
     })
 }
 
+/// The last item of a history that is in the conversation already, of those that the person didn't
+/// say. A message of theirs is in it from when it was queued, which can be before replies that it
+/// was taken after: those must not count as older than it.
+fn newest_held(items: &[Value], held: &[bool]) -> Option<usize> {
+    items.iter().zip(held).rposition(|(item, held)| *held && item["type"] != "userMessage")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_queued_message_taken_while_kr_was_away_hides_no_reply() {
+        let item = |kind: &str| json!({ "type": kind });
+        // A reply that the phone has, the one that came while kr was away, and the message that
+        // waited: the phone has had it since it was queued.
+        let items = [item("agentMessage"), item("agentMessage"), item("userMessage")];
+        assert_eq!(newest_held(&items, &[true, false, true]), Some(0));
+    }
 
     #[test]
     fn says_when_a_limit_is_over() {
