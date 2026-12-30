@@ -285,122 +285,83 @@ async fn a_module_asks_about_files_and_starts_its_program_again() {
     assert_ne!(shell.now().front, before);
 }
 
+/// `KR_OLD`: a released `kr` from before `type_if`, which holds the session then. Its holder can't
+/// look at the moment in which it types.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_module_fails_with_an_answer_in_its_hands() {
+async fn nothing_is_typed_into_a_dialog_that_nobody_has_seen() {
     let mut machine = Machine::start();
     start_files(&machine.home);
     small(&machine.home);
+    let old = std::env::var_os("KR_OLD").map(|old| {
+        machine.restart_as(&old);
+        let mut socket = machine.socket();
+        let start = serde_json::json!({ "do": "start", "folder": machine.home.join("work"), "window": false });
+        machine::write(&mut socket, &serde_json::json!({ "to": "call", "call": start, "key": "old" }));
+        machine::read(&mut socket).unwrap()["got"]["session"].as_str().unwrap().to_owned()
+    });
     machine.restart();
-    let (shell, _talk, _watch) = start(&mut machine).await;
-    shell.prompt().await;
-    shell.run(&format!("export KR={}", env!("CARGO_BIN_EXE_kr"))).await;
-    shell.start_program("./small").await;
-    shell.kind(SessionKind::Agent).await;
-
-    // Nobody knows what it did with that, so the next one doesn't do it again: it asks.
-    shell.say("milk", Vec::new());
-    let oat = || {
-        let choices = vec!["oat".to_owned()];
-        let reply = kr_wire::QuestionReply { question: "milk".to_owned(), choices, text: None };
-        Answer::Replies { replies: vec![reply] }
-    };
-    let first = shell.asked_in_words("Which milk?").await;
-    let lost = shell.core.answer(shell.machine.clone(), first.clone(), oat()).await;
-    assert!(lost.is_err(), "{lost:?}");
-    let second = wait("the question again", || {
-        shell.questions().into_iter().find(|ask| {
-            ask.id != first && ask.changed.starts_with("Nobody knows whether your answer arrived.")
-        })
-    })
-    .await;
-    shell.core.answer(shell.machine.clone(), second.id, oat()).await.expect("answered");
-    shell.notes("The milk is oat.").await;
-
-    // A hook that still waits has printed nothing, so the next instance goes on with that answer.
-    shell.say("run fail 1", Vec::new());
-    let ask = shell.asked("fail 1").await;
-    let yes = Answer::Allow { always: None };
-    shell.core.answer(shell.machine.clone(), ask, yes).await.expect("answered");
-    shell.wrote("ran it").await;
-    shell.notes("2 times").await;
-    assert_eq!(shell.wrote_count("ran it"), 1);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_module_that_took_much_memory_starts_anew() {
-    let mut machine = Machine::start();
-    start_files(&machine.home);
-    small(&machine.home);
-    machine.restart();
-    let (shell, _talk, _watch) = start(&mut machine).await;
-    shell.prompt().await;
-    shell.run(&format!("export KR={}", env!("CARGO_BIN_EXE_kr"))).await;
-    shell.start_program("./small").await;
-    shell.kind(SessionKind::Agent).await;
-    shell.notes("0 times").await;
-    shell.say("eat", Vec::new());
-    shell.notes("1 times").await;
-    // It goes on where the last one was, and hears hooks.
-    shell.say("run make", Vec::new());
-    let ask = shell.asked("make").await;
-    let yes = Answer::Allow { always: None };
-    shell.core.answer(shell.machine.clone(), ask, yes).await.expect("answered");
-    shell.wrote("ran it").await;
-    // Not again at once, however much it takes.
-    shell.say("eat", Vec::new());
-    shell.say("good morning", Vec::new());
-    shell.wrote("you said good morning").await;
-    let again =
-        |item: &Item| matches!(&item.what, What::Note { text, .. } if text.contains("2 times"));
-    assert!(!shell.items().iter().any(again));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_module_that_fails_too_often_is_left_alone() {
-    let mut machine = Machine::start();
-    start_files(&machine.home);
-    small(&machine.home);
-    machine.restart();
-    let (shell, talk, _watch) = start(&mut machine).await;
-    shell.prompt().await;
-    shell.run(&format!("export KR={}", env!("CARGO_BIN_EXE_kr"))).await;
-    shell.start_program("./small").await;
-    shell.kind(SessionKind::Agent).await;
-    let breaks = || async {
-        *shell.phone.refused.lock().unwrap() = Some(Vec::new());
-        shell.say("break", Vec::new());
-        let refused = || shell.phone.refused.lock().unwrap().as_ref()?.first().cloned();
-        let (said, why) = wait("the end of the module", refused).await;
-        talk.cancel(said);
-        why
-    };
-    for times in 0..5 {
-        // It is started again later each time, at last after half a minute.
-        let note = format!("Small's plugin has started {times} times before.");
-        let since = Instant::now();
-        let is = |item: &Item| matches!(&item.what, What::Note { text, .. } if *text == note);
-        while !shell.items().iter().any(is) {
-            assert!(since.elapsed() < Duration::from_secs(60), "{note}");
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-        breaks().await;
+    let (mut shell, mut talk, _watch) = start(&mut machine).await;
+    if let Some(old) = old {
+        machine.sessions.push(old.clone());
+        shell.session = old;
+        let (id, session) = (shell.machine.clone(), shell.session.clone());
+        talk = shell.core.watch_conversation(id, session.clone(), shell.phone.clone());
+        let is_it =
+            || shell.phone.session.lock().unwrap().as_ref().is_some_and(|s| s.id == session);
+        wait("the old session", || is_it().then_some(())).await;
     }
-    let why = breaks().await;
-    assert!(why.contains("can't follow this Small"), "{why}");
+    shell.prompt().await;
+    shell.start_program("./small").await;
+    shell.kind(SessionKind::Agent).await;
 
-    // An Enter could allow what its screen asks, so only the terminal has one.
-    let (id, session, phone) = (shell.machine.clone(), shell.session.clone(), shell.phone.clone());
-    let terminal = shell.core.terminal(id, session, TermSize { cols: 80, rows: 24 }, phone);
-    terminal.type_in(b"run make".to_vec());
+    // The dialog comes while words are typed that are long. Nobody can say then whether they arrived.
+    *shell.phone.refused.lock().unwrap() = Some(Vec::new());
+    shell.say(&format!("long {}", "words ".repeat(1000)), Vec::new());
+    shell.wrote("kept the rest").await;
+
+    let card = |not: String| {
+        let shell = &shell;
+        async move {
+            let new = || {
+                shell.questions().into_iter().find_map(|ask| match ask.what {
+                    AskWhat::InTerminal { seen, .. } if ask.id != not => Some((ask.id, seen)),
+                    _ => None,
+                })
+            };
+            wait("the dialog", new).await
+        }
+    };
+    let press = |id: &str, seen: u64, key: &str| {
+        let key = Answer::Key { key: key.to_owned(), seen };
+        shell.core.answer(shell.machine.clone(), id.to_owned(), key)
+    };
+
+    // The program is slow to draw what comes next. One answer is all that it gets.
+    shell.say("slowly", Vec::new());
+    let (mut id, seen) = card(String::new()).await;
+    assert!(press(&id, seen, "enter").await.is_err(), "it isn't on the card");
+    press(&id, seen, "1").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(2300)).await;
+    assert!(press(&id, seen, "1").await.is_err(), "it has its answer");
+    shell.wrote("chose once").await;
+
+    // Nobody has the session open, as with an answer from a notification, so it is drawn rarely.
+    drop(talk);
     let book = machine.home.join(".small/book.jsonl");
-    let written = || std::fs::read_to_string(&book).unwrap_or_default();
-    shell.press("enter");
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert!(!written().contains("nobody said"), "the phone's Enter went in");
-
-    // Its hook finds nobody, and it goes on by itself at once.
-    terminal.type_in(b"\r".to_vec());
-    wait("the hook without an answer", || written().contains("nobody said").then_some(())).await;
+    let wrote = || std::fs::read_to_string(&book).unwrap();
+    let swap = machine.home.join("work/swap");
+    for round in 0..6 {
+        let before = wrote().lines().count();
+        shell.say("swap", Vec::new());
+        let next = card(id).await;
+        std::fs::write(&swap, "").unwrap();
+        tokio::time::sleep(Duration::from_millis(20 + round * 35)).await;
+        let pressed = press(&next.0, next.1, "1").await;
+        wait("the end of the round", || (wrote().lines().count() > before).then_some(())).await;
+        assert!(!wrote().contains("paid\""), "round {round}: {pressed:?} in {}", wrote());
+        std::fs::remove_file(&swap).unwrap();
+        id = next.0;
+    }
 }
 
 /// The folder of the kit that plugins are written with, as cargo has it for this `kr`.

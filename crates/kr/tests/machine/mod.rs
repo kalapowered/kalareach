@@ -105,6 +105,18 @@ impl Machine {
         self.socket();
     }
 
+    /// Restarts as this other `kr`.
+    #[allow(dead_code, reason = "only the plugin tests use it")]
+    pub fn restart_as(&mut self, other: &std::ffi::OsStr) {
+        self.stop();
+        let ours = kr(&self.home);
+        let mut kr = Command::new(other);
+        kr.env_clear();
+        kr.envs(ours.get_envs().filter_map(|(name, value)| Some((name, value?))));
+        self.main = Self::spawn(kr);
+        self.socket();
+    }
+
     /// Asks it to end, as an update or uninstall does.
     fn stop(&mut self) {
         #[cfg(unix)]

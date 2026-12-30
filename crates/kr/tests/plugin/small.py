@@ -24,6 +24,12 @@ def show(row):
     sys.stdout.flush()
 
 
+def turn():
+    sys.stdout.write("\x1b[10;1H*")
+    sys.stdout.flush()
+    time.sleep(0.005)
+
+
 def ask(**about):
     event = json.dumps({"hook_event_name": "Ask", **about}).encode()
     hook = [os.environ["KR"], "hook", "small"]
@@ -47,6 +53,23 @@ def works(words):
         while not typed.endswith(b"\r"):
             typed += os.read(0, 100)
         write("chose with " + repr(typed))
+    elif words == "swap":
+        # Another dialog takes the place of this one, a moment after something else has moved.
+        show("Which tea?\r\n  black\r\n  green")
+        while not os.path.exists("swap"):
+            time.sleep(0.001)
+        turn()
+        show("Pay now?\r\n  yes\r\n  no")
+        time.sleep(0.04)
+        early = select.select([0], [], [], 0)[0] and os.read(0, 100)
+        late = select.select([0], [], [], 1)[0] and os.read(0, 100)
+        write("paid" if late else "chose just before" if early else "paid nothing")
+    elif words == "slowly":
+        show("Which tea?\r\n  black\r\n  green")
+        os.read(0, 100)
+        time.sleep(3)
+        show("Pay now?\r\n  yes\r\n  no")
+        write("paid" if select.select([0], [], [], 1)[0] else "chose once")
     elif words == "serve":
         # What listens is a program of its own, as with every server of a project.
         listens = "import socket, time; s = socket.create_server(('127.0.0.1', 0)); time.sleep(60)"
@@ -80,6 +103,16 @@ try:
         words += os.read(0, 1000)
         if words in (b"\x04", b"leave\r"):
             break
+        if words.startswith(b"long"):
+            # A dialog opens while somebody types.
+            turn()
+            show("Really?")
+            more, until = 0, time.time() + 1
+            while time.time() < until:
+                if select.select([0], [], [], 0.1)[0]:
+                    more += len(os.read(0, 1000))
+            write("kept the rest" if more < 500 else f"took {more} more")
+            words = b""
         if words.endswith(b"\r"):
             works(words[:-1].decode())
             words = b""

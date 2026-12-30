@@ -209,7 +209,9 @@ async fn say(cx: Cx, item: String, text: String, done: Done) {
         return;
     }
     let on = On::Message { item: item.clone() };
-    let how = Type { on: on.clone(), words: true, only: row(">".to_owned()), ..Type::default() };
+    let unless = vec!["Really?".to_owned()];
+    let only = row(">".to_owned());
+    let how = Type { on: on.clone(), words: true, only, unless, ..Type::default() };
     if let Typed::No { .. } = cx.type_if(text.as_bytes(), how).await {
         cx.hold(&item);
         done.send(no(Why::NotNow, "Small didn't take that."));
