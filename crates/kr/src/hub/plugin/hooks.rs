@@ -268,7 +268,8 @@ impl Follower {
         let _ = waiting.send(order);
     }
 
-    /// This hook is another process's, and so are all others that came from there.
+    /// This hook is another process's, and so are all others that came from there. Those of its own
+    /// process are nobody else's, so that goes on without us.
     pub(super) fn pass_on(self: &Arc<Self>, hook: &str, asked: Asked) {
         let mut hooks: Vec<Waiting> = {
             let mut state = self.state();
@@ -281,6 +282,9 @@ impl Follower {
             state.hooks.extract_if(same).map(|(_, hook)| hook).collect()
         };
         asked.done();
+        if hooks.first().is_some_and(|hook| hook.told.pid == self.process.pid) {
+            return;
+        }
         hooks.sort_by_key(|hook| hook.number);
         let follower = Arc::clone(self);
         self.runtime.spawn(async move {

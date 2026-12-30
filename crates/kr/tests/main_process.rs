@@ -2739,6 +2739,7 @@ fn what_claude_code_asks_from_a_pane_is_answered_on_a_phone() {
             .kr(&["hook", "claude"])
             .env("KR_SESSION", &id)
             .env("CLAUDE_PID", pid.to_string())
+            .env("CLAUDE_CONFIG_DIR", home.0.join(".claude"))
             .env_remove("CLAUDE_CODE_ENTRYPOINT")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -2814,6 +2815,20 @@ fn what_claude_code_asks_from_a_pane_is_answered_on_a_phone() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(allowed.wait().unwrap().success());
+
+    // One that runs a conversation in the background, which nobody shows, asks at the computer
+    // alone, and at once.
+    let sessions = home.0.join(".claude/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let mut hidden = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+    let about = sessions.join(format!("{}.json", hidden.id()));
+    std::fs::write(about, json!({ "jobId": "job" }).to_string()).unwrap();
+    let asked = Instant::now();
+    assert_eq!(printed(hook(hidden.id(), "/w/shop", run("PermissionRequest", "make docs"))), "");
+    assert!(asked.elapsed() < Duration::from_secs(5), "{:?}", asked.elapsed());
+    assert!(asks().is_empty());
+    hidden.kill().unwrap();
+    hidden.wait().unwrap();
 
     // It is killed while it waits.
     let mut fourth = hook(other.id(), "/w/blog", run("PermissionRequest", "make clean"));
