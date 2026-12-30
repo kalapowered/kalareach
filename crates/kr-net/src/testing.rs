@@ -13,7 +13,7 @@ use data_encoding::BASE64URL_NOPAD;
 use iroh::{PublicKey, Signature};
 use iroh_relay::server::{RelayConfig, RelayUrls, Server, ServerConfig};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, mpsc};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -54,6 +54,16 @@ pub fn local() -> &'static Local {
         });
         wait.recv().expect("the test servers started")
     })
+}
+
+/// The server answers 429 to whoever asks about this label from now on.
+pub fn too_many(label: &str) {
+    busy().insert(label.to_owned());
+}
+
+fn busy() -> MutexGuard<'static, HashSet<String>> {
+    static BUSY: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+    BUSY.lock().expect("no test holds this across a panic")
 }
 
 /// Takes the first relay away, for good.
@@ -166,6 +176,9 @@ fn handle(request: &Request, entries: &Entries) -> (&'static str, String) {
         }
         return pass(request, now, &mut entries.passes);
     };
+    if busy().contains(label) {
+        return ("429 Too Many Requests", r#"{"error":"too_many"}"#.into());
+    }
     let shown = entries.shown.entry(label.to_owned()).or_default();
     shown.retain(|(_, until)| *until > now);
     if request.method == "GET" {

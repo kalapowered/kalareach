@@ -272,6 +272,14 @@ async fn an_old_code_and_an_expired_code_do_nothing() {
 }
 
 #[tokio::test]
+async fn says_that_too_many_pair_from_this_network() {
+    let phone = phone().await;
+    let code = Code::new();
+    kr_net::testing::too_many(code.label());
+    assert_eq!(pair(&phone, &code).await, Err(PairError::TooMany));
+}
+
+#[tokio::test]
 async fn a_phone_that_cannot_save_pairs_nothing() {
     let host = Host::start().await;
     let phone = phone().await;

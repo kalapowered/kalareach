@@ -244,7 +244,8 @@ async fn codes(link: &Link, news: mpsc::Sender<PairNews>) {
     let pairing = &link.inner.pairing;
     let number = pairing.number.fetch_add(1, Ordering::Relaxed) + 1;
     let newer = || pairing.number.load(Ordering::Relaxed) != number;
-    let mut troubled = false;
+    // What was last said about our server, so that it is said once.
+    let mut told = "";
     let mut used_up = 0;
     loop {
         // A phone finds this computer through the relay, so no code before it is there. The
@@ -262,7 +263,7 @@ async fn codes(link: &Link, news: mpsc::Sender<PairNews>) {
             return another(&news).await;
         }
         match intro.announce(&link.inner.key, &label, LIVES).await {
-            Ok(()) => troubled = false,
+            Ok(()) => told = "",
             Err(error) => {
                 // Our server counts what a network asks for by the minute.
                 let (text, again) = match error {
@@ -272,8 +273,8 @@ async fn codes(link: &Link, news: mpsc::Sender<PairNews>) {
                     ),
                     _ => ("Can't get a code yet. Trying again.", 3),
                 };
-                if !troubled {
-                    troubled = true;
+                if told != text {
+                    told = text;
                     tracing::warn!("couldn't give out a code: {error}");
                     let _ = news.send(PairNews::Trouble { text: text.to_owned() }).await;
                 }
