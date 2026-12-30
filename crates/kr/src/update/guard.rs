@@ -78,9 +78,14 @@ pub fn healthy(answers: fn() -> bool) {
         while !answers() {
             std::thread::sleep(Duration::from_secs(5));
         }
-        // Computers set up by an earlier version keep the task that it wrote.
+        // Computers set up by an earlier version keep the task and the lines that it wrote.
         #[cfg(windows)]
-        crate::system::refresh_task();
+        {
+            crate::system::refresh_task();
+            if let Err(error) = crate::shell::refresh() {
+                tracing::warn!("PowerShell profile: {error}");
+            }
+        }
         let Ok(Some(lock)) = versions::wait_for_updates(Duration::from_secs(20 * 60)) else {
             return;
         };

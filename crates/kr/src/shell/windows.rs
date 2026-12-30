@@ -64,6 +64,13 @@ pub fn add(shell: Shell) -> io::Result<()> {
     block::add(&profile(shell)?, &lines())
 }
 
+/// Computers set up by an earlier version have its line in their profiles, which can be slower.
+pub fn refresh() -> io::Result<()> {
+    [Shell::WindowsPowerShell, Shell::PowerShell]
+        .into_iter()
+        .try_for_each(|shell| block::refresh(&profile(shell)?, &lines()))
+}
+
 /// Takes the lines out again and leaves the rest of the profile as it was.
 pub fn remove(shell: Shell) -> io::Result<()> {
     if shell == Shell::GitBash {
@@ -245,7 +252,8 @@ fn documents() -> io::Result<PathBuf> {
     found.ok_or_else(|| io::Error::other("Windows doesn't say where the Documents folder is."))
 }
 
-/// The one line that loads the rest. It does nothing and says nothing when `kr` is gone.
+/// The one line that loads the rest. It does nothing and says nothing when `kr` is gone. Every
+/// PowerShell that a script starts runs it too, so it uses no cmdlet: the first loads a module.
 fn lines() -> Vec<u8> {
     let root = paths::root();
     // Written with `$HOME`, so that a profile that follows somebody to another computer works.
@@ -254,7 +262,7 @@ fn lines() -> Vec<u8> {
     } else {
         format!(r"'{}\shell\start.ps1'", escaped(&root))
     };
-    format!("if (Test-Path -LiteralPath {file}) {{ . {file} }}").into_bytes()
+    format!("if ([IO.File]::Exists({file})) {{ . {file} }}").into_bytes()
 }
 
 /// A path for between single quotes. PowerShell takes the curly ones for quotes too.
@@ -289,6 +297,24 @@ mod tests {
         add_to_bash(&home).unwrap();
         assert!(read(".bash_profile").contains("start.bash"));
         std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn an_update_changes_only_a_profile_that_has_the_lines() {
+        let folder = std::env::temp_dir().join(format!("kr-refresh-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("profile.ps1");
+        block::refresh(&file, b"new").unwrap();
+        assert!(!file.exists());
+        std::fs::write(&file, "$mine = 1\r\n").unwrap();
+        block::refresh(&file, b"new").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "$mine = 1\r\n");
+        block::add(&file, b"old").unwrap();
+        let before = std::fs::read_to_string(&file).unwrap();
+        block::refresh(&file, b"new").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before.replace("\r\nold", "\r\nnew"));
+        assert!(before.contains("\r\nold\r\n") && before.ends_with("$mine = 1\r\n"), "{before}");
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

@@ -56,10 +56,21 @@ pub fn add(file: &Path, lines: &[u8]) -> io::Result<()> {
     let top = top(&old, powershell);
     let (from, to) = found.map_or((top, top), |found| (found.from, found.to));
     let new = [&old[..from], &block, &old[to..]].concat();
-    if new == old && !made {
+    if new == old {
         return Ok(());
     }
     write(file, &new)
+}
+
+/// Brings the lines that an earlier version left in a file to what they are now. A file without
+/// them stays as it is.
+#[cfg(windows)]
+pub fn refresh(file: &Path, lines: &[u8]) -> io::Result<()> {
+    match fs::read(file) {
+        Ok(old) if find(&old, file)?.is_some() => add(file, lines),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 pub fn remove(file: &Path) -> io::Result<()> {
