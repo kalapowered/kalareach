@@ -17,7 +17,8 @@
 # and $SYSTEMS on what: ubuntu and fedora by default. It builds everything on $BUILD_HOST and runs it
 # in containers there. That kr trusts only a key that is made for this run. Where $SIGNED names a
 # folder on $BUILD_HOST with a version that a release key signed, as update-from-published.sh takes it,
-# the published program itself updates to that one. It needs $KR_RELEASE_CONFIG, see release.sh.
+# no kr is built, and the published program itself updates to that one. It needs $KR_RELEASE_CONFIG,
+# see release.sh.
 
 set -euo pipefail
 
@@ -64,42 +65,48 @@ set -euo pipefail
 ${BUILD_SETUP:-}
 cd '$remote'
 echo "== Building"
-openssl genpkey -algorithm ed25519 -out key.pem
-key=\$(openssl pkey -in key.pem -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n')
-for tree in old new; do
-    python3 - "src/\$tree/brand/src/lib.rs" "\$key" <<'PY'
+# The plugins are in the tree or in a repository of their own, and cargo knows where.
+plugins=\$(cd src/new && cargo metadata --format-version 1 --locked | python3 -c '
+import json, os, sys
+print(next(os.path.dirname(one["manifest_path"]) for one in json.load(sys.stdin)["packages"] if one["name"] == "kr-plugins"))')
+if [ -n '${SIGNED:-}' ]; then
+    curl -sS -f '$downloads/$old/kr-linux-x86_64.gz' -o given/old.gz
+else
+    openssl genpkey -algorithm ed25519 -out key.pem
+    key=\$(openssl pkey -in key.pem -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n')
+    for tree in old new; do
+        python3 - "src/\$tree/brand/src/lib.rs" "\$key" <<'PY'
 import re, sys
 keys = 'pub const RELEASE_KEYS: [&str; 2] = ["%s"; 2];' % sys.argv[2]
 text, found = re.subn(r"pub const RELEASE_KEYS: \[&str; 2\] = \[.*?\];", keys, open(sys.argv[1]).read(), flags=re.S)
 assert found == 1
 open(sys.argv[1], "w").write(text)
 PY
-done
-# The plugins are in the tree, or where it says that they are.
-plugins=src/new/plugins
-CARGO_TARGET_DIR=\$PWD/target/modules sh "\$plugins/build.sh" "\$PWD/modules" >modules.log 2>&1 || { tail -30 modules.log; exit 1; }
-cp "\$plugins"/programs/*.toml modules/
-echo 1 >modules/SERIAL
-# The new one is built as for a release, however long that takes. A target folder for each tree: cargo
-# gives a crate one file name in all of them.
-build() { # tree version settings...
-    (
-        cd "src/\$1"
-        export KR_VERSION=\$2 KR_PLUGINS='$remote/modules' CARGO_TARGET_DIR='$remote/target/'\$1
-        export CARGO_ZIGBUILD_ZIG_PATH='$ZIG' RUSTFLAGS='$LINUX_RUSTFLAGS' "\${@:3}"
-        cargo zigbuild --quiet --release --locked -p kr --target x86_64-unknown-linux-musl
-    )
-    gzip -n -c "target/\$1/x86_64-unknown-linux-musl/release/kr" >"given/\$1.gz"
-}
-build old $old $QUICK_BUILD
-build new $new
-mkdir -p given/dl/$new
-ln given/new.gz given/dl/$new/kr-linux-x86_64.gz
-printf '{"channel":"test","version":"%s","files":{"linux-x86_64":{"path":"%s/kr-linux-x86_64.gz","sha256":"%s","size":%s,"unpacked":%s}}}\n' \
-    $new $new "\$(sha256sum given/new.gz | cut -d' ' -f1)" "\$(stat -c %s given/new.gz)" \
-    "\$(stat -c %s target/new/x86_64-unknown-linux-musl/release/kr)" >body
-{ openssl pkeyutl -sign -inkey key.pem -rawin -in body | base64 -w 0; printf '\n'; cat body; } >given/dl/test.manifest
-rm key.pem
+    done
+    CARGO_TARGET_DIR=\$PWD/target/modules sh "\$plugins/build.sh" "\$PWD/modules" >modules.log 2>&1 || { tail -30 modules.log; exit 1; }
+    cp "\$plugins"/programs/*.toml modules/
+    echo 1 >modules/SERIAL
+    # The new one is built as for a release, however long that takes. A target folder for each tree: cargo
+    # gives a crate one file name in all of them.
+    build() { # tree version settings...
+        (
+            cd "src/\$1"
+            export KR_VERSION=\$2 KR_PLUGINS='$remote/modules' CARGO_TARGET_DIR='$remote/target/'\$1
+            export CARGO_ZIGBUILD_ZIG_PATH='$ZIG' RUSTFLAGS='$LINUX_RUSTFLAGS' "\${@:3}"
+            cargo zigbuild --quiet --release --locked -p kr --target x86_64-unknown-linux-musl
+        )
+        gzip -n -c "target/\$1/x86_64-unknown-linux-musl/release/kr" >"given/\$1.gz"
+    }
+    build old $old $QUICK_BUILD
+    build new $new
+    mkdir -p given/dl/$new
+    ln given/new.gz given/dl/$new/kr-linux-x86_64.gz
+    printf '{"channel":"test","version":"%s","files":{"linux-x86_64":{"path":"%s/kr-linux-x86_64.gz","sha256":"%s","size":%s,"unpacked":%s}}}\n' \
+        $new $new "\$(sha256sum given/new.gz | cut -d' ' -f1)" "\$(stat -c %s given/new.gz)" \
+        "\$(stat -c %s target/new/x86_64-unknown-linux-musl/release/kr)" >body
+    { openssl pkeyutl -sign -inkey key.pem -rawin -in body | base64 -w 0; printf '\n'; cat body; } >given/dl/test.manifest
+    rm key.pem
+fi
 
 for app in $apps; do
     if [ ! -x "phones/\$app" ]; then
@@ -109,15 +116,13 @@ for app in $apps; do
     fi
     ln "phones/\$app" "given/phones/\$app"
 done
-CARGO_TARGET_DIR=\$PWD/target/agents cargo build --quiet --locked --manifest-path "\$plugins/Cargo.toml" -p kr-test-agents
-cp target/agents/debug/claude target/agents/debug/codex target/agents/debug/model given/agents/
+# cargo takes what lies in its own folder for unchanged, whatever commit it is of. The folder has the
+# name of the commit there.
+agents=\$PWD/target/agents/\$(basename "\$plugins")
+CARGO_TARGET_DIR=\$agents cargo build --quiet --locked --manifest-path "\$plugins/Cargo.toml" -p kr-test-agents
+cp "\$agents/debug/claude" "\$agents/debug/codex" "\$agents/debug/model" given/agents/
 [ -x opencode/opencode ] || bash src/new/scripts/ci-opencode.sh "\$PWD/opencode" >/dev/null
 cp opencode/opencode given/agents/
-
-if [ -n '${SIGNED:-}' ]; then
-    curl -sS -f '$downloads/$old/kr-linux-x86_64.gz' -o given/old.gz
-    rm -r given/dl/$new given/dl/test.manifest
-fi
 
 echo "== The computers"
 has="zsh bash fish nano less python3 tmux git curl ca-certificates strace"
