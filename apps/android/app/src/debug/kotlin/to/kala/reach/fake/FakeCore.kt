@@ -37,6 +37,7 @@ import uniffi.kr_core.Sending
 import uniffi.kr_core.TerminalScreen
 import uniffi.kr_core.TransferProgress
 import uniffi.kr_core.Trouble
+import uniffi.kr_core.Unconfirmed
 import uniffi.kr_core.Watch
 import uniffi.kr_core.WebApp
 import uniffi.kr_core.WebProxy
@@ -125,6 +126,8 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
     }
 
     override fun active(active: Boolean) {}
+
+    override fun unconfirmed(): List<Unconfirmed> = emptyList()
 
     private fun nowAccount(card: AccountCard) {
         account = card
