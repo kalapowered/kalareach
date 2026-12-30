@@ -478,17 +478,17 @@ def held(r):
     assert sent["is"] == "said" and not sent.get("held") and not sent.get("queued"), sent
 
     # Escape at the desk is a stop too.
-    held_one("PEAR")
+    held_one("OLIVE")
     keys("Escape")
     time.sleep(0.5)
     keys("Escape")
-    row = held_row("PEAR")
+    row = held_row("OLIVE")
     r.press("held/delete", row["id"])
     wait("the note", lambda: r.find("note", lambda i: "was deleted" in i["text"]), 10)
     r.say("Reply with exactly one word: KIWI")
     r.wrote("KIWI")
     r.idle()
-    never("PEAR")
+    never("OLIVE")
 
 
 def interrupt_compact(r):
