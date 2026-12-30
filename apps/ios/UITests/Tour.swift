@@ -543,10 +543,10 @@ class Screens: XCTestCase {
         // The computer's own address opens here, and a tap on it presses no key.
         let link = app.links.matching(NSPredicate(format: "label CONTAINS 'localhost'")).firstMatch
         XCTAssertTrue(link.waitForExistence(timeout: 6), "no link to tap")
-        // A link inside Text has no frame to a test, so the tap goes where it stands: on the last row
-        // of the screen's box.
+        // A link inside Text has no frame to a test, so the tap goes where it stands: on the last line
+        // but one of the screen's box, where the last row wraps.
         let box = app.descendants(matching: .any).matching(identifier: "ask-rows").firstMatch
-        box.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 1)).withOffset(CGVector(dx: 170, dy: -20)).tap()
+        box.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 1)).withOffset(CGVector(dx: 170, dy: -36)).tap()
         XCTAssertTrue(app.navigationBars.buttons["Close"].waitForExistence(timeout: 6))
         button("Close")
         XCTAssertTrue(exists("ask-rows"), "the card is gone")
