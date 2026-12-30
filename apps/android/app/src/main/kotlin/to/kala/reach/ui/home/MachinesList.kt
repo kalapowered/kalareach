@@ -269,7 +269,8 @@ private fun Offer(title: String, start: String, enabled: Boolean, busy: Boolean,
 @Composable
 private fun summary(model: AppModel): String? {
     val sessions = model.machines.flatMap { it.sessions }
-    val needs = sessions.count { it.needsYou }
+    // A question of a computer that is offline can't be answered now, and doesn't count.
+    val needs = model.machines.filter { it.link == MachineLink.Connected }.sumOf { card -> card.sessions.count { it.needsYou } }
     val working = sessions.count { it.state is SessionState.Working && !it.needsYou }
     val parts = listOfNotNull(
         if (needs > 0) pluralStringResource(R.plurals.count_needs_you, needs, needs) else null,

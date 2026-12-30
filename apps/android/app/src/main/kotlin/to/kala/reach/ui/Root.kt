@@ -117,7 +117,7 @@ fun Root(model: AppModel) {
 
         val route = entry?.destination?.route.orEmpty()
         // An offer to add something waits for what needs an answer, for the typing and for other sheets.
-        val calm = model.asksToShow.isEmpty() && !WindowInsets.isImeVisible && !route.startsWith("pair") &&
+        val calm = model.asksToKeep.isEmpty() && !WindowInsets.isImeVisible && !route.startsWith("pair") &&
             model.newSession == null && !model.offerNotifications
         val join = model.join?.takeIf { !it.offered || calm }
         // No sheet rises over the keyboard, nor over a file or a page that was opened to be looked at:

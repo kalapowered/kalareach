@@ -26,6 +26,7 @@ import to.kala.reach.push.Notifications
 import uniffi.kr_core.AccountCard
 import uniffi.kr_core.CoreInterface
 import uniffi.kr_core.MachineCard
+import uniffi.kr_core.MachineLink
 import uniffi.kr_core.Trouble
 import uniffi.kr_wire.Answer
 import uniffi.kr_wire.Ask
@@ -272,12 +273,23 @@ class AppModel(
     /** The session whose terminal is on screen. */
     var inTerminal by mutableStateOf<SessionRef?>(null)
 
-    /** The asks that should come up by themselves. */
-    val asksToShow: List<OpenAsk>
+    /**
+     * The asks that a sheet which is up may go on showing: of a computer that is there or being
+     * reached, as every one is for a moment when the app comes back, and one that was answered,
+     * so that an answer that fails says so where it was tapped. One of a computer that is offline
+     * stays in its session: it can't be answered now.
+     */
+    val asksToKeep: List<OpenAsk>
         get() = openAsks.filter {
-            // A terminal view already shows what an ask would that is only a piece of its screen.
-            it.id !in putAside && (it.ref != onScreen || it.ref == inTerminal && !it.ask.what.isOnScreen)
+            val link = card(it.ref.machine)?.link
+            (link == MachineLink.Connected || link is MachineLink.Connecting || it.id in answering) &&
+                // A terminal view already shows what an ask would that is only a piece of its screen.
+                it.id !in putAside && (it.ref != onScreen || it.ref == inTerminal && !it.ask.what.isOnScreen)
         }
+
+    /** The asks that should come up by themselves: only those that can be answered now. */
+    val asksToShow: List<OpenAsk>
+        get() = asksToKeep.filter { card(it.ref.machine)?.link == MachineLink.Connected }
 
     fun putAside(ask: String) {
         putAside = putAside + ask

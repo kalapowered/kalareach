@@ -55,7 +55,8 @@ fun NeedsYouHost(model: AppModel, mayRise: Boolean) {
         // An answer on its way stays up until it is over; a failed one can be put aside.
         model.answering[id]?.takeIf { it.state != Answering.State.Failed }?.open?.takeIf { id !in model.withdrawn }
             ?: model.overtaken[id]?.open
-            ?: waiting.firstOrNull { it.id == id }
+            // What was typed into it stays with it, also while its computer is being reached.
+            ?: model.asksToKeep.firstOrNull { it.id == id }
     }
     val shown = held ?: waiting.firstOrNull()?.takeIf { mayRise }
     SideEffect { current = shown?.id }
