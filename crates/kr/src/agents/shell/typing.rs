@@ -5,7 +5,7 @@
 //! two could run as one.
 
 use super::block::Block;
-use super::waiting::{SHELL_LINES, keep};
+use super::waiting::{SHELL_LINES, keep_rest};
 use super::{Shell, Unrun, asks_for_more, run};
 use crate::agents::{self, quoter};
 use crate::hub::{Cx, Done};
@@ -211,7 +211,7 @@ impl Shell {
                     && let Some(message) = message
                 {
                     cx.queue(&id, message);
-                    keep(cx, &id);
+                    keep_rest(cx, &id);
                 }
             }
         }
@@ -225,7 +225,7 @@ pub(super) fn give_back(cx: &Cx, line: Typing, why: Got) {
         // The second line of a message before it, in a shell that takes no paste as one: so this one
         // goes on waiting for the prompt after that. What the desk starts holds it by itself.
         Of::Row(_) if why == agents::no(Why::NotNow, STARTED) => {}
-        Of::Row(id) => keep(cx, &id),
+        Of::Row(id) => keep_rest(cx, &id),
     }
 }
 

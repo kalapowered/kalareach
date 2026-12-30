@@ -418,11 +418,17 @@ fn show(cx: &Cx, line: &Line) {
     cx.queue(&line.id, message);
 }
 
-/// Only the person sends this line now, and what came after it. The person is told why.
-fn keep_from(cx: &Cx, id: &str, why: &str) {
+/// Only the person sends this line now, and what came after it, which may count on it: `rm` behind
+/// a `cd`.
+pub(super) fn keep_rest(cx: &Cx, id: &str) {
     for next in cx.queued(SHELL_LINES).iter().filter(|next| next.as_str() >= id) {
         keep(cx, next);
     }
+}
+
+/// The same, and the person is told why.
+fn keep_from(cx: &Cx, id: &str, why: &str) {
+    keep_rest(cx, id);
     cx.put(format!("why-{id}"), What::Note { text: why.to_owned(), bad: false });
 }
 

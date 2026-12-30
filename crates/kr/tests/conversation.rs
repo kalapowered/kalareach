@@ -2171,12 +2171,7 @@ async fn a_line_is_not_typed_behind_what_stands_at_the_prompt() {
     assert_eq!(shell.done("echo three").await.output.trim(), "three");
     shell.back().await;
 
-    let nothing = match shell.name.as_str() {
-        "zsh" => r"nothing() { :; }; zle -N nothing; bindkey -M emacs '\e[57999u' nothing",
-        "fish" => r"bind \e\[57999u true",
-        _ => r#"bind -x '"\e[57999u": true'"#,
-    };
-    shell.run(nothing).await;
+    shell.run(shell.deaf()).await;
     assert_eq!(shell.run("echo first").await.output.trim(), "first");
 
     // Also with the cursor back at its start.
@@ -2535,6 +2530,16 @@ impl Shell {
         })
     }
 
+    /// The line that has the shell do nothing on the key with which kr puts aside what stands at
+    /// the prompt.
+    fn deaf(&self) -> &'static str {
+        match self.name.as_str() {
+            "zsh" => r"nothing() { :; }; zle -N nothing; bindkey -M emacs '\e[57999u' nothing",
+            "fish" => r"bind \e\[57999u true",
+            _ => r#"bind -x '"\e[57999u": true'"#,
+        }
+    }
+
     /// Says a line and waits until its command runs.
     async fn begin(&self, line: &str) {
         self.say(line, Vec::new());
@@ -2666,6 +2671,39 @@ async fn what_waits_behind_an_unfinished_line_is_sent_after_its_stop() {
     assert_eq!(shell.done("echo beh''ind").await.output.trim(), "behind");
     shell.over("echo beh''ind").await;
     assert_eq!(shell.run("echo fresh").await.output.trim(), "fresh");
+}
+
+/// Something stands at the prompt that the shell doesn't put aside, so the line that waited for it
+/// is given up. What was sent after it may count on it, and isn't run without it.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_sent_after_a_line_that_is_given_up_waits_too() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let work = machine.home.join("work");
+    std::fs::create_dir_all(work.join("project")).unwrap();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.run(shell.deaf()).await;
+    // What a command leaves running prints there again and again.
+    shell.begin("sh -c 'until [ -e quiet ]; do sleep 0.2; echo busy; done' & sleep 2").await;
+    shell.say("cd project", Vec::new());
+    shell.say("touch built", Vec::new());
+    let (first, ..) = wait("held", || shell.waits("cd project").filter(|row| row.2)).await;
+    std::fs::write(work.join("quiet"), "").unwrap();
+    // At once, and not when it was given up as well.
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let (second, ..) = shell.waits("touch built").filter(|row| row.2).expect("held as well");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!work.join("built").exists());
+    // Now it is quiet there, and the person sends both.
+    for (id, line) in [(first, "cd project"), (second, "touch built")] {
+        shell.press("ctrl+c");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        shell.row("held/send", &id).await;
+        shell.done(line).await;
+        shell.back().await;
+    }
+    assert!(work.join("project/built").exists());
 }
 
 /// An apostrophe opens a quote. The message after that is a line of its own and not the rest.
