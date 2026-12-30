@@ -180,8 +180,8 @@ impl Shell {
     pub(super) async fn type_line(&mut self, cx: &Cx, line: Typing, keys: &[u8]) {
         let message = match &line.of {
             Of::Phone(_) => None,
-            // Somebody may have deleted or held it.
-            Of::Row(id) if !cx.queued(SHELL_LINES).contains(id) => return,
+            // Somebody may have deleted or held it, or stopped what waits a moment ago.
+            Of::Row(id) if !cx.queued(SHELL_LINES).contains(id) || cx.stops_now() => return,
             Of::Row(id) => cx.waiting(id),
         };
         let was_ready = self.ready;

@@ -517,6 +517,11 @@ impl Cx {
         stopped.is_some_and(|stopped| stopped > read)
     }
 
+    /// Whether a phone has just stopped what runs, and the session's task has not heard of it yet.
+    pub fn stops_now(&self) -> bool {
+        self.hub.live(&self.session, |live| live.phone_stopped).unwrap_or(true)
+    }
+
     /// The program that this types into, where that isn't the session's own shell.
     pub fn program(&self) -> Option<u32> {
         self.to
@@ -570,6 +575,9 @@ impl Cx {
         bytes: &[u8],
         within: Duration,
     ) -> Result<hold::Typed, hold::Closed> {
+        if self.read.is_some_and(|read| self.stopped_since(read)) {
+            return Ok(hold::Typed::Gone);
+        }
         let lines = reader.shell && !reader.may_ask;
         self.hold.type_within(reader.program, bytes, within, lines).await
     }
