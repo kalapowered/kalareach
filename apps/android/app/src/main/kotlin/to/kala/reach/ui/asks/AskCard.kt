@@ -58,7 +58,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import to.kala.reach.R
 import to.kala.reach.design.ButtonKind
@@ -121,11 +120,8 @@ fun AskCard(model: AppModel, open: OpenAsk, waiting: Int, modifier: Modifier = M
         val menu = remember(what) { menuHeadline(what) }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
             Leaf()
-            Text(
-                menu ?: line, Modifier.weight(1f), style = Type.secondaryStrong,
-                // What an Allow is for is never cut: it may name a server or a tool.
-                maxLines = if (what is AskWhat.Permission) Int.MAX_VALUE else if (menu == null) 2 else 4,
-                overflow = TextOverflow.Ellipsis)
+            // What an answer is for is never cut: it may name a server, a tool or a long path. The card scrolls.
+            Text(menu ?: line, Modifier.weight(1f), style = Type.secondaryStrong)
             if (waiting > 1) Text(stringResource(R.string.one_of, waiting), style = Type.footnote, color = p.inkThird)
         }
         // A short question is the headline, in full: what is asked has to be there before it is answered.
