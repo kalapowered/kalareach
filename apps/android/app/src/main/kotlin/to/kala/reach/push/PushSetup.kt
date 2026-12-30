@@ -29,6 +29,13 @@ object PushSetup {
     var busy = false
         private set
 
+    /** Why no notification can ever reach this phone, in words for the person, or nothing. */
+    fun impossible(context: Context): String? = when {
+        !PlayServices.configured -> context.getString(R.string.push_not_built)
+        !PlayServices.present(context) -> context.getString(R.string.push_no_play_services)
+        else -> null
+    }
+
     fun refresh(context: Context, model: AppModel) {
         // Before the first machine is paired nobody has been asked, and nothing is registered.
         if (!model.prefs.askedNotifications) return

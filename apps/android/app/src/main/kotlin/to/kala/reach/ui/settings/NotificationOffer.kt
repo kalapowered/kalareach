@@ -4,8 +4,10 @@
 
 package to.kala.reach.ui.settings
 
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.remember
 import to.kala.reach.design.KalaSheet
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.style.TextAlign
@@ -57,12 +59,14 @@ fun NotificationOffer(model: AppModel) {
         done()
         PushSetup.refresh(context, model)
     }
+    // Where nothing can arrive, the offer would be a promise: say so instead, and switch nothing.
+    val never = remember { PushSetup.impossible(context) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         done()
         PushSetup.refresh(context, model)
     }
     // Open in full: with large text half a screen would hide the way to say no.
-    KalaSheet(onDismiss = ::notNow, state = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    KalaSheet(onDismiss = { if (never == null) notNow() else done() }, state = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(
             Modifier.navigationBarsPadding().fillMaxWidth().padding(horizontal = Space.page).testTag("notification-offer"),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -72,15 +76,21 @@ fun NotificationOffer(model: AppModel) {
                 Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Icon(Icons.Rounded.NotificationsActive, null, Modifier.padding(vertical = Space.xs).size(40.dp), tint = p.amberText)
+                val bell = if (never == null) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff
+                Icon(bell, null, Modifier.padding(vertical = Space.xs).size(40.dp), tint = p.amberText)
                 Text(
-                    stringResource(R.string.notify_title), Modifier.padding(top = Space.xs).semantics { heading() },
+                    stringResource(if (never == null) R.string.notify_title else R.string.notify_never),
+                    Modifier.padding(top = Space.xs).semantics { heading() },
                     style = Type.sheetTitle, textAlign = TextAlign.Center,
                 )
                 Text(
-                    stringResource(R.string.notify_why), Modifier.padding(top = Space.xs, bottom = Space.l),
+                    never ?: stringResource(R.string.notify_why), Modifier.padding(top = Space.xs, bottom = Space.l),
                     style = Type.body, color = p.inkSecond, textAlign = TextAlign.Center,
                 )
+            }
+            if (never != null) {
+                KalaButton(stringResource(R.string.ok), ::done, Modifier.fillMaxWidth().padding(bottom = Space.s))
+                return@Column
             }
             KalaButton(stringResource(R.string.allow_notifications), {
                 if (Build.VERSION.SDK_INT >= 33) {

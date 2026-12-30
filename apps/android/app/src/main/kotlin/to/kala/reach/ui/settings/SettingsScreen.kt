@@ -5,6 +5,7 @@
 
 package to.kala.reach.ui.settings
 
+import android.os.Build
 import androidx.compose.runtime.saveable.rememberSaveable
 import android.content.Intent
 import android.provider.Settings
@@ -53,6 +54,8 @@ import to.kala.reach.model.AppModel
 import to.kala.reach.model.Go
 import to.kala.reach.model.Prefs
 import to.kala.reach.push.PushSetup
+import to.kala.reach.push.openMakerPage
+import to.kala.reach.push.stopsApps
 import to.kala.reach.ui.home.PageTitle
 import to.kala.reach.ui.rememberNow
 import uniffi.kr_core.MachineLink
@@ -84,6 +87,8 @@ fun SettingsScreen(model: AppModel, modifier: Modifier = Modifier) {
     val told = allowed && (prefs.notifyNeeds || prefs.notifyFinished)
     val unreached = model.machines.filter { it.machine.id in waiting && !(settingUp && it.link == MachineLink.Connected) }
     val failure = PushSetup.failure
+    val never = remember(now) { PushSetup.impossible(context) }
+    val stops = remember { stopsApps(Build.MANUFACTURER) }
     fun tryAgain() = PushSetup.refresh(context, model)
     LazyColumn(modifier.testTag("settings"), contentPadding = PaddingValues(bottom = Space.xl)) {
         item { PageTitle(stringResource(R.string.settings)) }
@@ -140,7 +145,9 @@ fun SettingsScreen(model: AppModel, modifier: Modifier = Modifier) {
                 PushSetup.refresh(context, model)
             }
         }
-        if (told && failure != null) {
+        if (never != null) {
+            item { PlainRow { TitleAndNote(never, null, p.inkSecond) } }
+        } else if (told && failure != null) {
             item {
                 PlainRow(trailing = { TextAction(stringResource(R.string.try_again), ::tryAgain) }) {
                     TitleAndNote(failure, null, p.danger)
@@ -159,6 +166,14 @@ fun SettingsScreen(model: AppModel, modifier: Modifier = Modifier) {
                         p.inkSecond,
                     )
                 }
+            }
+        }
+
+        if (never == null && told && stops) {
+            item {
+                PlainRow(trailing = {
+                    TextAction(stringResource(R.string.open_settings), { openMakerPage(context, Build.MANUFACTURER) })
+                }) { TitleAndNote(stringResource(R.string.maker_title), stringResource(R.string.maker_note)) }
             }
         }
 
