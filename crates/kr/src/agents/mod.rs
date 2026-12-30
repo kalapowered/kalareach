@@ -54,7 +54,10 @@ pub fn asked() -> Option<(Launch, Vec<OsString>)> {
     if let Some(module) = stand_in::plugin::of(&name) {
         return Some((Box::new(move |args| stand_in::plugin::launch(&module, args)), args));
     }
-    (name == codex::NAME).then(|| (Box::new(codex::launch) as Launch, args))
+    if name == codex::NAME {
+        return Some((Box::new(codex::launch), args));
+    }
+    Some((Box::new(move |args| stand_in::alone(&name, &args)), args))
 }
 
 /// The module for the program in front of one session.

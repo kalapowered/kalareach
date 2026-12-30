@@ -75,17 +75,23 @@ impl Wraps {
 const OFTEN: [&str; 6] = ["aliases", "hold", "hook", "main", "new", "window"];
 
 /// Which of the commands that `kr` stands in front of this process was started as, through our shim
-/// or as `kr <name>`, and the words after it.
+/// or as `kr <name>`, and the words after it. A shim whose plugin is gone stays, because an open shell
+/// may remember where it is, and its words are never `kr`'s own.
 pub fn asked() -> Option<(String, Vec<OsString>)> {
     let mut args = std::env::args_os();
     let first = args.next()?;
-    asked_as(&first, args, crate::plugins::stand_ins)
+    let left = |name: &OsStr| {
+        let shim = crate::paths::root().join("shims").join(name);
+        shim.with_added_extension(std::env::consts::EXE_EXTENSION).exists()
+    };
+    asked_as(&first, args, crate::plugins::stand_ins, left)
 }
 
 fn asked_as(
     first: &OsStr,
     args: impl Iterator<Item = OsString>,
     names: impl FnOnce() -> Vec<String>,
+    left: impl FnOnce(&OsStr) -> bool,
 ) -> Option<(String, Vec<OsString>)> {
     let mut args = args.peekable();
     // Windows and macOS find the shim however the word is capitalised.
@@ -97,6 +103,9 @@ fn asked_as(
     }
     let names = names();
     let shim = !own && names.iter().any(|name| stem.eq_ignore_ascii_case(name));
+    if !own && !shim && left(stem) {
+        return Some((stem.to_str()?.to_owned(), args.collect()));
+    }
     // `kr codex`, but not `opencode codex`, where it is a folder.
     let word = if shim { stem.to_owned() } else { args.next()? };
     let name = names.into_iter().find(|name| match shim {
@@ -140,6 +149,12 @@ pub fn launch<P, S: Future<Output = Result<ExitCode, W>>, W: Display>(
         }
     }
     sys::plain(name, sys::command(&program, packages), args)
+}
+
+/// Runs the program as it is, for a shim that no plugin has any more.
+pub fn alone(name: &str, args: &[OsString]) -> ExitCode {
+    let no_stand = |_: &[OsString]| None::<()>;
+    launch(Wraps::new(name, &[]), args, no_stand, |_, ()| async { Err("no plugin") })
 }
 
 /// Where the main process finds the `kr` that stands in front of a terminal's program, by its
@@ -233,13 +248,17 @@ mod tests {
             let mut words = line.split(' ').map(OsString::from);
             let first = words.next().unwrap();
             let names = || vec!["codex".to_owned(), "opencode".to_owned()];
-            asked_as(&first, words, names).map(|(name, args)| (name, args.len()))
+            let left = |name: &OsStr| name == "gemini";
+            asked_as(&first, words, names, left).map(|(name, args)| (name, args.len()))
         };
         let is = |name: &str, words: usize| Some((name.to_owned(), words));
         assert_eq!(asked("codex"), is("codex", 0));
         assert_eq!(asked("/x/shims/Codex resume --last"), is("codex", 2));
         assert_eq!(asked("kr codex -m o"), is("codex", 2));
         assert_eq!(asked("kr opencode"), is("opencode", 0));
+        // A shim that no plugin has any more, and its words aren't ours.
+        assert_eq!(asked("/x/shims/gemini update"), is("gemini", 1));
+        assert_eq!(asked("kr gemini"), None);
         // The folder `codex`.
         assert_eq!(asked("opencode codex"), is("opencode", 1));
         assert_eq!(asked("kr Codex"), None);
