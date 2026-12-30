@@ -201,8 +201,9 @@ print("echo agent ready", flush=True)
 for line in sys.stdin:
     with open("got.txt", "a") as got:
         got.write(line)
-    if line.strip() == "bye":
-        break
+    if line.strip() == "tidy up":
+        print("Delete the drafts? [y/N] ", end="", flush=True)
+        print("answered", sys.stdin.readline().strip(), flush=True)
     print("noted", flush=True)
 with open("got.txt", "a") as got:
     got.write("left by itself\n")

@@ -75,21 +75,6 @@ pub enum Front {
     Plugin(InFront),
 }
 
-/// An agent that draws the whole screen scrolls its own text by the wheel, and only where the text
-/// is: its first and last rows stand still. One without the mouse gets nothing, as an arrow key would
-/// bring an old message back into its box.
-pub async fn wheel(cx: &Cx, view: &View, rows: i32) -> Got {
-    if !view.full_screen() || !view.mouse() {
-        return not_now();
-    }
-    let size = view.dimensions();
-    let button = if rows < 0 { 64 } else { 65 };
-    let step = format!("\x1b[<{button};{};{}M", size.cols / 2 + 1, size.rows / 2 + 1);
-    // One is about three rows.
-    let count = rows.unsigned_abs().min(200).div_ceil(3) as usize;
-    typing::type_in(cx, step.repeat(count).as_bytes()).await
-}
-
 macro_rules! each {
     ($front:expr, $module:ident => $do:expr, else $other:expr) => {
         match $front {
@@ -106,11 +91,12 @@ impl Front {
     pub fn unfollowed(&self) -> bool {
         match self {
             Front::Plugin(plugin) => plugin.unfollowed(),
-            _ => false,
+            Front::Screen(screen) => screen.is_agent(),
+            Front::Shell(_) => false,
         }
     }
 
-    /// Tells the shell whether an agent is in front of it, before the output that says.
+    /// Tells the shell whether an agent is in front of it, before it gets the output.
     pub fn under(&mut self, agent: bool) {
         if let Front::Shell(shell) = self {
             shell.under(agent);

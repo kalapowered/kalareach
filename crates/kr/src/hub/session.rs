@@ -1146,18 +1146,14 @@ impl Task {
         }
     }
 
-    /// What is in front has a module that says itself what it does and asks. An editor's module only
-    /// shows it: what `git commit` prints after its editor is the output of a command.
-    fn is_agent(&self) -> bool {
-        let agent = || {
-            let known = self.program.as_ref().and_then(agents::apps::known);
-            known.is_some_and(|app| app.program.agent)
-        };
-        match &self.over {
-            None => false,
-            Some(Front::Plugin(plugin)) => plugin.speaks(),
-            Some(_) => agent(),
-        }
+    /// What is in front has a module that says itself what it does and asks.
+    fn is_followed(&self) -> bool {
+        matches!(&self.over, Some(Front::Plugin(plugin)) if !plugin.is_plain())
+    }
+
+    /// What is in front is an agent, and nothing but its screen says what it does and asks.
+    fn unfollowed(&self) -> bool {
+        self.over.as_ref().is_some_and(Front::unfollowed)
     }
 
     /// `kr open` is in front.
@@ -1183,8 +1179,8 @@ impl Task {
         self.waits.printed();
         // The shell needs the marks and the output also when a program is in front of it: the
         // command that started it may be all there is to show.
-        self.shell.under(self.is_agent());
-        let another = self.draws_another(false);
+        self.shell.under(self.is_followed() || self.unfollowed());
+        let another = self.draws_another();
         if let Some(over) = &mut self.over {
             match another {
                 true => over.shown(&self.cx, &self.view),
@@ -1280,8 +1276,8 @@ impl Task {
         // It reads for itself, and what waits for the prompt was not written for it.
         self.shell.hold_waiting(&self.cx);
         self.shell.open(&self.cx);
-        // An agent's own module says when it works.
-        if !self.is_agent() {
+        // Its own module says when it works.
+        if !self.is_followed() {
             self.cx.hub.update(&self.cx.session, |live| {
                 if matches!(live.state, SessionState::Working { .. }) {
                     live.state = SessionState::Idle;
@@ -1627,17 +1623,16 @@ impl Task {
     /// Looks whether a program that runs has asked something and waits, and says so on a card.
     /// `answer`: what a phone pressed on the card goes in.
     fn look_for_ask(&mut self, answer: bool) {
-        // Without marks, a program in front is all that we know of work going on. An agent's own
-        // module says what it asks, and the password line what is not to be shown.
+        // Without marks, a program in front is all that we know of work going on. A module says
+        // itself what its program asks, and the password line what is not to be shown.
         let unrun = self.shell.unrun().filter(|_| self.command.is_none() && self.over.is_none());
         let runs = match self.marked {
             true => self.command.is_some() || unrun.is_some(),
             // The start file may ask by itself, before the first prompt.
             false => self.program.is_some() || self.asks_first.is_some(),
         };
-        let unfollowed = self.over.as_ref().is_some_and(Front::unfollowed);
         let may = runs
-            && (unfollowed || !self.is_agent() && !self.view.full_screen())
+            && (self.unfollowed() || !self.is_followed() && !self.view.full_screen())
             // What is asked there has its card from the session that asks it.
             && !self.shows_another()
             && self.question.open().is_none();
@@ -2055,7 +2050,7 @@ impl Task {
             self.cx.agent_left();
         }
         let covered = std::mem::take(&mut self.covered);
-        if same && (full_screen == self.full_screen || self.is_agent()) {
+        if same && (full_screen == self.full_screen || self.is_followed()) {
             self.full_screen = full_screen;
             if covered && let Some(over) = &mut self.over {
                 over.shown(&self.cx, &self.view);
@@ -2094,7 +2089,7 @@ impl Task {
         if came {
             self.due = None;
         }
-        self.waits.restless = self.over.as_ref().is_some_and(Front::unfollowed);
+        self.waits.restless = self.unfollowed();
         if !same {
             // A list that the line editor opens is in front before any command is. What the line
             // then runs is not the list's.
@@ -2200,9 +2195,9 @@ impl Task {
         true
     }
 
-    /// The state after another program came in front. An agent's module says more itself.
+    /// The state after another program came in front. A module says more itself.
     fn settle(&mut self) {
-        let waits_for_person = self.is_agent()
+        let waits_for_person = self.is_followed()
             || self.shows_another()
             || self.program.as_ref().is_some_and(|program| {
                 let line = self.command.as_ref().map(|command| command.line.as_str());
@@ -2722,15 +2717,6 @@ impl Task {
             return;
         }
         cx.to = self.program.as_ref().filter(|_| !stops_line).map(|program| program.pid);
-        let agent = self.is_agent();
-        // Lines that wait for a shell without our lines may start a program, and what is said to
-        // that doesn't wait behind the rest of them.
-        let reads = !self.marked && self.fed && self.start_file_runs();
-        if let Front::Shell(shell) = &mut self.shell {
-            shell.begins(early || !answers && !reads && shell.waits_for_prompt(&cx));
-        }
-        // An answer to a card starts nothing that a later line could be for.
-        self.fed |= matches!(act, Act::Say { .. } | Act::Run { .. }) && !early && !asked;
         let module = self.over.as_mut().unwrap_or(&mut self.shell);
         let got = match act {
             // It answers itself, because the program may not be ready to take it yet.
@@ -2747,7 +2733,6 @@ impl Task {
             },
             Act::Scroll { rows } => match module {
                 Front::Plugin(plugin) => return plugin.scroll(&cx, rows, done),
-                _ if agent => agents::wheel(&cx, &self.view, rows).await,
                 _ => module.scroll(&cx, &self.view, rows).await,
             },
             Act::Press { keys } => match module {

@@ -79,6 +79,10 @@ impl Screen {
         cx.show_screen(self.pid, screen);
     }
 
+    pub fn is_agent(&self) -> bool {
+        self.plugin().is_some_and(|plugin| plugin.program.agent)
+    }
+
     /// Looked up each time, so that a newer plugin counts at once.
     fn plugin(&self) -> Option<Arc<Plugin>> {
         plugins::for_command(&self.program)
@@ -315,6 +319,9 @@ impl Screen {
     /// Scrolls the program. Negative rows show what comes before.
     pub async fn scroll(&mut self, cx: &Cx, view: &View, rows: i32) -> Got {
         self.way = None;
+        if self.is_agent() {
+            return wheel(cx, view, rows).await;
+        }
         let back = rows < 0;
         let count = rows.unsigned_abs().min(200) as usize;
         let page = count >= usize::from(view.dimensions().rows) / 2;
