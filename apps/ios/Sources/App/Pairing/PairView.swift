@@ -107,7 +107,9 @@ struct PairView: View {
                     // Another computer may have no kr yet, and then `kr pair` means nothing there.
                     if !model.machines.isEmpty, !typing, step == nil {
                         VStack(alignment: .leading, spacing: 0) {
-                            Text("New computer? Run this there first").font(Type.secondStrong)
+                            Text(windows ? "New computer? Run this there first, in PowerShell" : "New computer? Run this there first")
+                                .font(Type.secondStrong)
+                                .fixedSize(horizontal: false, vertical: true)
                             InstallLine(windows: $windows)
                         }
                     }
