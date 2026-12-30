@@ -65,6 +65,12 @@ pub fn around() -> Vec<Arc<Plugin>> {
     all().iter().filter(around).cloned().collect()
 }
 
+/// Such a program opens terminals that are left alone, and sets no variable in them.
+#[cfg(target_os = "linux")]
+pub fn is_parent(name: &str) -> bool {
+    all().iter().any(|one| one.program.parents.iter().any(|parent| parent == name))
+}
+
 /// What this process runs in a pane of, whose panes can outlive the session that they name.
 pub fn panes_of() -> Option<String> {
     around().iter().find(|one| one.program.panes)?.program.commands.first().cloned()

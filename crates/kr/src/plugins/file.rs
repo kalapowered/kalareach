@@ -57,7 +57,7 @@ pub fn read_own(id: &str, text: &str) -> Result<Plugin, String> {
         let table = parse::<toml::Table>(text)?;
         let program = table.get("program").and_then(Value::as_table);
         let has = |key: &&str| program.is_some_and(|program| program.contains_key(&key[8..]));
-        let more = ["program.checkouts", "program.inside"].into_iter().find(has);
+        let more = ["program.checkouts", "program.inside", "program.parents"].into_iter().find(has);
         let odd = table.keys().map(String::as_str).find(|key| !OWN.contains(key));
         if let Some(key) = odd.or(more) {
             return Err(format!("{key} counts only in the files that come with KalaReach"));
@@ -149,7 +149,8 @@ fn check(plugin: &Plugin) -> Result<(), String> {
     let kinds = plugin.shell.iter().flat_map(|shell| &shell.kinds);
     let stands_for = plugin.stand_in.iter().map(|rules| &rules.command);
     let mut names = program.commands.iter().chain(kinds.map(|kind| &kind.name)).chain(stands_for);
-    let nameless = plugin.shell.is_none() && program.inside.is_empty();
+    let around = !program.inside.is_empty() || !program.parents.is_empty();
+    let nameless = plugin.shell.is_none() && !around;
     if program.commands.is_empty() && nameless || names.clone().any(odd) {
         return Err("commands needs the plain names that the program runs under".into());
     }
@@ -290,6 +291,7 @@ mod tests {
             "[program]\ncommands = ['x']\n[allow]\nhttp = true",
             "[program]\ncommands = ['x']\ncheckouts = ['.x']",
             "[program]\ncommands = ['x']\ninside = ['X']",
+            "[program]\ncommands = ['x']\nparents = ['x']",
             "[program]\ncommands = ['x']\n[session.env]\nA = 'b'",
         ] {
             assert!(own(more).unwrap().contains("counts only in the files"), "{more}");

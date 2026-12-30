@@ -74,14 +74,12 @@ fn started_by() -> Option<&'static str> {
     None
 }
 
-/// A terminal inside another of KDE's programs. Dolphin types `cd` and a folder there while the
-/// process that it started is the one in front: in place of the shell, `kr` always is, whatever runs
-/// in the session. Kate and KDevelop are editors, whose terminals are left alone everywhere.
+/// A terminal inside another program that says so in no variable, such as a file manager.
 pub fn in_a_panel() -> bool {
     #[cfg(target_os = "linux")]
     return super::linux::above()
         .find(|program| !crate::plugins::is_shell(program.trim_start_matches('-')))
-        .is_some_and(|program| ["dolphin", "kate", "kdevelop"].contains(&program.as_str()));
+        .is_some_and(|program| crate::plugins::is_parent(&program));
     #[cfg(not(target_os = "linux"))]
     false
 }

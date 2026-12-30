@@ -21,6 +21,8 @@ mod old;
 
 pub use file::Plugin;
 pub use keys::bytes as key_bytes;
+#[cfg(target_os = "linux")]
+pub use known::is_parent;
 #[cfg(unix)]
 pub use known::is_picker;
 pub use known::{
@@ -31,7 +33,7 @@ pub use module::Module;
 
 use crate::paths;
 use kr_plugin_api::Os;
-use kr_plugin_api::manifest::{StandInRules, Where};
+use kr_plugin_api::manifest::{Manifest, Program, StandInRules, Where};
 use kr_plugins::MANIFESTS;
 use list::List;
 use std::collections::{BTreeMap, BTreeSet};
@@ -259,7 +261,8 @@ fn load(list: Option<&List>) -> Vec<Arc<Plugin>> {
     for module in module::all_own() {
         all.insert(module.id.clone(), module.plugin());
     }
-    let own = own().into_iter().filter_map(|(id, read)| Some((id, over(&all, read.ok()?))));
+    let own = own().into_iter();
+    let own = own.filter_map(|(id, read)| Some((id, own_over(&all, over(&all, read.ok()?)))));
     let own: BTreeMap<_, _> = own.collect();
     let coded = coded(&all);
     // A command that the person's own file names is that file's, whatever it is called.
@@ -284,7 +287,8 @@ fn load(list: Option<&List>) -> Vec<Arc<Plugin>> {
     // One whose every command another file has taken has no program left.
     let left = all.into_values().filter(|plugin| {
         let program = &plugin.program;
-        !(program.commands.is_empty() && program.inside.is_empty()) || plugin.shell.is_some()
+        let around = !program.inside.is_empty() || !program.parents.is_empty();
+        !program.commands.is_empty() || around || plugin.shell.is_some()
     });
     let mut all: Vec<Arc<Plugin>> = left.map(Arc::new).collect();
     all.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));
@@ -345,6 +349,31 @@ fn over(shipped: &BTreeMap<String, Plugin>, new: Plugin) -> Plugin {
     Plugin { id, manifest: merged }
 }
 
+/// What a person's own file can't say stays as the file of the same program that came with `kr` says
+/// it.
+fn own_over(shipped: &BTreeMap<String, Plugin>, own: Plugin) -> Plugin {
+    let Some(before) = shipped.get(&own.id) else { return own };
+    let Plugin { id, manifest: own } = own;
+    let program = Program {
+        checkouts: before.program.checkouts.clone(),
+        inside: before.program.inside.clone(),
+        parents: before.program.parents.clone(),
+        ..own.program
+    };
+    let manifest = Manifest {
+        version: own.version,
+        name: own.name,
+        icon: own.icon,
+        order: own.order,
+        program,
+        start: own.start,
+        buttons: own.buttons,
+        screen: own.screen,
+        ..before.manifest.clone()
+    };
+    Plugin { id, manifest }
+}
+
 /// The plugins of some files, those that can be read, by id.
 fn read<'a>(files: impl Iterator<Item = (&'a str, &'a str)>) -> BTreeMap<String, Plugin> {
     files.filter_map(|(id, text)| Some((id.to_owned(), file::read(id, text).ok()?))).collect()
@@ -360,5 +389,15 @@ mod tests {
         assert!(!MANIFESTS.is_empty());
         let texts = MANIFESTS.iter().map(|(id, text)| ((*id).to_owned(), Ok((*text).to_owned())));
         assert_eq!(slips(texts, file::read), Vec::new());
+    }
+
+    #[test]
+    fn other_buttons_of_a_persons_own_leave_the_rest_of_a_program_alone() {
+        let shipped = read(MANIFESTS.iter().copied());
+        let text = "version = 2\nname = 'Mine'\n[program]\ncommands = ['tmux']";
+        let own = file::read_own("tmux", text).unwrap();
+        let both = own_over(&shipped, over(&shipped, own));
+        assert_eq!((&*both.name, both.buttons.len()), ("Mine", 0));
+        assert_eq!(both.program.inside, shipped["tmux"].program.inside);
     }
 }
