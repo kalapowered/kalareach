@@ -245,13 +245,13 @@ internal val PaletteCommand.starting get() = start || id.startsWith("start/")
 internal val PaletteCommand.alias get() = id.startsWith("alias/")
 
 /** A skill or an alias may be called "stop" too, and does something else. */
-internal val PaletteCommand.stops get() = id.substringAfter('/') == "stop" && !alias && !starting
+internal val PaletteCommand.stops get() = id.substringAfter('/') == "stop" && does is Does.Run && !alias && !starting
 
 /**
  * It stands for a key of the keyboard and does no more than that key. An "up" that starts something
- * has another hint.
+ * has another hint, and one that asks for a choice or a line is no key.
  */
-private val PaletteCommand.isKey get() = KEYS[id.substringAfter('/')] == hint
+private val PaletteCommand.isKey get() = KEYS[id.substringAfter('/')] == hint && does is Does.Run
 
 private val KEYS = mapOf(
     "up" to "↑", "down" to "↓", "left" to "←", "right" to "→", "word-left" to "^←", "word-right" to "^→",
