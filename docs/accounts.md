@@ -34,7 +34,7 @@ If you remove a phone from another phone, it is removed from your account and yo
 
 For each phone, the app can show the computers that it can get into. Each signed-in computer tells your account which phones it lets in. Once you remove a phone, the app can show the computers that it can still get into, including those that are off or can't be reached. A computer that isn't signed in tells your account nothing. The phone that you remove with still tells it, if that phone can get into it. Otherwise, run `kr remove` there.
 
-Running `kr remove` on the computer is always possible, whether or not it is signed in to your account, and `kr sign-out` on a computer ends whatever your account can do there. If you sign out, the device is removed from your account, but is not removed from devices that it was given access to unless you remove it. A computer that is offline when it signs out may stay listed. Deleting your account erases all traces of it on our server.
+Running `kr remove` on the computer is always possible, whether or not it is signed in to your account, and `kr sign-out` on a computer ends whatever your account can do there. If you sign out, the device is removed from your account, but is not removed from devices that it was given access to unless you remove it. A computer that is offline when it signs out may stay listed. Deleting your account erases it from our server. The time of each sign-in mail and a scrambled form of the network that asked for it are kept for a day, without your email address, to limit how many mails go out.
 
 ### If you lose a phone
 
@@ -180,6 +180,6 @@ Your email address, the account's random number and the time it was created. The
 
 We have the ability to restore our database to any point in the last 30 days, and as such, any deletions only become permanent after that point. Additionally, our sign-in email provider retains every email we send, including your email address and sign-in code, for a period of 30 days. The data required by our server to send you notifications is not part of your account, and therefore will persist after deleting your account.
 
-Removals are stored if they apply to a device on the account or a phone listed by a computer on the account. The latest 20 removals of phones and all removals of computers are stored from each phone. They are not overwritten. Removing a device deletes its record, token and grants. Signing a device out does the same. Deleting the account deletes all records for it.
+Removals are stored if they apply to a device on the account or a phone listed by a computer on the account. The latest 20 removals of phones and all removals of computers are stored from each phone. They are not overwritten. Removing a device deletes its record, token and grants. Signing a device out does the same. Deleting the account deletes all records for it, and takes the email address off the day's count of sign-in mails.
 
 Pressing That wasn't me on a new phone deletes all devices, tokens, grants and unused sign-in codes for the account. If you have removed a phone or computer in the last month, the note of that stays on our server along with your email address and the keys of the computers that were signed out, so that it remains removed when you sign in again, also on a computer that was off. Otherwise the account is deleted within about an hour.
