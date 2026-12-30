@@ -98,7 +98,7 @@ fn person(cx: &Cx, id: u64, wish: Wish, done: Done) {
         Wish::Say { text, .. } if text == "break" => panic!("as the test wants it"),
         Wish::Say { text, .. } if text == "open late" => {
             // The person has had an answer, so nothing may start for them.
-            let _ = done.send(Did::Done);
+            done.send(Did::Done);
             let cx = cx.clone();
             spawn(async move {
                 let with = AtPrompt { file: None, parcel: String::new(), person: id };
@@ -149,7 +149,7 @@ async fn open(cx: Cx, person: u64, words: String, done: Done) {
     shows(&cx, ">", 10).await;
     let with = AtPrompt { file: Some(file.to_owned()), parcel: rest.to_owned(), person };
     if !cx.at_prompt(with).await {
-        let _ = done.send(no(Why::Unsupported, "Small can't be started again here."));
+        done.send(no(Why::Unsupported, "Small can't be started again here."));
         return;
     }
     let on = On::Person { person };
@@ -163,7 +163,7 @@ async fn arrives(cx: Cx, Parcel { text: words, id: person, done }: Parcel) {
         let line = format!("{words}\r");
         let how = Type { on, only: row(">".to_owned()), ..Type::default() };
         if cx.type_if(line.as_bytes(), how).await == Typed::Read {
-            let _ = done.send(Did::Done);
+            done.send(Did::Done);
         }
     }
 }
