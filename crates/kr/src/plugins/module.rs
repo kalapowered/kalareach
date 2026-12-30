@@ -337,8 +337,8 @@ pub(super) fn forget(list: Option<&List>, counts: impl FnOnce()) {
     });
 }
 
-/// The module that this `kr` was built with, as `plugins/build.sh` made it. None in a build that has
-/// them linked in.
+/// The module that this `kr` was built with, as kalareach-plugins' `build.sh` made it. None in a build
+/// that has them linked in.
 pub fn bytes_inside(id: &str) -> Option<Vec<u8>> {
     let (_, packed) = kr_plugins::modules().iter().find(|(own, _)| *own == id)?;
     let mut module = Vec::new();

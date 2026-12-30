@@ -2,3 +2,8 @@
 # A new Windows may not have the C runtime, so it is part of the program.
 [target.'cfg(all(windows, target_env = "msvc"))']
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# The plugins come from another repository, and git itself fetches it. Cargo's own way of doing that
+# fails where somebody's git is set to reach GitHub over SSH.
+[net]
+git-fetch-with-cli = true

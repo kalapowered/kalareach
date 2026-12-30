@@ -9,7 +9,7 @@ one of OpenCode's free models, which needs no sign-in. Everything happens in a f
 which is deleted at the end: your settings, sessions and shell files stay as they are.
 
 KR_ROUND_OPENCODE_PROVIDERS names a file with what belongs under "providers" in opencode.json, for
-a model of your own. The program `model` of plugins/test-agents prints that and is one.
+a model of your own. The program `model` in test-agents of kalareach-plugins prints that and is one.
 """
 
 import argparse

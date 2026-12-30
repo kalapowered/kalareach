@@ -2,8 +2,6 @@
 [workspace]
 resolver = "3"
 members = ["brand", "crates/*"]
-# What plugins are made of is a workspace of its own: another licence, and another target.
-exclude = ["plugins"]
 
 [workspace.package]
 version = "0.1.0"
@@ -17,8 +15,9 @@ kr-brand = { path = "brand" }
 kr-engine = { path = "crates/kr-engine" }
 kr-hold = { path = "crates/kr-hold" }
 kr-net = { path = "crates/kr-net" }
-kr-plugin-api = { path = "plugins/api" }
-kr-plugins = { path = "plugins" }
+# scripts/plugins-sync.sh takes another commit of these, everywhere at once.
+kr-plugin-api = { git = "https://github.com/kalapowered/kalareach-plugins", rev = "d978e11430f84f1e45146748b247a5e173bfcd60" }
+kr-plugins = { git = "https://github.com/kalapowered/kalareach-plugins", rev = "d978e11430f84f1e45146748b247a5e173bfcd60" }
 kr-vt = { path = "crates/kr-vt" }
 kr-wire = { path = "crates/kr-wire" }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "system-proxy"] }

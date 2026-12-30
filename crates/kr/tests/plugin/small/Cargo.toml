@@ -14,7 +14,7 @@ path = "lib.rs"
 crate-type = ["cdylib"]
 
 [dependencies]
-kr-plugin = { path = "../../../../../plugins/sdk" }
+kr-plugin = { git = "https://github.com/kalapowered/kalareach-plugins", rev = "d978e11430f84f1e45146748b247a5e173bfcd60" }
 serde_json = "1"
 
 [profile.release]

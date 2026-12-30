@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 # What the programs may be built from: licences that work with GPL-3.0-or-later, crates from
-# crates.io only, and no version with a known hole. kr-wire has a stricter list of its own.
+# crates.io and our own plugins only, and no version with a known hole. kr-wire has a stricter list of
+# its own.
 
 [graph]
 all-features = true
@@ -28,3 +29,4 @@ multiple-versions = "allow"
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+allow-git = ["https://github.com/kalapowered/kalareach-plugins"]

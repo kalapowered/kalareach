@@ -16,7 +16,7 @@ git -c core.quotepath=off ls-files -- '*.rs' '*.swift' '*.kt' '*.kts' '*.py' '*.
         bad=0
         while IFS= read -r file; do
             case $file in
-                crates/kr-wire/* | plugins/*) licence='Apache-2.0' ;;
+                crates/kr-wire/*) licence='Apache-2.0' ;;
                 *) licence='GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception' ;;
             esac
             licence=${other:-$licence}
