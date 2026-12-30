@@ -300,7 +300,7 @@ fn nothing_goes_to_a_server_that_broke_while_the_screen_ends() {
     local(async {
         let proxy = Proxy::listen().await.unwrap();
         let front = proxy.0.url().strip_prefix("http://").unwrap().to_owned();
-        let test = Test::with("port", Some(proxy));
+        let mut test = Test::with("port", Some(proxy));
         let port = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let target = format!("http://{}", port.local_addr().unwrap());
         let aim = |ours: &[&str]| {
@@ -318,7 +318,14 @@ fn nothing_goes_to_a_server_that_broke_while_the_screen_ends() {
         test.draw("stays").await;
         test.started(2).await;
         let mut screen = tokio::net::TcpStream::connect(&front).await.unwrap();
-        screen.write_all(b"GET / HTTP/1.1\r\nhost: x\r\n\r\n").await.unwrap();
+        let ours = b"GET / HTTP/1.1\r\nhost: x\r\nword: the-long-word-of-ours\r\n\r\n";
+        screen.write_all(ours).await.unwrap();
+        let head = loop {
+            if let (H::Head { head, .. }, _) = test.next().await {
+                break head;
+            }
+        };
+        test.act(Act::Let { head, pass: true }).await.unwrap();
         let (_server, _) = port.accept().await.unwrap();
         let closed = async {
             tokio::time::sleep(Duration::from_millis(200)).await;
