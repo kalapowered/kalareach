@@ -144,7 +144,8 @@ struct JoinSheet: View {
                 model.decline(device.id)
                 joining?.notMe()
             }
-            .buttonStyle(.primary)
+            // Never the filled button: alone under the spinner, it would be taken for "OK".
+            .buttonStyle(.plainLink)
             .disabled(tapped)
             .settled()
             .accessibilityIdentifier("not-me")
