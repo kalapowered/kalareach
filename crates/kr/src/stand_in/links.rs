@@ -6,23 +6,27 @@
 use super::{Listener, Said, Stream};
 use futures_util::{SinkExt, StreamExt};
 use kr_plugin_api::stand_in::Frames;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::ChildStdin;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_websockets::{Limits, Message, ServerBuilder};
 
 /// A main process that is this many lines behind has stopped reading. It is let go, and joins
 /// again if it can.
 const BEHIND: usize = 8192;
+/// So many bytes may wait for a screen. One that the person has suspended reads nothing for hours
+/// and has to go on after that, so there is no limit in time.
+const WAITS: usize = 256 << 20;
 
 pub type Out = mpsc::UnboundedSender<Vec<u8>>;
 
 /// The numbers say which connection, or which server. None is used twice.
 pub enum Came {
     FromServer(u64, Vec<u8>),
-    Screen(u64, Out, Option<u32>),
+    Screen(Shown),
     FromScreen(u64, Vec<u8>),
     ScreenGone(u64),
     Main(u64, Main),
@@ -33,6 +37,38 @@ pub enum Came {
 pub fn number() -> u64 {
     static LAST: AtomicU64 = AtomicU64::new(0);
     LAST.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+/// The connection of a screen. It ends when this is dropped.
+pub struct Shown {
+    pub conn: u64,
+    pub process: Option<u32>,
+    out: Out,
+    waits: Arc<AtomicUsize>,
+    _open: oneshot::Sender<()>,
+}
+
+/// The other end of it.
+struct Outbox {
+    lines: mpsc::UnboundedReceiver<Vec<u8>>,
+    waits: Arc<AtomicUsize>,
+    open: oneshot::Receiver<()>,
+}
+
+impl Shown {
+    fn new(conn: u64, process: Option<u32>) -> (Shown, Outbox) {
+        let (out, lines) = mpsc::unbounded_channel();
+        let (_open, open) = oneshot::channel();
+        let waits = Arc::new(AtomicUsize::new(0));
+        let outbox = Outbox { lines, waits: waits.clone(), open };
+        (Shown { conn, process, out, waits, _open }, outbox)
+    }
+
+    /// False if it is gone or doesn't read.
+    pub fn send(&self, bytes: Vec<u8>) -> bool {
+        let waits = self.waits.fetch_add(bytes.len(), Ordering::Relaxed);
+        waits <= WAITS && self.out.send(bytes).is_ok()
+    }
 }
 
 /// The connection to a main process.
@@ -113,25 +149,29 @@ async fn web_socket(
     let server = ServerBuilder::new().limits(Limits::unlimited());
     let Ok((_, socket)) = server.accept(stream).await else { return };
     let (mut send, mut receive) = socket.split();
-    let (out, mut outbox) = mpsc::unbounded_channel::<Vec<u8>>();
-    if came.send(Came::Screen(conn, out, process)).is_err() {
+    let (shown, mut outbox) = Shown::new(conn, process);
+    if came.send(Came::Screen(shown)).is_err() {
         return;
     }
-    let _writer = Task::run(async move {
-        while let Some(text) = outbox.recv().await {
+    let writing = async {
+        while let Some(text) = outbox.lines.recv().await {
+            outbox.waits.fetch_sub(text.len(), Ordering::Relaxed);
             let Ok(text) = String::from_utf8(text) else { continue };
             if send.send(Message::text(text)).await.is_err() {
                 break;
             }
         }
-    });
-    while let Some(Ok(message)) = receive.next().await {
-        if let Some(text) = message.as_text()
-            && came.send(Came::FromScreen(conn, text.into())).is_err()
-        {
-            break;
+    };
+    let reading = async {
+        while let Some(Ok(message)) = receive.next().await {
+            if let Some(text) = message.as_text()
+                && came.send(Came::FromScreen(conn, text.into())).is_err()
+            {
+                break;
+            }
         }
-    }
+    };
+    either(writing, reading, outbox.open).await;
 }
 
 async fn lines(
@@ -141,23 +181,45 @@ async fn lines(
     came: &mpsc::UnboundedSender<Came>,
 ) {
     let (read, mut write) = stream.into_split();
-    let (out, mut outbox) = mpsc::unbounded_channel::<Vec<u8>>();
-    if came.send(Came::Screen(conn, out, process)).is_err() {
+    let (shown, mut outbox) = Shown::new(conn, process);
+    if came.send(Came::Screen(shown)).is_err() {
         return;
     }
-    let _writer = Task::run(async move {
-        while let Some(mut line) = outbox.recv().await {
+    let writing = async {
+        while let Some(mut line) = outbox.lines.recv().await {
+            outbox.waits.fetch_sub(line.len(), Ordering::Relaxed);
             line.push(b'\n');
             if write.write_all(&line).await.is_err() {
                 break;
             }
         }
-    });
+    };
     let mut lines = BufReader::new(read).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
-        if came.send(Came::FromScreen(conn, line.into_bytes())).is_err() {
-            break;
+    let reading = async {
+        while let Ok(Some(line)) = lines.next_line().await {
+            if came.send(Came::FromScreen(conn, line.into_bytes())).is_err() {
+                break;
+            }
         }
+    };
+    either(writing, reading, outbox.open).await;
+}
+
+/// Runs both until the screen has gone or we let it go. One that can't be written to any more may
+/// have said something before, so reading decides.
+async fn either(
+    writing: impl Future<Output = ()>,
+    reading: impl Future<Output = ()>,
+    open: oneshot::Receiver<()>,
+) {
+    let writing = async {
+        writing.await;
+        std::future::pending::<()>().await;
+    };
+    tokio::select! {
+        () = writing => {}
+        () = reading => {}
+        _ = open => {}
     }
 }
 

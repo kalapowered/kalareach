@@ -6,7 +6,7 @@
 
 use super::json::{Head, shortened};
 use super::kept::Kept;
-use super::links::{self, Came, Main, Out, Task};
+use super::links::{self, Came, Main, Out, Shown, Task};
 use super::{Apart, Ended, LEAVE, Piped, Place, Screen, Stops};
 use kr_plugin_api::Error;
 use kr_plugin_api::stand_in::{Act, Frames, Happened, Side};
@@ -69,8 +69,8 @@ struct Drive<'a> {
     module: Module,
     folder: &'a Path,
     screen: Screen<'a>,
-    /// Which connection is that of the screen that runs, and the way to it.
-    shown: Option<(u64, Out)>,
+    /// The connection of the screen that runs.
+    shown: Option<Shown>,
     /// Takes the screen's connections.
     listens: Option<(Task, Frames)>,
     server: Option<Server>,
@@ -141,7 +141,7 @@ pub async fn drive(place: &Place, folder: &Path, module: Module) -> Result<u8, S
                 if code != 0 {
                     drive.screen.undo();
                 }
-                if let Some((conn, _)) = drive.shown {
+                if let Some(conn) = drive.shown.as_ref().map(|shown| shown.conn) {
                     let rest = async {
                         while let Some(came) = inbox.recv().await {
                             let last = matches!(came, Came::ScreenGone(gone) if gone == conn);
@@ -208,33 +208,35 @@ impl Drive<'_> {
                     self.message(Side::Server, server.frames, line);
                 }
             }
-            Came::Screen(conn, out, process) => {
+            Came::Screen(shown) => {
                 // One that connected as it was ended.
                 if !self.screen.runs() {
                     return;
                 }
                 self.through = true;
-                self.shown = Some((conn, out));
+                let (conn, process) = (shown.conn, shown.process);
+                // A screen has one at a time, so the last one ends here.
+                self.shown = Some(shown);
                 // Never ourselves: this is what is ended with the screen.
                 if let Some(process) = process.filter(|process| *process != std::process::id()) {
                     self.screen.drawn_by(process);
                 }
-                self.tell(Happened::Connected { pid: process.unwrap_or_default() });
+                self.tell(Happened::Connected { conn, pid: process.unwrap_or_default() });
             }
             Came::FromScreen(conn, text) => {
                 let frames = self.listens.as_ref().map_or(Frames::Text, |(_, frames)| *frames);
-                if self.shown.as_ref().is_some_and(|(now, _)| *now == conn) {
+                if self.shown.as_ref().is_some_and(|now| now.conn == conn) {
                     self.message(Side::Screen, frames, text);
                 }
             }
             Came::ScreenGone(conn) => {
-                if self.shown.take_if(|(now, _)| *now == conn).is_some() {
+                if self.shown.take_if(|now| now.conn == conn).is_some() {
                     self.tell(Happened::Disconnected);
                 }
             }
             Came::Main(conn, main) => {
                 self.main = Some((conn, main));
-                self.tell(Happened::Joined);
+                self.tell(Happened::Joined { conn });
             }
             Came::FromMain(conn, line) => {
                 if self.main.as_ref().is_some_and(|(now, _)| *now == conn) {
@@ -310,6 +312,8 @@ impl Drive<'_> {
             }
             Act::Later { text } => {
                 self.later = text;
+                // A module with a proxy sees its screen's first request, and we don't.
+                self.through = true;
                 Ok(())
             }
             Act::Serve { args, set, unset, frames } => {
@@ -344,14 +348,14 @@ impl Drive<'_> {
                 }
                 None => refused(Error::Failed, "a socket can't be made"),
             },
-            Act::Send { to } => self.send(to, tail),
-            Act::Pass { message, to, id, around } => {
+            Act::Send { to, conn } => self.send(to, conn, tail),
+            Act::Pass { message, to, conn, id, around } => {
                 match self.kept.pass(message, id.as_deref(), around.as_ref()) {
-                    Some(bytes) => self.send(to, bytes),
+                    Some(bytes) => self.send(to, conn, bytes),
                     None => refused(Error::NotFound, "that message isn't kept any more"),
                 }
             }
-            Act::Tell => self.send(Side::Main, tail),
+            Act::Tell => self.send(Side::Main, None, tail),
             Act::Proxy { .. } | Act::Let { .. } | Act::Unknown => {
                 refused(Error::NotAllowed, "this can't be done here")
             }
@@ -414,15 +418,26 @@ impl Drive<'_> {
         self.shown = None;
     }
 
-    fn send(&mut self, to: Side, bytes: Vec<u8>) -> Result<(), (Error, String)> {
+    /// `conn`: only to that connection.
+    fn send(&mut self, to: Side, conn: Option<u64>, bytes: Vec<u8>) -> Result<(), (Error, String)> {
+        let meant = |now: u64| conn.is_none_or(|conn| conn == now);
         let sent = match to {
             Side::Server => {
                 let input = self.server.as_ref().and_then(|server| server.input.as_ref());
                 input.is_some_and(|input| input.send(bytes).is_ok())
             }
-            Side::Screen => self.shown.as_ref().is_some_and(|(_, out)| out.send(bytes).is_ok()),
+            Side::Screen => {
+                let shown = self.shown.as_ref().filter(|shown| meant(shown.conn));
+                let sent = shown.map(|shown| shown.send(bytes));
+                if sent == Some(false) {
+                    self.shown = None;
+                    self.tell(Happened::Disconnected);
+                }
+                sent == Some(true)
+            }
             Side::Main => {
-                let told = self.main.as_ref().map(|(_, main)| main.tell(bytes));
+                let main = self.main.as_ref().filter(|(now, _)| meant(*now));
+                let told = main.map(|(_, main)| main.tell(bytes));
                 if told == Some(false) {
                     self.main = None;
                     self.tell(Happened::Left);

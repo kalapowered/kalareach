@@ -143,9 +143,11 @@ fn passes_messages_between_all_three() {
         test.draw("draw").await;
 
         let (mut screen, mut to) = test.join("screen").await;
-        assert!(matches!(test.next().await.0, H::Connected { pid } if pid == std::process::id()));
+        assert!(
+            matches!(test.next().await.0, H::Connected { pid, .. } if pid == std::process::id())
+        );
         let (mut main, mut from_main) = test.join("main").await;
-        assert!(matches!(test.next().await.0, H::Joined));
+        assert!(matches!(test.next().await.0, H::Joined { .. }));
 
         // A request of the screen's goes to the server under another id, and the answer back.
         to.write_all(b"{\"id\":7,\"method\":\"open\"}\n").await.unwrap();
@@ -155,6 +157,7 @@ fn passes_messages_between_all_three() {
         let pass = |message, to, id: &str| Act::Pass {
             message,
             to,
+            conn: None,
             id: Some(id.to_owned()),
             around: None,
         };
@@ -166,7 +169,9 @@ fn passes_messages_between_all_three() {
         assert_eq!(line, r#"{"id":7,"method":"open"}"#);
         // The main process gets the same one with words around it.
         let around = Some((r#"{"kind":"server","message":"#.to_owned(), "}".to_owned()));
-        test.act(Act::Pass { message, to: Side::Main, id: None, around }).await.unwrap();
+        test.act(Act::Pass { message, to: Side::Main, conn: None, id: None, around })
+            .await
+            .unwrap();
         let line = main.next_line().await.unwrap().unwrap();
         assert_eq!(line, r#"{"kind":"server","message":{"id":"kr-1","method":"open"}}"#);
         let missing = test.act(pass(message + 5, Side::Screen, "7")).await;
@@ -195,16 +200,43 @@ fn a_long_message_comes_short_and_is_passed_on_whole() {
         test.serve("serve").await;
         let long =
             format!(r#"{{"id":1,"result":{{"text":"{}","last":true}}}}"#, "x".repeat(1 << 20));
-        test.act_with(Act::Send { to: Side::Server }, &long).await.unwrap();
+        test.act_with(Act::Send { to: Side::Server, conn: None }, &long).await.unwrap();
         let (told, text) = test.next().await;
         let H::Message { message, size, short: true, .. } = told else { panic!("{told:?}") };
         assert_eq!(size, long.len() as u64);
         let text: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(text["result"]["last"], true);
         let (mut main, _to) = test.join("main").await;
-        assert!(matches!(test.next().await.0, H::Joined));
-        test.act(Act::Pass { message, to: Side::Main, id: None, around: None }).await.unwrap();
+        assert!(matches!(test.next().await.0, H::Joined { .. }));
+        test.act(Act::Pass { message, to: Side::Main, conn: None, id: None, around: None })
+            .await
+            .unwrap();
         assert_eq!(main.next_line().await.unwrap().unwrap(), long);
+        test.act(Act::Leave { code: 0, text: None }).await.unwrap();
+        assert_eq!(test.over().await, Ok(0));
+    });
+}
+
+#[test]
+fn a_new_connection_ends_the_last_one_and_gets_none_of_its_replies() {
+    local(async {
+        let mut test = Test::new("replaced");
+        test.act(Act::Listen { frames: Frames::Lines }).await.unwrap();
+        test.draw("draw").await;
+        let (mut old, _to_old) = test.join("screen").await;
+        let H::Connected { conn: first, .. } = test.next().await.0 else { panic!() };
+        let (mut new, mut to_new) = test.join("screen").await;
+        let H::Connected { conn: second, .. } = test.next().await.0 else { panic!() };
+        assert_eq!(old.next_line().await.unwrap(), None);
+        let to = |conn| Act::Send { to: Side::Screen, conn: Some(conn) };
+        assert_eq!(test.act_with(to(first), "late").await, Err(Error::Gone));
+        test.act_with(to(second), "{}").await.unwrap();
+        assert_eq!(new.next_line().await.unwrap().as_deref(), Some("{}"));
+        // The end of the first one is no news. That of the second one is.
+        to_new.write_all(b"{\"id\":1}\n").await.unwrap();
+        assert_eq!(test.message().await.2.as_deref(), Some("1"));
+        drop((new, to_new));
+        assert!(matches!(test.next().await.0, H::Disconnected));
         test.act(Act::Leave { code: 0, text: None }).await.unwrap();
         assert_eq!(test.over().await, Ok(0));
     });
