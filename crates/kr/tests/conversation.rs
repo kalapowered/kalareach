@@ -9,6 +9,7 @@
 // The other tests use the rest of it.
 #[allow(dead_code)]
 mod machine;
+mod port;
 
 use kr_core::*;
 use kr_wire::{
@@ -578,7 +579,7 @@ async fn a_command_that_no_phone_watched_is_whole_when_one_comes() {
     let (shell, talk, _watch) = start(&mut machine).await;
     shell.prompt().await;
     let work = machine.home.join("work");
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = port::free();
     std::fs::write(work.join("served.py"), SERVED).unwrap();
     let line = format!("python3 -u served.py {port}");
     shell.say(&line, Vec::new());
@@ -1018,7 +1019,7 @@ async fn a_phone_follows_a_real_shell() {
     }
 
     // A web app gets a link while it listens.
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = port::free();
     // Not `python3 -m http.server`: it looks up the machine's own name before it listens, which
     // takes half a minute on some Macs.
     std::fs::write(work.join("web.py"), WEB).unwrap();

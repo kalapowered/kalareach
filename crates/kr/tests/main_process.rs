@@ -5,6 +5,8 @@
 
 #![cfg(unix)]
 
+mod port;
+
 use kr_hold::{Conn, From, Start};
 use kr_wire::TermSize;
 use serde_json::{Value, json};
@@ -1722,7 +1724,7 @@ fn an_answer_stands_below_its_message_however_quick_it_is() {
 /// A server that Claude Code started can go on without it. Its card says what is so on the port.
 #[test]
 fn the_card_of_a_web_app_stays_open_for_as_long_as_something_listens() {
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = port::free();
     let server = "import os, signal, socket, sys\nsignal.alarm(90)\n\
         listener = socket.create_server(('127.0.0.1', int(sys.argv[1])))\n\
         open('server', 'w').write(str(os.getpid()))\n\

@@ -4,6 +4,7 @@
 //! computer: what a phone can do, and who can't get in.
 
 mod machine;
+mod port;
 
 use kr_net::iroh::endpoint::{Connection, RecvStream, SendStream};
 use kr_net::iroh::{Endpoint, EndpointId, SecretKey};
@@ -929,7 +930,7 @@ async fn files_go_both_ways_and_localhost_is_forwarded() {
     assert_eq!(&answer, b"ping");
 
     // Nothing listens on a port that was just freed.
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let free = port::free();
     let (.., opened) = Phone::open(&connection, Open::Forward { port: free }).await;
     assert!(matches!(opened, Opened::No { failure } if failure.why == Why::NothingThere));
 
