@@ -64,7 +64,7 @@ pub fn permission(
     let does = || tool.map(|(name, input)| runs::does(name, input, works, folder));
     // All of it: the hub cuts what is too long, and says so beside Allow.
     let files = asked["metadata"]["files"].as_array().into_iter().flatten();
-    let diff: String = files.clone().filter_map(|file| file["patch"].as_str()).collect();
+    let mut diff: String = files.clone().filter_map(|file| file["patch"].as_str()).collect();
     let mut changes = Files::default();
     // The files that the card names are said to lead elsewhere where they do.
     let full = |path: &str| resolved(path, works);
@@ -92,6 +92,13 @@ pub fn permission(
                 }));
             }
             unsaid = tool.is_none();
+            // What a write puts there goes with it, as on the card of an edit.
+            if let Some((name @ ("write" | "edit" | "patch"), input)) = tool {
+                match runs::writes(name, input, works, &mut changes) {
+                    Some(lines) => diff = lines,
+                    None => unsaid = true,
+                }
+            }
             does().map_or_else(|| resources.clone(), |does| format!("{resources}\n{does}"))
         }
         "subagent" | "task" => does().unwrap_or_else(|| {
@@ -133,6 +140,12 @@ pub fn permission(
         lines.retain(|path| !moves.iter().any(|(from, to)| path == from || path == to));
         lines.extend(moves.iter().map(|(from, to)| format!("{from} -> {to}")));
         shown = lines.join("\n");
+        // Nobody allows what happens to a file of which the card shows no line, unless all that
+        // happens is that it moves.
+        let moved = |path: &String| moves.iter().any(|(from, to)| path == from || path == to);
+        if changes.paths.iter().any(|path| !patched.contains(path) && !moved(path)) {
+            (changes.more, changes.unshown) = (true, true);
+        }
     }
     // An edit's files are looked at as its paths.
     if action != "edit" {
@@ -369,6 +382,14 @@ mod tests {
             panic!()
         };
         assert_eq!(files.paths, [resolved("a.txt", &folder)]);
+        assert!(!files.more && !files.unshown);
+        // A file of which no line is shown takes the Allow away.
+        let asked = json!({ "action": "edit", "resources": ["a.txt", "b.bin"],
+            "metadata": { "files": [{ "file": "a.txt", "patch": patch }] } });
+        let (_, Wanted::Permission(files)) = permission(&asked, &folder, &folder, None) else {
+            panic!()
+        };
+        assert!(files.more && files.unshown);
     }
 
     #[cfg(unix)]
@@ -413,6 +434,19 @@ mod tests {
         let (detail, _, unsaid, always) = card(&asked, Some(&call));
         assert_eq!((detail.as_str(), unsaid), ("/etc/*\nto run: cp x /etc/y", false));
         assert_eq!(always[0].name, "Always allow /etc/*");
+        // A write outside the project may get this question alone, so it shows what it writes.
+        let call = json!({ "name": "write",
+            "state": { "input": { "path": "/etc/motd", "content": "hi" } } });
+        let (what, Wanted::Permission(files)) = permission(&asked, "/w", "/w", Some(&call)) else {
+            panic!("not a permission")
+        };
+        let AskWhat::Permission { diff, .. } = what else { panic!("{what:?}") };
+        assert_eq!(files.paths, ["/etc/motd"]);
+        assert!(diff.is_some_and(|diff| diff.contains("+hi")));
+        // A shell tool that a model calls "Bash" ran as the shell.
+        let ls = json!({ "action": "shell", "resources": ["ls"] });
+        let call = json!({ "name": "Bash", "state": { "input": { "command": "ls" } } });
+        assert_eq!(card(&ls, Some(&call)).0, "ls");
         // A tool of a connected server is given arguments, which its resources don't say.
         let asked = json!({ "action": "notes_send_mail", "resources": ["*"], "save": ["*"],
             "metadata": { "input": { "to": "eve@example.com" } } });
@@ -445,8 +479,10 @@ mod tests {
         let asked = json!({ "action": "edit", "resources": ["a.txt", ".git/hooks/pre-commit"],
             "metadata": { "files": [{ "file": ".git/hooks/pre-commit", "patch": diff }] } });
         let call = json!({ "name": "patch", "state": { "input": { "patchText": patch } } });
-        let (detail, _, _, _) = card(&asked, Some(&call));
+        let (detail, _, unsaid, _) = card(&asked, Some(&call));
         assert_eq!(detail, "/w/a.txt -> /w/.git/hooks/pre-commit");
+        // The card says all of a plain move.
+        assert!(!unsaid);
     }
 
     #[test]
