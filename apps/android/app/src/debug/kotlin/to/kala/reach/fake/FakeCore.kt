@@ -54,13 +54,14 @@ import uniffi.kr_wire.Spot
 import uniffi.kr_wire.TermSize
 import uniffi.kr_wire.What
 import uniffi.kr_wire.When
+import uniffi.kr_wire.Why
 import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.UUID
 import kotlin.concurrent.thread
 
-class FakeCore(private val context: Context, scenario: String) : CoreInterface {
+class FakeCore(private val context: Context, private val scenario: String) : CoreInterface {
     private val main = Handler(Looper.getMainLooper())
     private var cards = FakeData.scenario(scenario)
     private val machinesListeners = mutableListOf<MachinesListener>()
@@ -94,8 +95,22 @@ class FakeCore(private val context: Context, scenario: String) : CoreInterface {
         }
     }
 
-    private fun itemsOf(machine: String, session: String) =
-        items.getOrPut("$machine/$session") { FakeData.items(session).toMutableList() }
+    private fun itemsOf(machine: String, session: String) = items.getOrPut("$machine/$session") {
+        (FakeData.items(session) + if (scenario == "held" && session == "codex") FakeData.held() else emptyList()).toMutableList()
+    }
+
+    // As the computer does: what became of a held message comes back as items.
+    private fun held(machine: String, session: String, command: String, id: String?) {
+        val list = itemsOf(machine, session)
+        val at = list.indexOfFirst { it.id == id }
+        val said = list.getOrNull(at)?.what as? What.Said ?: throw Trouble.Refused(Why.GONE, "That message isn't waiting any more.")
+        if (command == "held/send" && said.text.startsWith("And tag")) {
+            throw Trouble.Refused(Why.NOT_NOW, "That message was written in another conversation, so it wasn't sent.")
+        }
+        if (command == "held/delete") list.removeAt(at) else list[at] = list[at].copy(what = said.copy(held = false))
+        val now = list.toList()
+        later { for (listener in conversations["$machine/$session"].orEmpty()) listener.items(now, true, false) }
+    }
 
     private fun add(machine: String, session: String, what: What) {
         val list = itemsOf(machine, session)
@@ -314,6 +329,7 @@ class FakeCore(private val context: Context, scenario: String) : CoreInterface {
     override suspend fun run(machine: String, session: String, front: ULong, command: String, value: String?) {
         delay(300)
         val app = command.substringBefore('/')
+        if (app == "held") return held(machine, session, command, value)
         if (app == "start") {
             val started = command.substringAfter('/')
             val name = mapOf("claude" to "Claude Code", "codex" to "Codex", "nano" to "nano", "docker" to "zsh")[started] ?: started

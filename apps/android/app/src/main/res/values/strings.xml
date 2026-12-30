@@ -206,6 +206,9 @@
     <string name="scan_instead">Scan instead</string>
     <string name="scan_shown_code">Scan the code it shows</string>
     <string name="send">Send</string>
+    <string name="not_sent">Not sent</string>
+    <string name="send_this_message">Send this message</string>
+    <string name="delete_this_message">Delete this message</string>
     <string name="send_again">Send again</string>
     <string name="send_answer">Send answer</string>
     <string name="send_to_computer">Send to computer</string>

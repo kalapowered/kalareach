@@ -88,6 +88,7 @@ import to.kala.reach.model.troubleWords
 import to.kala.reach.ui.asks.PLAN
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.launch
 import uniffi.kr_core.Sending
 import uniffi.kr_core.Trouble
 import uniffi.kr_wire.FileRef
@@ -96,6 +97,7 @@ import uniffi.kr_wire.RunState
 import uniffi.kr_wire.TodoState
 import uniffi.kr_wire.What
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 
 /** Lines of output shown before "show all". */
 private const val SHORT = 12
@@ -160,7 +162,9 @@ fun ItemView(
     val open: (String) -> Unit = { url -> openLink(model, store.ref, url) }
     Box(Modifier.fillMaxWidth().padding(horizontal = Space.page)) {
         when (val what = item.what) {
-            is What.Said -> Said(model, store.ref, what.text, what.files, if (what.queued) stringResource(R.string.queued) else null)
+            is What.Said -> if (what.held) Held(model, store, item.id, what.text, what.files) else {
+                Said(model, store.ref, what.text, what.files, if (what.queued) stringResource(R.string.queued) else null)
+            }
             is What.Wrote -> Column {
                 Markdown(if (what.writing) what.text + " ▍" else what.text, onLink = open)
             }
@@ -271,6 +275,28 @@ private fun Said(model: AppModel, ref: SessionRef, text: String, files: List<Fil
             TextAction(file.name, { model.go(Go.File(ref.machine, file.path, file.name, file.mime)) }, icon = Icons.Outlined.Description)
         }
         if (note != null) Text(note, style = Type.caption, color = p.inkThird)
+    }
+}
+
+/** A message that waited when the agent was stopped: it goes only if the person says so. */
+@Composable
+private fun Held(model: AppModel, store: ConversationStore, item: String, text: String, files: List<FileRef>) {
+    val ready = store.session?.front != null && item !in store.pressing
+    fun press(command: String) = store.press(command, item) { model.problem = model.words(it) }
+    val send = stringResource(R.string.send_this_message)
+    val delete = stringResource(R.string.delete_this_message)
+    Column(Modifier.fillMaxWidth().testTag("held-$item"), horizontalAlignment = Alignment.End) {
+        Said(model, store.ref, text, files, stringResource(R.string.not_sent))
+        Row {
+            TextAction(
+                stringResource(R.string.delete), { press("held/delete") },
+                Modifier.semantics { contentDescription = delete }, color = kala.inkSecond, enabled = ready,
+            )
+            TextAction(
+                stringResource(R.string.send), { press("held/send") },
+                Modifier.semantics { contentDescription = send }, enabled = ready,
+            )
+        }
     }
 }
 

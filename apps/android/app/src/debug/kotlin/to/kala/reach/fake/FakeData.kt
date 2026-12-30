@@ -220,6 +220,7 @@ object FakeData {
                 card.copy(sessions = listOf(release) + card.sessions.drop(1), asks = listOf(release()))
             }
             "waits" -> first { card -> card.copy(asks = listOf(menu(1, 1uL))) }
+            "held" -> first { card -> card.copy(asks = emptyList()) }
             "change", "change-outside" -> first { card -> card.copy(asks = listOf(change(name == "change-outside"))) }
             "new-app" -> first { card ->
                 card.copy(apps = card.apps.map { if (it.id == "opencode") it.copy(new = true) else it })
@@ -296,6 +297,12 @@ object FakeData {
         """.trimMargin()
 
     fun item(n: Int, what: What, seconds: Long = 120) = Item("item-$n", 1uL, n.toULong(), ago(seconds), what)
+
+    /** Two messages that waited when Codex was stopped. The computer refuses to send the second. */
+    fun held() = listOf(
+        item(6, What.Said("Also bump the version in the changelog.", emptyList(), true, true)),
+        item(7, What.Said("And tag the release.", emptyList(), true, true)),
+    )
 
     private fun file(name: String, size: Int, mime: String) =
         FileRef("$HOME/work/shop/$name", name, size.toULong(), mime)

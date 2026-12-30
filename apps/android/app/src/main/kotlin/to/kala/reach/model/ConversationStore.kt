@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateMapOf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import uniffi.kr_core.Attachment
@@ -63,6 +64,24 @@ class ConversationStore(
     /** Goes up with every change at the end, so the screen can follow it. */
     var changes by mutableIntStateOf(0)
         private set
+
+    /** Held messages with a button on its way: neither goes twice, also after the row was scrolled away. */
+    val pressing = mutableStateMapOf<String, Boolean>()
+
+    /** Send or Delete on a message that was held. The computer then sends what became of it. */
+    fun press(command: String, item: String, failed: (Trouble) -> Unit) {
+        val front = front ?: return
+        if (pressing.put(item, true) != null) return
+        scope.launch {
+            try {
+                core.run(ref.machine, ref.session, front, command, item)
+            } catch (e: Trouble) {
+                failed(e)
+            } finally {
+                pressing.remove(item)
+            }
+        }
+    }
 
     /** What the person is writing. It stays when they leave and come back. */
     var draft by mutableStateOf("")
