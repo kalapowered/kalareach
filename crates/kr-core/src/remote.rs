@@ -451,10 +451,16 @@ impl Actor {
                             && *id >= doubted.ping
                         {
                             doubt = None;
-                            // It stays, unless its endpoint has given way to another.
+                            // It stays, unless its endpoint has given way to another. That one has
+                            // its place at the relay, so what was sent this way through the relay
+                            // stays lost for half a minute or more.
                             if endpoint.number() == *renewals.borrow() {
                                 beside = None;
                                 meanwhile.drain(..).for_each(|event| self.hear(event));
+                            } else if beside.is_none() {
+                                // The dial from there failed a moment ago.
+                                let (ping, by) = (u64::MAX, Instant::now());
+                                doubt = Some(Doubt { ping, by, moved: true, elsewhere: None });
                             }
                         }
                         let reply = matches!(event, Event::Reply { .. });

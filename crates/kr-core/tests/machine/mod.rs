@@ -76,6 +76,8 @@ pub struct Fake {
     deaf: Mutex<HashSet<usize>>,
     /// How long a new connection waits before it is taken, in milliseconds.
     pub slow: AtomicU64,
+    /// Refuse the next connection, and answer a ping only a moment after that.
+    pub refuse_next: AtomicBool,
     /// How long a terminal waits before it is there, in milliseconds.
     pub terminal_after: AtomicU64,
     /// How many terminals have been asked for.
@@ -116,6 +118,7 @@ impl Fake {
             front: AtomicU64::new(1),
             deaf: Mutex::default(),
             slow: AtomicU64::new(0),
+            refuse_next: AtomicBool::new(false),
             terminal_after: AtomicU64::new(0),
             terminals: AtomicUsize::new(0),
             first: AtomicUsize::new(usize::MAX),
@@ -336,6 +339,10 @@ impl Fake {
 
     async fn accept(self: Arc<Fake>) {
         while let Some(incoming) = self.endpoint.accept().await {
+            if self.refuse_next.swap(false, Ordering::SeqCst) {
+                incoming.refuse();
+                continue;
+            }
             let fake = self.clone();
             tokio::spawn(async move {
                 let slow = fake.slow.load(Ordering::SeqCst);
@@ -426,6 +433,11 @@ impl Fake {
                     let Ok(Some(request)) = request else { return };
                     if deaf || self.deaf.lock().unwrap().contains(&connection.stable_id()) {
                         continue;
+                    }
+                    if matches!(request.call, Call::Ping) {
+                        while self.refuse_next.load(Ordering::SeqCst) {
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                        }
                     }
                     if matches!(request.call, Call::Say { .. })
                         && self.killed.swap(false, Ordering::SeqCst)

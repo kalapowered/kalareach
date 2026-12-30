@@ -1162,6 +1162,17 @@ async fn a_phone_that_wakes_up_is_back_within_two_seconds() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_connection_that_replies_just_after_the_dial_beside_it_failed_gives_way_too() {
+    let fake = Fake::start().await;
+    let phone = paired("late-reply", &fake).await;
+    let before = fake.connections();
+    fake.refuse_next.store(true, Ordering::SeqCst);
+    phone.core.network_changed();
+    // The relay sends all that is for this phone to its new endpoint from now on.
+    wait("a new connection", || fake.connections() > before).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_computer_whose_main_process_was_killed_is_back_within_ten_seconds() {
     kr_net::testing::local();
     let key = SecretKey::generate();
