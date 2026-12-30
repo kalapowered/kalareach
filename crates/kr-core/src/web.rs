@@ -143,7 +143,7 @@ impl WebApp {
     }
 
     /// The app is done with it. It closes a little later, or at once when a new one for the same
-    /// port of the machine takes its place.
+    /// port takes its place, of this machine or of another.
     pub fn stop(&self) {
         let Some(serving) = lock(&self.serving).take() else { return };
         let end = serving.abort_handle();
@@ -153,7 +153,7 @@ impl WebApp {
         });
         let mut closing = lock(&self.shared.closing);
         closing.retain(|closing| !closing.serving.is_finished());
-        closing.push(Closing { machine: self.machine.clone(), port: self.port, serving });
+        closing.push(Closing { port: self.port, serving });
     }
 }
 
@@ -165,7 +165,6 @@ impl Drop for WebApp {
 
 /// A port that the app is done with, not yet closed.
 pub(crate) struct Closing {
-    machine: String,
     port: u16,
     serving: JoinHandle<()>,
 }
@@ -174,13 +173,12 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Closes what the app was done with for this port of the machine, so that the next one gets the
-/// same port here, and the page the same address.
-async fn take_over(shared: &Shared, machine: &str, port: u16) {
+/// Closes what the app was done with for this port, so that the next one gets the same port here,
+/// and the page the same address. This phone's ports are one set, whichever machine they are of.
+async fn take_over(shared: &Shared, port: u16) {
     let closing: Vec<_> = {
         let mut closing = lock(&shared.closing);
-        let same = |closing: &mut Closing| closing.machine == machine && closing.port == port;
-        closing.extract_if(.., same).collect()
+        closing.extract_if(.., |closing| closing.port == port).collect()
     };
     for closing in closing {
         closing.serving.abort();
@@ -248,7 +246,7 @@ pub(crate) async fn open(
         Ok(Err(Some(trouble))) => return Err(trouble),
         _ => return Err(gone),
     }
-    take_over(&shared, &machine, port).await;
+    take_over(&shared, port).await;
     // The same number as on the machine, so that the app's own addresses work. Another one if
     // something on the phone has it.
     let listeners = match Listeners::bind(port).await {

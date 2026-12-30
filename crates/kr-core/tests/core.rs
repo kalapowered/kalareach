@@ -1123,6 +1123,13 @@ async fn a_web_app_opened_again_at_once_keeps_its_address() {
     assert!(!tokio::time::timeout(at_once(), first.cut()).await.expect("told"));
     drop(second);
     assert!(open().await.url("/".into()).starts_with(&at));
+
+    // Another computer's app on the same port gets it too: the phone has one set of ports.
+    let other = Fake::start().await;
+    *other.served_at.lock().unwrap() = Some((port, page().await));
+    let id = phone.core.pair(other.code().await, phone.screen.clone()).await.expect("paired");
+    let there = phone.core.open_web_app(id, port).await.expect("opened");
+    assert!(there.url("/".into()).starts_with(&at), "{}", there.url("/".into()));
 }
 
 #[tokio::test(flavor = "multi_thread")]
