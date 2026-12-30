@@ -567,7 +567,7 @@ async fn a_shell_without_marks_shows_its_screen() {
     // A program that draws its page once. What the shell still had to send came after it, and stayed.
     std::fs::write(machine.home.join("work/page"), PAGE).unwrap();
     for number in 1..6 {
-        let line = format!(r"(exec -a mc sh ./page {number}); printf '\033[?1049l'");
+        let line = format!(r"bash -c 'exec -a mc sh ./page {number}'; printf '\033[?1049l'");
         shell.say(&line, Vec::new());
         shell.shows(&format!("only page {number}")).await;
         tokio::time::sleep(Duration::from_millis(400)).await;
