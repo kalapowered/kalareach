@@ -107,8 +107,10 @@ __kr_first() {
 __kr_last() {
   if [[ $PWD != "$__kr_pwd" ]]; then
     __kr_pwd=$PWD
-    local REPLY
-    __kr_encode "$PWD"
+    local REPLY folder=$PWD
+    # Git Bash: kr is a program of Windows and knows folders as Windows writes them.
+    [[ $OSTYPE != msys && $OSTYPE != cygwin ]] || folder=/$(builtin pwd -W)
+    __kr_encode "$folder"
     printf '\033]7;file://%s%s\007' "${HOSTNAME-}" "$REPLY"
   fi
   __kr_path
@@ -199,7 +201,8 @@ __kr_install() {
   local file=@ROOT@/path found=${PATH#@ROOT@/shims:} old= inner=
   [[ ${KR_SHELL-} == "$KR_SESSION:$$" ]] || inner=inner
   [[ -r $file ]] && IFS= read -r old <"$file"
-  [[ -n $inner || $old == "$found" ]] || { printf '%s\n' "$found" >|"$file"; } 2>/dev/null
+  # Git Bash's PATH is written in a way of its own, which Windows can't read.
+  [[ -n $inner || $old == "$found" || $OSTYPE == msys || $OSTYPE == cygwin ]] || { printf '%s\n' "$found" >|"$file"; } 2>/dev/null
   # The aliases, and how often the history uses each, for buttons on the phone. A job of its own,
   # which is never in front of the terminal, and disowned, so that bash says nothing about it.
   {

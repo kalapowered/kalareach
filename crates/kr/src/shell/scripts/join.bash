@@ -9,8 +9,9 @@ if [[ -z ${KR_OFF+x}${__kr_asked-} ]] && ! . @ROOT@/shell/alone.sh; then
   __kr_asked=1
   __kr_join() {
     local kr=@ROOT@/bin/kr session= login= int shell=$BASH
-    # Git Bash: kr is a program of Windows, which goes by the file's whole name.
-    [[ $OSTYPE == msys ]] && shell=${BASH%.exe}.exe
+    # Git Bash: kr is a program of Windows, which goes by the file's whole name. (It calls itself
+    # msys, and newer ones cygwin.)
+    [[ $OSTYPE == msys || $OSTYPE == cygwin ]] && shell=${BASH%.exe}.exe
     shopt -q login_shell && login=--login
     int=$(trap -p INT)
     # The shell keeps the time: a program that hangs can't.
@@ -53,7 +54,7 @@ if [[ -z ${KR_OFF+x}${__kr_asked-} ]] && ! . @ROOT@/shell/alone.sh; then
       printf '%s\n' "${session:-KalaReach did not start. This is a normal terminal.}"
       return
     fi
-    if [[ $OSTYPE == msys ]]; then
+    if [[ $OSTYPE == msys || $OSTYPE == cygwin ]]; then
       # Windows has no way to put kr in the shell's place: it runs as a child, and gives the
       # window back with 199.
       "$kr" window "$session" --back "$shell"

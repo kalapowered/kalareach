@@ -9,7 +9,7 @@ use crate::agents::{self, NAME_THE_FILE, quoter, unnamed};
 use crate::hold;
 use crate::hub::{Cx, Done, Mail, Queued, now};
 use crate::link::file_ref;
-use crate::shell::SET_ASIDE;
+use crate::shell::set_aside;
 use kr_wire::{Got, What, Why};
 use serde_json::json;
 use std::pin::pin;
@@ -264,7 +264,7 @@ impl Shell {
         // Sent from here on, so it is never typed twice.
         cx.put(id.clone(), message.row(false, false));
         let line = line(id, &message);
-        let mut bytes = if goes_on { Vec::new() } else { SET_ASIDE.to_vec() };
+        let mut bytes = if goes_on { Vec::new() } else { set_aside(&self.reads()) };
         bytes.extend(self.bytes(&line));
         let typed = agents::with_files(&line.text, &line.files, quoter(&self.reads()));
         let typed = typed.trim().to_owned();

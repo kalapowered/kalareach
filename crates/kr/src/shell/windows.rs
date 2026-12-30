@@ -23,10 +23,11 @@ const SCRIPTS: [(&str, &str); 4] = [
     ("start.ps1", include_str!("scripts/start.ps1")),
 ];
 /// Git Bash's are those of Linux and macOS, with the paths as it writes them.
-const BASH: [(&str, &str); 3] = [
+const BASH: [(&str, &str); 4] = [
     ("alone.sh", include_str!("scripts/alone.sh")),
     ("start.bash", include_str!("scripts/start.bash")),
     ("join.bash", include_str!("scripts/join.bash")),
+    ("marks.bash", include_str!("scripts/marks.bash")),
 ];
 
 /// Lets scripts that are on this computer run, where nobody has decided about that. Windows comes

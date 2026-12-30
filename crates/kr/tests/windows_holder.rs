@@ -136,7 +136,14 @@ impl Screen {
             match c {
                 '\x1b' => match chars.next() {
                     Some('[') => while chars.next().is_some_and(|c| !('@'..='~').contains(&c)) {},
-                    Some(']') => while chars.next().is_some_and(|c| c != '\x07') {},
+                    // Ended by a BEL or by `ESC \`, as the marks in cmd's prompt are.
+                    Some(']') => {
+                        while let Some(c) = chars.next() {
+                            if c == '\x07' || (c == '\x1b' && chars.next() == Some('\\')) {
+                                break;
+                            }
+                        }
+                    }
                     _ => {}
                 },
                 ' ' | '\r' | '\n' => {}

@@ -16,7 +16,7 @@ use crate::agents::{self, NAME_THE_FILE, apps, quoter, screen, to_run, unnamed};
 use crate::hub::Cx;
 use crate::paths;
 use crate::plugins;
-use crate::shell::SET_ASIDE;
+use crate::shell::set_aside;
 use crate::system;
 use crate::term::{Mark, Marked, View, key_bytes};
 use data_encoding::BASE64;
@@ -161,11 +161,11 @@ impl Shell {
         Shell::default()
     }
 
-    /// `process` is the shell that runs in this session.
     pub fn name(&self) -> &str {
         &self.name
     }
 
+    /// `process` is the shell that runs in this session.
     pub fn runs_in(&mut self, process: u32) {
         // Also what that shell has turned into since, as after `exec fish`.
         if let Some(program) = system::program(process)
@@ -258,7 +258,8 @@ impl Shell {
                             }
                         }
                     }
-                    self.marked = true;
+                    // cmd marks only its prompts and not its commands, so its screen goes on showing.
+                    self.marked |= self.reads() != "cmd";
                     self.ready = false;
                     self.waiting.typed = None;
                     self.waiting.prompted = Some(Instant::now());
@@ -423,9 +424,9 @@ impl Shell {
     /// What the person is told about a shell that has printed no mark at all.
     fn silent(&self) -> String {
         let mut says = "This shell doesn't tell KalaReach what it does. Open Terminal".to_owned();
-        // Git Bash on Windows has no lines that would tell.
+        // Git Bash is the only one of these three Unix shells that kr sets up on Windows.
         let has_lines: &[&str] = if cfg!(windows) {
-            &["pwsh", "powershell"]
+            &["bash", "pwsh", "powershell"]
         } else {
             &["zsh", "bash", "fish", "pwsh", "powershell"]
         };
@@ -569,7 +570,7 @@ impl Shell {
         if self.run.is_none() && self.marked {
             // What is said after a line that waits for more is the rest of it.
             if self.unrun.is_none() {
-                bytes.extend_from_slice(SET_ASIDE);
+                bytes.extend(set_aside(&self.reads()));
             }
             let early = !self.at_prompt;
             // Wide enough that nothing the shell says about a line is broken in two.

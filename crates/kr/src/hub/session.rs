@@ -694,6 +694,10 @@ impl Task {
             }
             self.at_the_desk(info.desk);
             self.tty = info.tty;
+            // Its name is said from the first word on.
+            if let Front::Shell(shell) = &mut self.shell {
+                shell.runs_in(info.shell);
+            }
             // A question may have been open before this task came, whoever typed before that.
             self.question.over();
             self.question.soon();
@@ -1554,7 +1558,8 @@ impl Task {
             // The apps say "Terminal" for a shell by its name only while it shows its commands,
             // which one without our lines, as Git Bash and Command Prompt, never does.
             _ if !self.marked && self.shell.shows_screen() => "Terminal".to_owned(),
-            _ => shell_name(),
+            // The session's own shell, which needn't be the person's: Git Bash's on Windows.
+            _ => self.own_shell(),
         };
         let kind = match known {
             Some(app) if app.agent => SessionKind::Agent,

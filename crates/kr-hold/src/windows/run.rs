@@ -127,6 +127,10 @@ fn shell(console: &Pseudoconsole, start: &Start) -> io::Result<(OwnedHandle, u32
             env.push(("CHERE_INVOKING".into(), "1".into()));
             &[OsStr::new("--login"), OsStr::new("-i")]
         }
+        "cmd" => {
+            mark_prompts(&mut env, &start.session);
+            &[]
+        }
         _ => &[],
     };
     // The folder may be gone. A shell in the wrong folder beats no shell.
@@ -137,6 +141,19 @@ fn shell(console: &Pseudoconsole, start: &Start) -> io::Result<(OwnedHandle, u32
         .find(|folder| folder.is_dir())
         .unwrap_or_else(|| r"C:\".into());
     console.spawn(&start.shell, args, &env, &folder)
+}
+
+/// cmd draws its prompt from `PROMPT`, so that says where a prompt is (OSC 133 A), in front of what
+/// the person has there. cmd can't say when a command starts.
+fn mark_prompts(env: &mut Vec<(OsString, OsString)>, session: &str) {
+    const MARK: &str = "$E]133;A;aid=";
+    let at = env.iter().position(|(name, _)| name.eq_ignore_ascii_case("PROMPT"));
+    let own = at.map(|at| env.remove(at).1);
+    let own = own.as_deref().and_then(OsStr::to_str).unwrap_or("$P$G");
+    // Inherited from a session, the mark of that one is in front.
+    let marked = own.strip_prefix(MARK).and_then(|rest| rest.split_once(r"$E\"));
+    let own = marked.map_or(own, |(_, own)| own);
+    env.push(("PROMPT".into(), format!(r"{MARK}{session}$E\{own}").into()));
 }
 
 struct System {

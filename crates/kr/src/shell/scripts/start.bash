@@ -4,7 +4,7 @@
 
 # Not for a root shell that kept this person's home (sudo -E, and sudo on a Mac), which reads these
 # too. (Git Bash says nothing useful about who owns a folder.)
-if [ -x @ROOT@/bin/kr ] && [[ -O @ROOT@ || $OSTYPE == msys ]]; then
+if [ -x @ROOT@/bin/kr ] && [[ -O @ROOT@ || $OSTYPE == msys || $OSTYPE == cygwin ]]; then
   case ":$PATH:" in
     *:@ROOT@/bin:*) ;;
     *) PATH=@ROOT@/bin:$PATH ;;
@@ -32,12 +32,11 @@ if [ -x @ROOT@/bin/kr ] && [[ -O @ROOT@ || $OSTYPE == msys ]]; then
   }
   if [[ $- == *i* && -t 0 && -t 1 && -z ${BASH_EXECUTION_STRING-} && (! -f $0 || $0 -ef $BASH) ]] &&
     ! __kr_script; then
-    if [[ $OSTYPE == msys ]]; then
+    if [[ $OSTYPE == msys || $OSTYPE == cygwin ]]; then
       # Git Bash. kr says whether this console is a session already: a variable alone doesn't,
       # because a window that was opened from a session inherits it.
       if [[ -n ${KR_SESSION-} ]] && timeout 2 @ROOT@/bin/kr new --inside 2>/dev/null; then
-        # kr's own codex comes first, so that it is connected however it is started.
-        PATH=@ROOT@/shims:$PATH
+        . @ROOT@/shell/marks.bash
       else
         . @ROOT@/shell/join.bash
       fi

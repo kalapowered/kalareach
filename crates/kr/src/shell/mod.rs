@@ -2,7 +2,8 @@
 
 //! The lines in the shells' start files that make new terminals join, and the marks that shells
 //! print around commands (OSC 133 and OSC 7). zsh, bash and fish, and on Windows the two
-//! PowerShells and Git Bash, where there are no marks. Plain sh only finds the `kr` command.
+//! PowerShells and Git Bash. cmd has no start file: what holds its session gives it a `PROMPT` that
+//! marks where prompts are. Plain sh only finds the `kr` command.
 //!
 //! - `scripts/`: what the shells run. `start.*` is what the few lines in a start file load.
 //! - `files.rs`: writes them, and the links that stand in for `claude` and `codex`.
@@ -31,10 +32,20 @@ pub const SHIMS: &[&str] =
     if cfg!(windows) { &["codex", "opencode"] } else { &["claude", "codex", "opencode"] };
 
 /// Typed into the shell's prompt, this puts what is on the line aside until the next prompt. It is
-/// a key that no keyboard has: one from the private range, in the one form that fish reads too, or
-/// on Windows F24, going down and up as a pseudoconsole is told a key.
-pub const SET_ASIDE: &[u8] =
-    if cfg!(windows) { b"\x1b[135;0;0;1;0;1_\x1b[135;0;0;0;0;1_" } else { b"\x1b[57999u" };
+/// a key that no keyboard has: one from the private range, in the one form that fish reads too. On
+/// Windows it is F24 for PowerShell, going down and up as a pseudoconsole is told a key, and for
+/// Git Bash the same key as elsewhere with each character spelled out, so that the pseudoconsole
+/// hands it over whole. `reads` is the shell at the prompt.
+pub fn set_aside(reads: &str) -> Vec<u8> {
+    const KEY: &[u8] = b"\x1b[57999u";
+    if !cfg!(windows) {
+        KEY.to_vec()
+    } else if reads != "bash" {
+        b"\x1b[135;0;0;1;0;1_\x1b[135;0;0;0;0;1_".to_vec()
+    } else {
+        KEY.iter().flat_map(|byte| format!("\x1b[0;0;{byte};1;0;1_").into_bytes()).collect()
+    }
+}
 
 /// Whether the shell that a new session runs has our lines, which put the shims first on its PATH.
 pub fn login_joins() -> bool {
