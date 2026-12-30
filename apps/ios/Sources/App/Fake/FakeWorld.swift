@@ -517,7 +517,11 @@ final class FakeWorld {
     // MARK: Palette
 
     func palette(_ machine: String, _ session: String) -> [PaletteEntry] {
-        let commands = self.session(machine, session)?.commands ?? []
+        var commands = self.session(machine, session)?.commands ?? []
+        // An agent offers its Stop while it works.
+        if let session = self.session(machine, session), let app = session.app, case .working = session.state {
+            commands.insert(FakeData.command("\(app)/stop", "Stop", "Esc", "stop"), at: 0)
+        }
         let entries = commands.map {
             PaletteEntry(
                 command: $0, pinned: pinned.contains($0.id), hidden: hidden.contains($0.id),
