@@ -52,9 +52,11 @@ impl Follower {
         });
     }
 
-    /// What this program's own programs listen on now.
+    /// What this program's own programs listen on now, and those of the processes that belong to
+    /// it, such as one in the background that a conversation moved into.
     async fn listens(&self) -> BTreeSet<u16> {
         let (pid, stand_in) = (self.process.pid, self.process.stand_in);
+        let also = self.state().also.clone();
         // A shell is known before anything runs in it. What another session's plugins follow may
         // also be somewhere else, as in a pane.
         let mut others = self.cx.hub.other_shells(&self.cx.session);
@@ -63,7 +65,14 @@ impl Follower {
             let others = all.iter().filter(|one| one.cx.session != self.cx.session);
             others.map(|one| one.process.pid).collect::<Vec<_>>()
         });
-        let look = move || system::ports_of_all(pid, stand_in, &others);
+        let look = move || {
+            let mut ports = system::ports_of_all(pid, stand_in, &others);
+            let there = |(pid, started): &(u32, u64)| kr_hold::started(*pid) == Some(*started);
+            for (pid, _) in also.into_iter().filter(there) {
+                ports.extend(system::ports_of_all(pid, false, &others));
+            }
+            ports
+        };
         self.runtime.spawn_blocking(look).await.unwrap_or_default()
     }
 }
