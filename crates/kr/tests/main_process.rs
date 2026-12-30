@@ -2289,6 +2289,25 @@ fn what_waited_for_a_claude_code_that_has_ended_is_held() {
     });
 }
 
+/// It is only suspended meanwhile. What it took is still in it, so nobody is asked to send that
+/// again.
+#[test]
+fn what_waits_in_a_claude_code_that_is_suspended_is_not_held() {
+    let (claude, main) = StandIn::start("later-suspended", &[asked("u1", "Do both")]);
+    claude.write(&[queue("enqueue", json!("and the docs"))]);
+    claude.until_shown("it waits", "and the docs");
+    main.stop();
+    claude.home.type_into(&claude.id, "\x1a");
+    std::thread::sleep(Duration::from_secs(1));
+    let _main = Main::start(&claude.home);
+    let kind = || status(&claude.home)[0]["session"]["kind"].clone();
+    until("the shell is in front", || kind() == "shell");
+    std::thread::sleep(Duration::from_secs(1));
+    let shown = claude.shown();
+    let row = shown.iter().find(|item| item["what"]["text"] == "and the docs").unwrap();
+    assert_eq!((&row["what"]["queued"], &row["what"]["held"]), (&json!(true), &json!(false)));
+}
+
 /// Somebody kills the session's holder, and Claude Code with it. The list still says what the
 /// conversation was about, for the row that offers to continue it.
 #[test]

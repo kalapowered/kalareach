@@ -1146,9 +1146,10 @@ impl Task {
         }
     }
 
-    /// What is in front has a module that says itself what it does and asks.
+    /// What is in front has a module that says itself what it does and asks. An editor's module only
+    /// shows it: what `git commit` prints after its editor is the output of a command.
     fn is_followed(&self) -> bool {
-        matches!(&self.over, Some(Front::Plugin(plugin)) if !plugin.is_plain())
+        matches!(&self.over, Some(Front::Plugin(plugin)) if plugin.speaks())
     }
 
     /// What is in front is an agent, and nothing but its screen says what it does and asks.
@@ -1180,7 +1181,7 @@ impl Task {
         // The shell needs the marks and the output also when a program is in front of it: the
         // command that started it may be all there is to show.
         self.shell.under(self.is_followed() || self.unfollowed());
-        let another = self.draws_another();
+        let another = self.draws_another(false);
         if let Some(over) = &mut self.over {
             match another {
                 true => over.shown(&self.cx, &self.view),
@@ -2136,13 +2137,14 @@ impl Task {
             let folder = folder.to_string_lossy().into_owned();
             self.cx.hub.update(&self.cx.session, |live| live.info.folder = folder);
         }
-        // The agent has ended while no main process was there, and what waited for it with it.
+        // An agent may have ended while no main process was there, and what waited for it with it.
+        // One that is only suspended still has what it took.
         let left = self.resume.is_some() || self.cx.hub.plugins.has_left(&self.cx.session);
         if kept.is_some() && !as_before && left {
             for id in self
                 .cx
                 .hub
-                .live(&self.cx.session, |live| live.talk.for_agents())
+                .live(&self.cx.session, |live| live.talk.left_behind())
                 .unwrap_or_default()
             {
                 self.cx.hold(&id);
@@ -2717,6 +2719,14 @@ impl Task {
             return;
         }
         cx.to = self.program.as_ref().filter(|_| !stops_line).map(|program| program.pid);
+        // Lines that wait for a shell without our lines may start a program, and what is said to
+        // that doesn't wait behind the rest of them.
+        let reads = !self.marked && self.fed && self.start_file_runs();
+        if let Front::Shell(shell) = &mut self.shell {
+            shell.begins(early || !answers && !reads && shell.waits_for_prompt(&cx));
+        }
+        // An answer to a card starts nothing that a later line could be for.
+        self.fed |= matches!(act, Act::Say { .. } | Act::Run { .. }) && !early && !asked;
         let module = self.over.as_mut().unwrap_or(&mut self.shell);
         let got = match act {
             // It answers itself, because the program may not be ready to take it yet.

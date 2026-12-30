@@ -73,6 +73,13 @@ pub struct Owner {
     pub started: u64,
 }
 
+impl Owner {
+    /// Whether it still runs, suspended or not.
+    pub fn is_there(&self) -> bool {
+        kr_hold::started(self.pid).is_some_and(|started| started == self.started)
+    }
+}
+
 impl Queued {
     pub fn row(&self, queued: bool, held: bool) -> What {
         What::Said { text: self.text.clone(), files: self.files.clone(), queued, held }
@@ -361,9 +368,11 @@ impl Talk {
         waits.cloned().collect()
     }
 
-    /// Those that wait for an agent, in any conversation.
-    pub fn for_agents(&self) -> Vec<String> {
+    /// Those that wait for an agent that has ended, in any conversation.
+    pub fn left_behind(&self) -> Vec<String> {
+        let ended = |one: &Queued| !one.of.as_ref().is_some_and(Owner::is_there);
         let agents = self.queued.iter().filter(|(_, one)| one.conversation != SHELL_LINES);
+        let agents = agents.filter(|(_, one)| ended(one));
         let waits = agents.filter(|(id, one)| self.waits(&one.conversation, id).is_some());
         waits.map(|(id, _)| id.clone()).collect()
     }
