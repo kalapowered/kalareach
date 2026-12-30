@@ -291,9 +291,14 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
                             dragAndPinch(
                                 pan = if (wide) across else null,
                                 lift = if (tall) down else null,
-                                program = if (theirs && remote.live) {
-                                    { lines -> model.core.scroll(ref.machine, ref.session, session.front, lines) }
-                                } else null,
+                                // What only prints lines leaves its history here, so a drag is the
+                                // view's unless the program draws the whole screen.
+                                program = {
+                                    if (theirs && remote.live && Cursor.fullScreen(emulator)) {
+                                        { lines -> model.core.scroll(ref.machine, ref.session, session.front, lines) }
+                                    } else null
+                                },
+                                selecting = { selection?.isSelectionActive == true },
                                 line = cellHeight,
                                 zoom = {
                                     textSize = (textSize * it).coerceIn(SMALLEST, LARGEST)
@@ -387,17 +392,21 @@ private fun paste(context: android.content.Context, emulator: TerminalEmulator) 
 /**
  * What the terminal view doesn't do: it claims a drag or a pinch before the view sees it. A drag
  * pans a grid larger than the screen; up and down in a full-screen program scrolls the program;
- * two fingers change the size of the text.
+ * two fingers change the size of the text. A finger that was held still first, or that moves while
+ * text is selected, is selecting, and that is the view's.
  */
 private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.dragAndPinch(
     pan: ScrollState?,
     lift: ScrollState?,
-    program: ((Int) -> Unit)?,
+    program: () -> ((Int) -> Unit)?,
+    selecting: () -> Boolean,
     line: Float,
     zoom: (Float) -> Unit,
 ) {
     awaitEachGesture {
-        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        val first = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        val scroll = program()
+        val held = selecting()
         var x = 0f
         var y = 0f
         var axis = 0
@@ -409,20 +418,21 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.dragAndP
             val down = event.changes.filter { it.pressed }
             if (down.isEmpty()) break
             if (down.size >= 2) {
+                // All of it: a view that saw two fingers would zoom too, and stays zoomed when the
+                // new text size starts its gestures over.
+                event.changes.forEach { it.consume() }
                 val apart = (down[0].position - down[1].position).getDistance()
                 val middle = (down[0].positionChange().y + down[1].positionChange().y) / 2
                 if (fingers == 2 && spread > 0f) {
                     if (abs(apart - spread) > 2f) {
                         zoom(apart / spread)
-                        down.forEach { it.consume() }
-                    } else if (program != null) {
+                    } else if (scroll != null) {
                         // Two fingers together scroll.
                         rest += middle
                         while (abs(rest) >= line) {
-                            program(if (rest > 0) -1 else 1)
+                            scroll(if (rest > 0) -1 else 1)
                             rest -= if (rest > 0) line else -line
                         }
-                        down.forEach { it.consume() }
                     }
                 }
                 spread = apart
@@ -435,16 +445,20 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.dragAndP
             x += delta.x
             y += delta.y
             if (axis == 0 && (abs(x) > viewConfiguration.touchSlop || abs(y) > viewConfiguration.touchSlop)) {
-                axis = if (abs(x) > abs(y)) 1 else 2
+                axis = when {
+                    held || change.uptimeMillis - first.uptimeMillis >= viewConfiguration.longPressTimeoutMillis -> 3
+                    abs(x) > abs(y) -> 1
+                    else -> 2
+                }
             }
             if (axis == 1 && pan != null) {
                 pan.dispatchRawDelta(-delta.x)
                 change.consume()
-            } else if (axis == 2 && program != null && lift == null) {
+            } else if (axis == 2 && scroll != null && lift == null) {
                 rest += delta.y
                 while (abs(rest) >= line) {
                     // A finger going down shows what is above.
-                    program(if (rest > 0) -1 else 1)
+                    scroll(if (rest > 0) -1 else 1)
                     rest -= if (rest > 0) line else -line
                 }
                 change.consume()
