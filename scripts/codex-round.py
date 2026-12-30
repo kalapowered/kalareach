@@ -991,6 +991,48 @@ def mid_menus(r):
         r.idle(30)
 
 
+def key_for_an_older_menu(r):
+    """A menu that comes up between a look at the phone and the key pressed there isn't answered
+    by that key, whoever brought it up: the model's menu becomes the one for its effort."""
+    number = lambda row: re.match(r"\W*(\d)\. (.*)", row)
+
+    def model():
+        return r.button("codex/model")["does"]["now"], r.button("codex/effort")["does"]["now"]
+
+    def by_phone():
+        session = r.session()
+        r.main.call(do="press", session=session["id"], front=session["front"], keys=["enter"])
+
+    began, refused = model(), 0
+    for late in (0, 0.02, 0.1):
+        for enter in (lambda: keys("Enter"), by_phone):
+            keys("C-u")
+            keys("/model")
+            time.sleep(0.5)
+            keys("Enter")
+            ask = card(r, "")
+            rows = [row for row in map(number, ask["what"]["rows"]) if row]
+            # In both menus this is something else than what holds now.
+            other = next(row[1] for row in rows if row[1] != "1" and "(current)" not in row[2])
+            # The last key at the computer is long enough ago.
+            time.sleep(2.2)
+            enter()
+            time.sleep(late)
+            answer = {"is": "key", "key": other, "seen": ask["what"]["seen"]}
+            got = r.main.call(do="answer", ask=ask["id"], answer=answer)
+            assert got["got"] == "no", (late, got)
+            refused += 1
+            wait("the menu for the effort", lambda: "Reasoning" in screen(), 10)
+            time.sleep(1)
+            assert "Reasoning" in screen(), "the key went into the newer menu"
+            keys("Escape")
+            time.sleep(0.5)
+            keys("Escape")
+            r.no_asks()
+            assert model() == began, (late, model())
+    print(f"      {refused} keys refused", flush=True)
+
+
 def tool_approval(r):
     """Codex's question before a tool of another program: on the phone as a permission, and where a
     Codex asks it as a question of its own, as its dialog from the screen."""
@@ -1493,7 +1535,7 @@ def gone(processes):
 STEPS = [
     talk, phone_allows, quoted_command, phone_denies, desk_allows, desk_denies, question, question_in_passing, plan, queue, queue_while_asked, stop,
     held, send_now, attach, edit, long_output, pickers, skill, todos_and_a_web_app, helpers,
-    mid_menus,
+    mid_menus, key_for_an_older_menu,
     compact_and_review, restart_while_asked, new_and_resume, quit, resume_last,
     made_files, phone_quits, server_goes_on, own_reviewer, tool_approval, trust, menus, no_pushary_hook, other_asking_tools, chosen_permissions, used_up_limit, near_limit, plain, plain_says, script,
     started_from_phone, stopped_early, server_dies,
