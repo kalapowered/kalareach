@@ -2,6 +2,7 @@
 
 package to.kala.reach
 
+import android.view.View
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldState
@@ -10,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -28,8 +30,11 @@ import to.kala.reach.ui.terminal.Modifiers
 class KeyRowTest {
     @get:Rule val screen = createComposeRule()
 
-    /** From the keyboard to whatever window has it, as a person's typing goes. */
+    private lateinit var page: View
+
+    /** From the keyboard to whatever window has it, as a person's typing goes. A menu keeps it for a moment after it closed. */
     private fun type(words: String) {
+        screen.waitUntil("the page has the keyboard", 10_000) { page.hasWindowFocus() }
         InstrumentationRegistry.getInstrumentation().sendStringSync(words)
         screen.waitForIdle()
     }
@@ -39,6 +44,7 @@ class KeyRowTest {
         var live by mutableStateOf(true)
         val typed = TextFieldState()
         screen.setContent {
+            page = LocalView.current
             KalaTheme {
                 Column {
                     BasicTextField(typed, Modifier.testTag("typed"))
