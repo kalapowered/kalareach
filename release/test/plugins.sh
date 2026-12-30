@@ -6,7 +6,8 @@
 # module, with a lower number, with a module for a newer kr, or with one that doesn't work. A module
 # that fails later, or never ends, or is gone from the disk, gives way to the one in kr, also for a
 # program that is open. A program whose plugin was given up gets a newer one. And the list goes on
-# under the next kr, until one comes that has newer plugins itself.
+# under the next kr, until one comes that has newer plugins itself. A person's own file counts beside
+# all of these.
 #
 #   release/test/plugins.sh [<commit> [<plugins folder>]]
 #
@@ -306,6 +307,27 @@ in_box "\$kr update" >/dev/null
 says ' # newer'
 echo "  one whose file is gone: the one in kr, until the next look brings it back"
 
+say "A person's own file"
+in_box "cp /bin/cat /usr/local/bin/mine && mkdir -p /root/.kalareach/plugins && cat >/root/.kalareach/plugins/mine.toml <<'TOML'
+version = 2
+name = 'Mine'
+
+[program]
+commands = ['mine']
+
+[[button]]
+id = 'help'
+name = 'Help'
+keys = 'h'
+TOML"
+has_mine() { in_box "\$kr plugins" >said && grep -q 'Mine' said || { cat said; fail "the person's own file isn't used, \$1"; }; }
+has_mine "once it is there"
+in_box "echo 'name = 1' >/root/.kalareach/plugins/slip.toml && \$kr plugins" >said
+grep -q '^Your slip.toml isn.t used: ' said || { cat said; fail "nobody says what is wrong with a file"; }
+has_mine "beside one with a slip"
+in_box "rm /root/.kalareach/plugins/slip.toml"
+echo "  it is used, and one with a slip is named"
+
 say "A newer kr"
 is_at() { [ "\$(in_box "\$kr --version")" = "kr \$1" ] || fail "it is at \$(in_box "\$kr --version")"; }
 sign 0.1.90002.body dl/test.manifest
@@ -320,6 +342,8 @@ is_at 0.1.90003
 uses ours "after an update to a kr with newer plugins"
 says ''
 echo "  with newer plugins: they are in use"
+has_mine "after two updates"
+echo "  the person's own file stays"
 
 in_box "\$kr uninstall --yes >/dev/null && ! test -e /root/.kalareach" || fail "uninstall left something"
 echo ok
