@@ -10,7 +10,7 @@ Claude Code and Codex run for hours at a time and may interrupt you with questio
 
 ## Install
 
-To use it, run the following in a terminal on your computer. This will set it up with minimal prompts. Then install the app from https://reach.kala.to and scan the code in your terminal. Press Start Claude Code to start Claude Code. New windows of your terminal app will also be visible on your phone, and can be interacted with from either your phone or your computer.
+To use it, run the following in a terminal on your computer. This will set it up with minimal prompts. Then install the app from https://reach.kala.to and scan the code in your terminal. Press Start Claude Code to start Claude Code. The button is there if [Claude Code](https://code.claude.com/docs/en/quickstart) is on your computer; [Codex](https://learn.chatgpt.com/docs/codex/cli) and [OpenCode](https://opencode.ai/docs/) get one too. New windows of your terminal app will also be visible on your phone, and can be interacted with from either your phone or your computer.
 
 On macOS and Linux:
 
@@ -32,7 +32,7 @@ irm https://reach.kala.to/install.ps1 | iex
 
 ## What works where
 
-You will need a computer with macOS 13 or above, Linux on x86-64 or ARM, or 64-bit Windows 10 (22H2) or 11, and an iPhone with iOS 26 or above, or an Android phone with Android 12 or above. Every session has a Conversation view and a Terminal view. Claude Code, Codex and OpenCode 2 can also ask for permission on your phone.
+You will need a computer with macOS 13 or above, Linux on x86-64 or ARM, or 64-bit Windows 10 (22H2) or 11, and an iPhone with iOS 26 or above. The app for Android 12 or above is coming, and you can [build it](#build-it) already. Every session has a Conversation view and a Terminal view. Claude Code, Codex and OpenCode 2 can also ask for permission on your phone.
 
 ## How safe it is
 
