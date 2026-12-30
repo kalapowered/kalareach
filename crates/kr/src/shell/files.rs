@@ -10,7 +10,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::Path;
 
-const SCRIPTS: [(&str, &str); 10] = [
+const SCRIPTS: [(&str, &str); 11] = [
+    ("alone.sh", include_str!("scripts/alone.sh")),
     ("start.zsh", include_str!("scripts/start.zsh")),
     ("join.zsh", include_str!("scripts/join.zsh")),
     ("marks.zsh", include_str!("scripts/marks.zsh")),

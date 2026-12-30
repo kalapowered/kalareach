@@ -1,14 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
-# Asks kr for a session and moves this terminal into it, unless it is somewhere that shouldn't:
-# inside tmux or screen, an editor or IDE, a terminal that can't draw, or with KR_OFF set.
+# Asks kr for a session and moves this terminal into it, unless it is one that alone.sh names, or
+# KR_OFF is set.
 
 # A shell that was given back carries the mark that it was asked. Terminals that are started from
 # it must not.
 [[ -n ${__kr_asked-} ]] && export -n __kr_asked
-if [[ -z ${KR_OFF+x}${TMUX-}${STY-}${ZELLIJ-}${INSIDE_EMACS-}${VIM_TERMINAL-}${NVIM-}${ZED_TERM-}${__kr_asked-} &&
-  -n ${TERM-} && ${TERM-} != dumb && ${TERM_PROGRAM-} != vscode && ${TERM_PROGRAM-} != zed &&
-  ${TERMINAL_EMULATOR-} != JetBrains* && ${__CFBundleIdentifier-} != com.apple.dt.Xcode &&
-  ${__CFBundleIdentifier-} != com.jetbrains.* ]]; then
+if [[ -z ${KR_OFF+x}${__kr_asked-} ]] && ! . @ROOT@/shell/alone.sh; then
   __kr_asked=1
   __kr_join() {
     local kr=@ROOT@/bin/kr session= login= int shell=$BASH

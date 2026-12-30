@@ -62,9 +62,7 @@ pub fn say(fresh: bool, added: &[Shell]) {
             if has_it {
                 println!();
             } else if left_alone() {
-                println!(
-                    "KalaReach leaves windows in tmux and editors alone. To add this one, type:"
-                );
+                println!("KalaReach leaves windows like this one alone. To add it, type:");
                 type_this(&full_path());
             } else if fresh {
                 println!("This one was open before. To add it, type:");
@@ -138,7 +136,19 @@ fn word(path: &std::path::Path, fish: bool) -> String {
     }
 }
 
-/// The places where the shell lines don't join: the same as in `shell/scripts/join.*`.
+/// Whether the shell lines leave this window alone.
+#[cfg(unix)]
+fn left_alone() -> bool {
+    use std::os::fd::AsFd;
+    // The install script gives us no input, so that the terminal is found by our output.
+    let Ok(terminal) = std::io::stdout().as_fd().try_clone_to_owned() else { return false };
+    let mut list = std::process::Command::new("sh");
+    list.arg(paths::root().join("shell/alone.sh")).stdin(terminal);
+    std::env::var_os("KR_OFF").is_some() || list.status().is_ok_and(|status| status.success())
+}
+
+/// The same as in `shell/scripts/join.ps1`.
+#[cfg(windows)]
 fn left_alone() -> bool {
     let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
     let value = |name: &str| std::env::var(name).unwrap_or_default();

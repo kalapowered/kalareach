@@ -394,7 +394,31 @@ fn check(shell: &str) {
     a_window_for_a_phone(&home, shell);
     without_kr(&home, shell);
     a_slow_answer(&home, shell);
+    some_windows_are_left_alone(&home, shell);
     a_login_says_what_still_runs(&home, shell);
+}
+
+/// The shell that Midnight Commander works with stops itself to say that it is ready, and many start
+/// their desktop where a login on Linux's own console is on `/dev/tty1`. Both keep their shell. Over
+/// SSH from such a console the terminal is another one.
+fn some_windows_are_left_alone(home: &Home, shell: &str) {
+    let tty = home.0.join("stubs/tty");
+    for (name, value, on, alone) in [
+        ("MC_SID", "7", "/dev/pts/7", true),
+        ("TERM", "linux", "/dev/tty1", true),
+        ("TERM", "linux", "/dev/pts/7", false),
+    ] {
+        script(&tty, &format!("echo {on}"));
+        let mut command = home.command(shell, shell);
+        command.env(name, value).arg("-i");
+        let mut window = Window::spawn(command);
+        window.expect("PS> ");
+        assert_eq!(home.sessions().is_empty(), alone, "{shell}: {name}={value} on {on}");
+        window.line("exit");
+        window.closed();
+        no_session_stays(home, shell);
+    }
+    fs::remove_file(tty).unwrap();
 }
 
 /// A login over SSH says what already runs here, also while the window that started it is still
@@ -695,4 +719,5 @@ fn fish_gives_no_pushary_and_keeps_its_prompt_without_kr() {
     window.closed();
     without_kr(&home, shell);
     a_slow_answer(&home, shell);
+    some_windows_are_left_alone(&home, shell);
 }

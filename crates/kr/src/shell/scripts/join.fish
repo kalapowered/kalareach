@@ -1,18 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
-# Asks kr for a session and moves this terminal into it, unless it is somewhere that shouldn't:
-# inside tmux or screen, an editor or IDE, a terminal that can't draw, or with KR_OFF set.
-
-function __kr_elsewhere
-    set -q KR_OFF; and return 0
-    for name in TMUX STY ZELLIJ INSIDE_EMACS VIM_TERMINAL NVIM ZED_TERM __kr_asked
-        set -q $name; and test -n "$$name"; and return 0
-    end
-    test -z "$TERM" -o "$TERM" = dumb; and return 0
-    contains -- "$TERM_PROGRAM" vscode zed; and return 0
-    string match -q 'JetBrains*' -- "$TERMINAL_EMULATOR"; and return 0
-    test "$__CFBundleIdentifier" = com.apple.dt.Xcode; and return 0
-    string match -q 'com.jetbrains.*' -- "$__CFBundleIdentifier"
-end
+# Asks kr for a session and moves this terminal into it, unless it is one that alone.sh names, or
+# KR_OFF is set.
 
 # Up for less than three minutes, or on a Mac: logged in for less than that.
 function __kr_just_started
@@ -98,8 +86,8 @@ end
 # A shell that was given back carries the mark that it was asked. Terminals that are started from
 # it must not.
 set -q __kr_asked; and set -gu __kr_asked 1
-if not __kr_elsewhere
+if not set -q KR_OFF; and not set -q __kr_asked; and not command sh @ROOT@/shell/alone.sh
     set -g __kr_asked 1
     __kr_join
 end
-functions -e __kr_join __kr_elsewhere __kr_just_started
+functions -e __kr_join __kr_just_started

@@ -21,7 +21,8 @@ const SCRIPTS: [(&str, &str); 3] = [
     ("marks.ps1", include_str!("scripts/marks.ps1")),
 ];
 /// Git Bash's are those of Linux and macOS, with the paths as it writes them.
-const BASH: [(&str, &str); 2] = [
+const BASH: [(&str, &str); 3] = [
+    ("alone.sh", include_str!("scripts/alone.sh")),
     ("start.bash", include_str!("scripts/start.bash")),
     ("join.bash", include_str!("scripts/join.bash")),
 ];
