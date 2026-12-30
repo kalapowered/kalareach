@@ -252,7 +252,10 @@ private fun Offer(title: String, start: String, enabled: Boolean, busy: Boolean,
     ) {
         Text(title, style = Type.secondaryStrong)
         // One under the other where large text leaves no room beside.
-        FlowRow(Modifier.padding(top = Space.xs), horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+        FlowRow(
+            Modifier.padding(top = Space.xs), horizontalArrangement = Arrangement.spacedBy(Space.xs),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
             KalaButton(
                 start,
                 {

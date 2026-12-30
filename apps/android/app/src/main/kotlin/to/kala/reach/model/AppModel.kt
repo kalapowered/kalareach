@@ -128,6 +128,8 @@ class AppModel(
     private val going = Channel<Go>(Channel.BUFFERED)
     val gone: ReceiveChannel<Go> = going
     fun go(to: Go) {
+        // Whoever is in a session of the new machine needs no offer to start one.
+        if (to is Go.Open && to.ref.machine == newest) welcome = false
         going.trySend(to)
     }
 
