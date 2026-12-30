@@ -411,12 +411,14 @@ impl Shell {
             && self.unrun.as_ref().is_some_and(|line| !line.more && line.since.elapsed() >= UNRUN)
     }
 
-    /// Somebody else types at the prompt now, and what stands there is theirs.
-    pub fn taken_over(&mut self) {
+    /// Somebody else types at the prompt now, and what stands there is theirs. `stops`: they drop it.
+    pub fn taken_over(&mut self, stops: bool) {
         if self.unrun.take().is_some() {
-            // The shell reads on, and needn't draw a new prompt.
-            self.ready = true;
+            // The shell reads on, and needn't draw a new prompt. bash does once it has dropped a line
+            // that went on.
+            self.ready = !self.goes_on;
         }
+        self.goes_on &= !stops;
         self.not_typed(typing::TYPED);
     }
 

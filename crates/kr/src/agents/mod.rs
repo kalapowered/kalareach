@@ -117,9 +117,9 @@ impl Front {
         }
     }
 
-    pub fn taken_over(&mut self) {
+    pub fn taken_over(&mut self, stops: bool) {
         if let Front::Shell(shell) = self {
-            shell.taken_over();
+            shell.taken_over(stops);
         }
     }
 

@@ -73,6 +73,8 @@ impl ConversationListener for Phone {
             all.clear();
         }
         for item in items {
+            // A row that waited moves when its command starts.
+            all.retain(|_, old| old.id != item.id);
             all.insert(item.place, item);
         }
     }
@@ -2034,6 +2036,19 @@ async fn a_line_runs_as_written_however_the_desk_left_the_keys() {
             assert_eq!(shell.run(&line).await.output.trim(), said);
             expected.push(line);
         }
+    }
+    if shell.name != "bash" {
+        // Two lines stay one, also in fish, which takes no paste while it works on the key. bash
+        // before 5.1 never does.
+        let lines = "cat\necho second";
+        shell.say(lines, Vec::new());
+        wait("cat runs", || {
+            matches!(shell.now().state, SessionState::Working { .. }).then_some(())
+        })
+        .await;
+        terminal.type_in(b"\x04".to_vec());
+        assert_eq!(shell.done(lines).await.output.trim(), "second");
+        expected.push(lines.to_owned());
     }
     let ran = shell.items().into_iter().map(|item| match item.what {
         What::Ran { title, .. } => title,

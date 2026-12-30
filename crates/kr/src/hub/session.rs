@@ -1152,7 +1152,7 @@ impl Task {
         if typed {
             self.answered_here();
             self.shell.hold_waiting(&self.cx);
-            self.shell.taken_over();
+            self.shell.taken_over(false);
             self.waits.overtaken();
         }
         // A window that was asked for and came after the session had started is that window all
@@ -1286,7 +1286,7 @@ impl Task {
         if self.waits.take_stopped() {
             self.shell.hold_waiting(&self.cx);
             // fish drops an unfinished line without drawing a new prompt, which would say so.
-            self.shell.taken_over();
+            self.shell.taken_over(true);
             self.waits.overtaken();
         }
         self.shell.waits(&self.cx, self.waits.up(), self.over.is_none());
@@ -1365,7 +1365,7 @@ impl Task {
         let stopped = hub.live(&self.cx.session, |live| std::mem::take(&mut live.phone_stopped));
         if stopped == Some(true) {
             self.shell.hold_waiting(&self.cx);
-            self.shell.taken_over();
+            self.shell.taken_over(true);
             self.waits.overtaken();
         }
     }

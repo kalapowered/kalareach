@@ -52,6 +52,8 @@ pub(super) struct Asking {
     behind: Vec<Typing>,
     since: Instant,
     twice: bool,
+    /// The shell took a paste as one before it got the key. fish doesn't while it works on that.
+    paste: bool,
     /// The shell's word, or why the line doesn't go to it any more.
     said: Option<Got>,
 }
@@ -80,7 +82,8 @@ impl Shell {
         let since = Instant::now();
         let refused = Some(agents::type_in(cx, &key).await).filter(|got| *got != Got::Done);
         let (cx, behind) = (cx.clone(), Vec::new());
-        self.asking = Some(Asking { cx, line, behind, since, twice: false, said: refused });
+        let (twice, paste) = (false, self.paste);
+        self.asking = Some(Asking { cx, line, behind, since, twice, paste, said: refused });
     }
 
     /// The shell says that nothing stands at its prompt.
@@ -124,8 +127,9 @@ impl Shell {
             }
             None => agents::no(Why::NotNow, IN_THE_WAY),
         };
-        let Some(Asking { cx, line, behind, .. }) = self.asking.take() else { return };
+        let Some(Asking { cx, line, behind, paste, .. }) = self.asking.take() else { return };
         if said == Got::Done {
+            self.paste |= paste;
             if line.own {
                 // The line that waited for more has made way.
                 self.unrun = None;
