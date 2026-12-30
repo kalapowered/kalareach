@@ -15,6 +15,7 @@ import to.kala.reach.brand.Brand
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.Go
 import to.kala.reach.model.SessionRef
+import to.kala.reach.model.UnsentFile
 import to.kala.reach.model.askAgain
 import to.kala.reach.model.offerIfNew
 import to.kala.reach.ui.Root
@@ -31,15 +32,14 @@ class MainActivity : ComponentActivity() {
     /** What the app was opened with, until there is a model to do it. */
     private var asked: Intent? = null
 
-    /** What the person hadn't sent when the system ended the app, until there is a model for it. */
-    private var unsent: Bundle? = null
+    /** Not with a stand-in for the core: its sessions come and go with each run. */
+    private val unsent by lazy { if (fake == null) UnsentFile(this) else null }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         // Nothing of another app's is drawn over Allow.
         window.setHideOverlayWindows(true)
-        unsent = savedInstanceState?.getBundle(UNSENT)
         // The navigation library follows a link that comes with the intent by itself, to any screen
         // and with any argument, and any app on the phone can send one. Only handle() reads it.
         if (savedInstanceState == null) asked = intent
@@ -91,7 +91,9 @@ class MainActivity : ComponentActivity() {
         if (model != null) return
         runCatching { (application as ReachApp).model(fake) }.onSuccess { model = it }.onFailure { failed = it }
         val model = model ?: return
-        unsent?.let { unsent = null; model.restore(it) }
+        // Before any screen, which may open a session. A copy of another shape, from another version of
+        // the app, is no reason not to open.
+        unsent?.read()?.let { runCatching { model.restore(it) } }
         asked?.let { asked = null; handle(it) }
     }
 
@@ -101,6 +103,8 @@ class MainActivity : ComponentActivity() {
         // What the keys are sealed with can be out of reach for a moment, right after the phone was
         // switched on for one.
         begin()
+        // What is sent from here on is never brought back by an older copy.
+        if (model != null) unsent?.discard()
         if (stoppedSince) follow()
     }
 
@@ -108,6 +112,7 @@ class MainActivity : ComponentActivity() {
         start = null
         stoppedSince = true
         super.onStop()
+        model?.let { unsent?.write(it.unsent()) }
     }
 
     /**
@@ -128,11 +133,6 @@ class MainActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) follow()
-    }
-
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        outState.putBundle(UNSENT, model?.unsent() ?: unsent)
     }
 
     /** The activity has made way for what it asked. */
@@ -212,6 +212,5 @@ class MainActivity : ComponentActivity() {
         const val OPEN_ASK = "open.ask"
         const val OPEN_ACCOUNT = "open.account"
         const val OPEN_NEW_PHONE = "open.new-phone"
-        private const val UNSENT = "unsent"
     }
 }

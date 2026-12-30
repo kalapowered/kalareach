@@ -150,11 +150,11 @@ class ConversationStore(
         return if (app == null || app.startsWith("alias/")) session.isAgent else session.app == app
     }
 
-    /** The draft as the system may keep it, or nothing where there is none. */
+    /** The draft as it is kept while the app is gone, or nothing where there is none. */
     val kept: Kept?
         get() = Kept(draft, meant, awaited, files.map { it.name }).takeIf { draft.isNotEmpty() || files.isNotEmpty() }
 
-    /** What the system kept of a draft while the app was gone. */
+    /** What was kept of a draft while the app was gone. */
     fun restore(kept: Kept, gone: String) {
         draft = kept.text
         meant = kept.over

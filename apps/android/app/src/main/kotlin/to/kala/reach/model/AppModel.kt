@@ -10,7 +10,6 @@ import uniffi.kr_wire.RunState
 import uniffi.kr_wire.Item
 import androidx.compose.runtime.mutableIntStateOf
 import android.content.Context
-import android.os.Bundle
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.runtime.getValue
@@ -25,6 +24,8 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 import to.kala.reach.R
 import to.kala.reach.push.Notifications
 import uniffi.kr_core.AccountCard
@@ -69,41 +70,19 @@ class CardWork(val ref: SessionRef) {
 
     val isEmpty get() = say == null && picked.values.all { it.isEmpty() } && typed.values.all { it.isEmpty() }
 
-    /**
-     * What the system holds while it has ended the app. No answer to a secret question is part of
-     * it, typed or picked: the system may write what it holds to the phone's disk.
-     */
-    fun kept(room: Room) = Bundle().also { kept ->
-        kept.putString("machine", ref.machine)
-        kept.putString("session", ref.session)
-        say?.let(room::take)?.let { kept.putString("say", it) }
-        kept.putBundle("picked", Bundle().apply {
-            for ((question, choices) in picked) {
-                if (question !in secrets) putStringArray(question, choices.toTypedArray())
-            }
-        })
-        kept.putBundle("typed", Bundle().apply {
-            for ((question, words) in typed) {
-                if (question !in secrets) room.take(words)?.let { putString(question, it) }
-            }
-        })
-    }
+    /** What is kept while the app is gone. No answer to a secret question is part of it, typed or picked. */
+    fun json(): JSONObject = JSONObject()
+        .put("machine", ref.machine).put("session", ref.session).put("say", say)
+        .put("picked", JSONObject(picked.filterKeys { it !in secrets }.mapValues { JSONArray(it.value) }))
+        .put("typed", JSONObject(typed.filterKeys { it !in secrets }))
 
-    fun restore(kept: Bundle) {
-        say = kept.getString("say")
-        kept.getBundle("picked")?.let { held ->
-            for (question in held.keySet()) picked[question] = held.getStringArray(question).orEmpty().toSet()
-        }
-        kept.getBundle("typed")?.let { held ->
-            for (question in held.keySet()) typed[question] = held.getString(question).orEmpty()
-        }
+    fun restore(kept: JSONObject) {
+        say = if (kept.has("say")) kept.getString("say") else null
+        val chosen = kept.getJSONObject("picked")
+        for (question in chosen.keys()) picked[question] = chosen.getJSONArray(question).strings().toSet()
+        val written = kept.getJSONObject("typed")
+        for (question in written.keys()) typed[question] = written.getString(question)
     }
-}
-
-/** How much of the person's words the system still takes: much more, and it ends the app instead. */
-class Room(private var left: Int = 100_000) {
-    /** A text that doesn't fit is left out whole: half of it would pass for all of it. */
-    fun take(words: String) = words.takeIf { it.length <= left }?.also { left -= it.length }
 }
 
 /**
@@ -504,39 +483,44 @@ class AppModel(
         kept.remove(ref)
     }
 
-    /** What the system kept of drafts whose sessions haven't been opened since. */
+    /** Drafts from before the app was ended, of sessions that haven't been opened since. */
     private val kept = HashMap<SessionRef, Kept>()
 
-    fun drafts(): Map<SessionRef, Kept> =
-        kept + stores.mapNotNull { (ref, store) -> store.kept?.let { ref to it } }
-
-    /** A session that has been opened already has its own draft, or none. */
-    fun keep(ref: SessionRef, draft: Kept) {
-        if (ref !in stores) kept[ref] = draft
-    }
-
-    /** What was picked and typed into cards and not sent, to hold while the app is ended. */
-    fun unsent() = Bundle().also { unsent ->
-        val room = Room()
-        val asked = asked()
-        for ((ask, card) in work) if (ask in asked && !card.isEmpty) unsent.putBundle(ask, card.kept(room))
-    }
-
-    /** The cards that came back with them, by ask. */
+    /** The cards that came back from before the app was ended, by ask. */
     private val brought = HashSet<String>()
 
     private fun asked() = machines.flatMapTo(HashSet()) { card -> card.asks.map { OpenAsk.key(card.machine.id, it.id) } }
 
+    /** Every message and answer that was begun and not sent. */
+    fun unsent(): JSONObject {
+        // What was written to a computer that this phone no longer has goes with it.
+        val messages = (kept + stores.mapNotNull { (ref, store) -> store.kept?.let { ref to it } })
+            .filterKeys { ref -> machines.any { it.machine.id == ref.machine } }
+            .map { (ref, draft) -> draft.json().put("machine", ref.machine).put("session", ref.session) }
+        // A half-written answer is kept for as long as its question waits.
+        val asked = asked()
+        val answers = work.filter { (ask, card) -> ask in asked && !card.isEmpty }.mapValues { it.value.json() }
+        return JSONObject().put("messages", JSONArray(messages)).put("answers", JSONObject(answers))
+    }
+
     /** Puts back what [unsent] gave. What is here already is newer. */
-    fun restore(unsent: Bundle) {
-        for (ask in unsent.keySet()) {
-            val kept = unsent.getBundle(ask) ?: continue
+    fun restore(unsent: JSONObject) {
+        val messages = unsent.getJSONArray("messages")
+        for (n in 0 until messages.length()) {
+            val message = messages.getJSONObject(n)
+            val ref = message.ref()
+            if (ref !in stores) kept[ref] = Kept.of(message)
+        }
+        val answers = unsent.getJSONObject("answers")
+        for (ask in answers.keys()) {
             if (ask in work) continue
-            val ref = SessionRef(kept.getString("machine") ?: continue, kept.getString("session") ?: continue)
-            work[ask] = CardWork(ref).also { it.restore(kept) }
+            val card = answers.getJSONObject(ask)
+            work[ask] = CardWork(card.ref()).also { it.restore(card) }
             brought += ask
         }
     }
+
+    private fun JSONObject.ref() = SessionRef(getString("machine"), getString("session"))
 
     // Actions.
 
