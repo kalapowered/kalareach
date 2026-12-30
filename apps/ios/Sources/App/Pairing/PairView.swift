@@ -201,7 +201,13 @@ struct PairView: View {
             .disabled(busy)
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
-            .onChange(of: letters) { _, new in if new.count == 8, step == nil { pairTyped() } }
+            // A code that failed is corrected where it stands: an edit takes the failure away, and the
+            // eighth letter tries again.
+            .onChange(of: letters) { _, new in
+                if failure != nil { (failure, step) = (nil, nil) }
+                if new.count == 8, step == nil { pairTyped() }
+            }
+            .onChange(of: failure) { _, now in if now != nil, byHand { focused = true } }
             .onSubmit { if letters.count == 8 { pairTyped() } }
     }
 

@@ -69,6 +69,17 @@ class Screens: XCTestCase {
 
     // MARK: The tour
 
+    /// The keyboard stays after a code that failed, so that the wrong letters can be changed.
+    func testWrongCodeIsCorrected() {
+        open("empty")
+        tap("scan")
+        tap("code-field")
+        app.typeText("abcdZZZZ")
+        XCTAssertTrue(exists("pair-error", timeout: 10))
+        app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4) + "efgh")
+        XCTAssertTrue(exists("allow-notifications", timeout: 10), "the corrected code was not tried")
+    }
+
     func testFirstOpenAndPairing() {
         open("empty")
         XCTAssertTrue(exists("scan"))
