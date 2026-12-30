@@ -61,7 +61,7 @@ pub use unix::{
 pub use windows::{
     alive, append_private, ask, asked, end_with_us, environment, folder_of, forget_typed, kill,
     let_go, listeners, login_shell, make_private, parent_shell, private_folder, program, random,
-    replace, same_file,
+    read_codes, replace, same_file,
 };
 #[cfg(target_os = "linux")]
 pub use wsl::{

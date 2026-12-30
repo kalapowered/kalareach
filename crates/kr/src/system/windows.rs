@@ -399,6 +399,25 @@ pub fn forget_typed() {
     }
 }
 
+/// The old console window shows the codes for colours and places as text unless it is told that
+/// they are codes. Only Windows Terminal reads them without that.
+pub fn read_codes() {
+    use windows_sys::Win32::System::Console;
+    for which in [Console::STD_OUTPUT_HANDLE, Console::STD_ERROR_HANDLE] {
+        // SAFETY: plain calls with a number to fill in; what isn't a console has no mode and stays
+        // as it is.
+        unsafe {
+            let handle = Console::GetStdHandle(which);
+            let mut mode = 0;
+            if Console::GetConsoleMode(handle, &mut mode) != 0 {
+                let read =
+                    Console::ENABLE_PROCESSED_OUTPUT | Console::ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+                Console::SetConsoleMode(handle, mode | read);
+            }
+        }
+    }
+}
+
 /// What is made in the person's profile is theirs from the first moment, so these two need no more
 /// than the folder has. `make_private` narrows it.
 pub fn private_folder(path: &Path) -> io::Result<()> {

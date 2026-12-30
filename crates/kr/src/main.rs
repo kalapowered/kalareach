@@ -37,6 +37,8 @@ fn main() -> std::process::ExitCode {
         without_pushary();
         return agents::opencode::launch(args);
     }
+    #[cfg(windows)]
+    system::read_codes();
     cli::run()
 }
 
