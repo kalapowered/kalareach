@@ -92,6 +92,12 @@ __kr_restore() {
 # bash 3.2 has no PS0, so the DEBUG trap tells when a command starts. bash-preexec takes that trap
 # over, so with it this is one of its functions instead.
 __kr_started() {
+  # In bash 3.2 it takes a function of ours that a key runs for a command, and tells of no other one
+  # before the next prompt.
+  if [[ $BASH_COMMAND == __kr_* ]]; then
+    __bp_preexec_interactive_mode=on
+    return 0
+  fi
   __kr_waiting= __kr_ran=1 __kr_drawn=0
   __kr_output
 }
