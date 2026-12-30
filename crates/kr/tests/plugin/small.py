@@ -141,6 +141,14 @@ def works(words):
         show("\x1b[?25l? May I run make?\r\n❯ Yes\r\n  No")
         write("picked with " + repr(os.read(0, 100)))
         sys.stdout.write("\x1b[?25h")
+    elif words == "secret":
+        # As a password is read.
+        hidden = termios.tcgetattr(0)
+        hidden[3] = before[3] & ~termios.ECHO
+        termios.tcsetattr(0, termios.TCSANOW, hidden)
+        show("Password:")
+        time.sleep(2)
+        tty.setraw(0)
     elif words == "crash":
         time.sleep(1)
         termios.tcsetattr(0, termios.TCSADRAIN, before)

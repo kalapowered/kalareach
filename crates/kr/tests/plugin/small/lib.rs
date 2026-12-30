@@ -8,7 +8,7 @@ use kr_plugin::api::talk::{
     Answer, Ask, AskWhat, Choice, DetailIs, Edit, Files, Question, Said, SessionState, What, Why,
 };
 use kr_plugin::api::{
-    AtPrompt, Card, Did, Message, On, Only, Role, Run, Shown, Type, Typed, Wish, call,
+    AtPrompt, Card, Did, Message, On, Only, Reads, Role, Run, Shown, Type, Typed, Wish, call,
 };
 use kr_plugin::fs::{Batch, Follow};
 use kr_plugin::sync::mpsc;
@@ -133,6 +133,21 @@ fn person(cx: &Cx, id: u64, wish: Wish, done: Done) {
                 let said = process::output(run, &[]).await.map(|said| said.bytes);
                 let said = String::from_utf8_lossy(&said.unwrap_or_default()).trim().to_owned();
                 cx.put("version", What::Wrote { text: format!("version: {said}"), writing: false });
+            });
+        }
+        Wish::Say { text, .. } if text == "secret" => {
+            let cx = cx.clone();
+            spawn(async move {
+                let on = On::Person { person: id };
+                let how = Type { on: on.clone(), only: row(">".to_owned()), ..Type::default() };
+                cx.type_if(b"secret\r", how).await;
+                shows(&cx, "Password:", 5).await;
+                // As a later interface would have a way that this `kr` doesn't know.
+                let only = Only { reads: Some(Reads::Unknown), ..row("Password:".to_owned()) };
+                let typed = cx.type_if(b"tea\r", Type { on, only, ..Type::default() }).await;
+                let text = format!("the password: {typed:?}");
+                cx.put("secret", What::Wrote { text, writing: false });
+                done.send(Did::Done);
             });
         }
         Wish::Say { text, .. } if text == "rows" => {
@@ -393,6 +408,9 @@ async fn ask(cx: Cx, hook: Hook, before: u8) {
     if event["command"] == "lose" {
         // It never comes back to this one.
         return std::future::pending().await;
+    }
+    if event["command"] == "not mine" {
+        return hook.pass_on();
     }
     let field = |key: &str| event[key].as_str().unwrap_or_default().to_owned();
     let (title, detail, files) = match event["path"].as_str() {

@@ -251,7 +251,7 @@ impl Follower {
                     printed: seen.map(|seen| seen.printed),
                     keys: what.only.desk,
                     stops,
-                    reads: what.only.reads.filter(|_| read == 0).map(reads),
+                    reads: what.only.reads.filter(|_| read == 0).and_then(reads),
                 };
                 self.cx.hold.type_if(&only, next, until).await
             };
@@ -338,7 +338,9 @@ impl Follower {
                 return Err(Not::Desk);
             }
         }
-        if only.reads.is_some_and(|how| system::reads(&info.tty) != Some(reads(how))) {
+        if let Some(how) = only.reads
+            && reads(how).is_none_or(|how| system::reads(&info.tty) != Some(how))
+        {
             return Err(Not::Reads);
         }
         Ok(Seen { printed: info.next, stops: info.desk.stops })
@@ -370,11 +372,13 @@ impl Follower {
     }
 }
 
-fn reads(how: Reads) -> hold::Reads {
+/// None for a word of a later interface: nobody can say here whether that is so.
+fn reads(how: Reads) -> Option<hold::Reads> {
     match how {
-        Reads::Lines => hold::Reads::Lines,
-        Reads::Keys => hold::Reads::Keys,
-        Reads::Unshown | Reads::Unknown => hold::Reads::Unshown,
+        Reads::Lines => Some(hold::Reads::Lines),
+        Reads::Keys => Some(hold::Reads::Keys),
+        Reads::Unshown => Some(hold::Reads::Unshown),
+        Reads::Unknown => None,
     }
 }
 

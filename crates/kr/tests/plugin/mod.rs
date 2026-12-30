@@ -1024,6 +1024,10 @@ async fn a_module_loses_a_hook_or_what_became_of_it() {
     shell.wrote("nobody said").await;
     assert_eq!(shell.wrote_count("ran it"), 1);
 
+    // What it wants to be so before it types is nothing that this `kr` can look at.
+    shell.say("secret", Vec::new());
+    shell.wrote("the password: No { why: Reads }").await;
+
     // Nobody is ever asked about this one.
     shell.say("run lose", Vec::new());
     let began = Instant::now();
