@@ -156,9 +156,10 @@ impl Client {
         self.send(proto::input(self.instance, 0, bytes)).await
     }
 
-    /// Types these bytes for one program, and waits until it has read them.
-    pub async fn type_to(&self, program: u32, bytes: &[u8]) -> Result<Typed, Closed> {
-        self.typed_for(Request::op(0, "type"), program, bytes).await
+    /// Types these bytes for one program, and waits until it has read them. `stops`: only while
+    /// [`Desk::stops`] is still this.
+    pub async fn type_to(&self, program: u32, stops: u64, bytes: &[u8]) -> Result<Typed, Closed> {
+        self.typed_for(Request::op(0, "type"), program, stops, bytes).await
     }
 
     /// The same for a program that reads now: what it leaves alone for this long is taken back.
@@ -166,17 +167,24 @@ impl Client {
     pub async fn type_within(
         &self,
         program: u32,
+        stops: u64,
         bytes: &[u8],
         within: Duration,
         lines: bool,
     ) -> Result<Typed, Closed> {
         let within = Some(within.as_millis() as u64);
-        self.typed_for(Request { within, lines, ..Request::op(0, "type") }, program, bytes).await
+        let request = Request { within, lines, ..Request::op(0, "type") };
+        self.typed_for(request, program, stops, bytes).await
     }
 
     /// The same, and only while the terminal doesn't show what is typed.
-    pub async fn type_unshown(&self, program: u32, bytes: &[u8]) -> Result<Typed, Closed> {
-        self.typed_for(Request::op(0, "type_unshown"), program, bytes).await
+    pub async fn type_unshown(
+        &self,
+        program: u32,
+        stops: u64,
+        bytes: &[u8],
+    ) -> Result<Typed, Closed> {
+        self.typed_for(Request::op(0, "type_unshown"), program, stops, bytes).await
     }
 
     /// Types these bytes if what `only_if` asks for holds in the moment that they go in, and for no
@@ -204,9 +212,10 @@ impl Client {
         &self,
         request: Request,
         program: u32,
+        stops: u64,
         bytes: &[u8],
     ) -> Result<Typed, Closed> {
-        let request = Request { program: Some(program), ..request };
+        let request = Request { program: Some(program), stops: Some(stops), ..request };
         let drops = Some(self.drops.load(Ordering::Relaxed));
         let (reply, _) = Self::over(&self.reads, request, bytes.to_vec(), drops).await?;
         Ok(match reply.error.as_deref() {

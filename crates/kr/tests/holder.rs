@@ -586,6 +586,34 @@ fn a_stop_without_a_key_takes_back_what_waits() {
 }
 
 #[test]
+fn what_a_stop_overtakes_on_its_way_here_is_not_typed() {
+    let session = Session::start("overtaken");
+    // It goes on after Ctrl-C, as what takes messages does.
+    let script = "trap 'echo sto''pped' INT\nstty -icanon -echo\n: >got\n\
+                  until [ $(wc -c <got) = 3 ]; do dd bs=1 count=1 2>/dev/null >>got; done\n\
+                  stty sane\necho do''ne\n";
+    std::fs::write(session.folder.join("goes-on"), script).unwrap();
+    let mut desk = session.attach_as("desk", true);
+    let mut main = Conn::connect(&session.socket, "test", false).unwrap();
+    let pid = in_front(&mut desk, &mut main, "sh ./goes-on\n");
+    until("keys", || main.type_to(pid, b"a").is_ok());
+    let before = main.info().unwrap().desk.stops;
+    desk.type_in(2, "\x03");
+    desk.until("stopped\r\n");
+    let mut typed = |stops, bytes: &[u8]| {
+        let request = Request { program: Some(pid), stops, ..Request::default() };
+        main.ask(Request { op: "type".into(), ..request }, bytes).unwrap().0.error
+    };
+    // The Enter that was asked for before the Ctrl-C, and what is said after it.
+    assert_eq!(typed(Some(before), b"\r").as_deref(), Some("gone"));
+    assert_eq!(typed(Some(before + 1), b"b"), None);
+    assert_eq!(typed(None, b"c"), None);
+    desk.until("done\r\n");
+    let got = std::fs::read_to_string(session.folder.join("got")).unwrap();
+    assert!(got == "abc", "{got:?}");
+}
+
+#[test]
 fn of_lines_that_nobody_reads_only_the_first_is_gone() {
     let session = Session::start("lines-left");
     std::fs::write(session.folder.join("reads"), "read x\necho go''t-$x.\nsleep 5\n").unwrap();

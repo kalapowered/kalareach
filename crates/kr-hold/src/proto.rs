@@ -107,6 +107,10 @@ pub struct Request {
     /// runs by itself, but not at its prompt. The reply says "gone" there.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub lines: bool,
+    /// `type` and `type_unshown`: only while [`Desk::stops`] is still this. The reply says "gone" if
+    /// Ctrl-C got here first. A holder from before this types it behind that.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stops: Option<u64>,
     /// `type_if`: an [`If`], which says when the blob is typed. JSON here, because the reply is
     /// "unsupported" if there is a condition in it that this holder doesn't know: leaving it out
     /// would type what must not be typed.

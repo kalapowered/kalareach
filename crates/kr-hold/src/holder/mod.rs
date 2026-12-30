@@ -364,7 +364,7 @@ impl Holder {
                     let unshown = request.op == "type_unshown";
                     let within = request.within.map(Duration::from_millis);
                     let (lines, when) = (request.lines, None);
-                    let (stops, id) = (state.stops, request.id);
+                    let (stops, id) = (request.stops.unwrap_or(state.stops), request.id);
                     let only = Only { program, unshown, within, lines, when, stops, conn, id };
                     state.input_for(only, blob);
                     self.typing.notify_all();

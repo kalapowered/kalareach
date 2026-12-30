@@ -585,11 +585,9 @@ impl Cx {
     /// Types these bytes into the terminal, once. What is meant for a program in front goes to
     /// that program only, as [`Cx::type_to`] does it.
     pub async fn type_in(&self, bytes: &[u8]) -> Result<bool, hold::Closed> {
-        if !stops(bytes) && self.read.is_some_and(|read| self.stopped_since(read)) {
-            return Ok(false);
-        }
         match self.to {
             Some(program) => self.type_to(program, bytes).await,
+            None if !stops(bytes) && self.stopped() => Ok(false),
             None => self.hold.type_in(bytes).await.map(|()| true),
         }
     }
@@ -601,7 +599,7 @@ impl Cx {
         since: &Desk,
         bytes: &[u8],
     ) -> Result<hold::TypedIf, hold::Closed> {
-        if self.read.is_some_and(|read| self.stopped_since(read)) {
+        if self.stopped() {
             return Ok(hold::TypedIf::Refused { failed: "stops".into() });
         }
         let (keys, stops) = (Some(since.keys), Some(since.stops));
@@ -620,6 +618,20 @@ impl Cx {
             }),
             typed => Ok(typed),
         }
+    }
+
+    /// How often what runs has been stopped, for what is to be typed only if it isn't once more.
+    /// Nothing if a phone has stopped it since that was asked for.
+    async fn stops_so_far(&self) -> Result<Option<u64>, hold::Closed> {
+        // Counted before the look: a phone's Stop is said first and typed then, so one that the look
+        // misses comes on top of these.
+        let stops = self.hold.info().await?.desk.stops;
+        Ok((!self.stopped()).then_some(stops))
+    }
+
+    /// Whether a phone has stopped what runs since this was asked for.
+    fn stopped(&self) -> bool {
+        self.read.is_some_and(|read| self.stopped_since(read))
     }
 
     /// Whether a phone has stopped what runs after this was asked for.
@@ -675,7 +687,8 @@ impl Cx {
         // Ctrl-C and its like are acted on at once, whatever is still unread, and are nothing that
         // a shell runs. The holder's way would keep them behind what waits, and drop them with it.
         if !stops(bytes) {
-            match self.hold.type_to(program, bytes).await? {
+            let Some(stops) = self.stops_so_far().await? else { return Ok(false) };
+            match self.hold.type_to(program, stops, bytes).await? {
                 hold::Typed::Read => return Ok(true),
                 hold::Typed::Gone | hold::Typed::Part => return Ok(false),
                 // A session that an earlier version holds: it can't look, so we do, below.
@@ -699,11 +712,9 @@ impl Cx {
         bytes: &[u8],
         within: Duration,
     ) -> Result<hold::Typed, hold::Closed> {
-        if self.read.is_some_and(|read| self.stopped_since(read)) {
-            return Ok(hold::Typed::Gone);
-        }
+        let Some(stops) = self.stops_so_far().await? else { return Ok(hold::Typed::Gone) };
         let lines = reader.shell && !reader.may_ask;
-        self.hold.type_within(reader.program, bytes, within, lines).await
+        self.hold.type_within(reader.program, stops, bytes, within, lines).await
     }
 
     /// Types the answer to what a program asked, if the terminal takes it now.
@@ -1567,7 +1578,7 @@ impl Task {
         let mut bytes = vec![0x15];
         bytes.extend_from_slice(text.as_bytes());
         bytes.push(b'\r');
-        match self.cx.hold.type_unshown(asked, &bytes).await {
+        match self.cx.hold.type_unshown(asked, info.desk.stops, &bytes).await {
             Ok(hold::Typed::Read) => {}
             // It may have read it and ended at once, so this can't say that nothing was sent.
             Ok(hold::Typed::Gone | hold::Typed::Part) => {
