@@ -252,9 +252,18 @@ async fn stand_in(
     if let Some(server) = run.server {
         server.stop().await;
     }
-    let code = code.ok_or("its screen didn't start")?;
+    // Once a screen has reached us, the first words may have been said, and nothing says them again.
+    let reached = seen.load(Ordering::Relaxed);
+    let code = match code {
+        Some(code) => code,
+        None if reached => {
+            eprintln!("OpenCode's screen didn't start. Type opencode to go on.");
+            1
+        }
+        None => return Err("its screen didn't start"),
+    };
     // A screen that gave up before it reached us: words that only the plain one takes.
-    if code != 0 && !run.signalled && !seen.load(Ordering::Relaxed) {
+    if code != 0 && !run.signalled && !reached {
         return Err("its screen stopped before it reached the server");
     }
     Ok(ExitCode::from(code))
