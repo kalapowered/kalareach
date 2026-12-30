@@ -863,7 +863,7 @@ async fn a_terminal_behind_much_else_on_a_slow_line_is_asked_for_only_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_connection_that_still_brings_something_is_not_given_up_for_a_late_reply() {
+async fn a_connection_that_still_brings_something_gets_a_minute_for_a_late_reply() {
     let fake = Fake::start().await;
     let phone = paired("late-reply", &fake).await;
     let _terminal = phone.terminal(&fake);
@@ -871,14 +871,15 @@ async fn a_connection_that_still_brings_something_is_not_given_up_for_a_late_rep
     wait("first draw", || fake.done(|d| d.seen == 1)).await;
     fake.go_deaf();
     phone.say(&fake, "said on a slow line");
-    for _ in 0..120 {
+    let began = std::time::Instant::now();
+    while fake.connections() == 1 {
         fake.print(&[b'b'; 100]);
         tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(began.elapsed() < Duration::from_secs(90), "it waits for ever");
     }
-    assert_eq!(fake.connections(), 1);
-    // Nothing comes any more, so the phone makes a new one and says it there.
+    assert!(began.elapsed() > Duration::from_secs(40), "{:?}", began.elapsed());
+    // Nobody works on a reply for so long, so the phone says it again on a new one.
     wait("the message", || fake.done(|d| d.said == ["said on a slow line"])).await;
-    assert_eq!(fake.connections(), 2);
 }
 
 // Holding the lock is what makes the screen slow.

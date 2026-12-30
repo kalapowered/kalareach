@@ -27,8 +27,11 @@ pub(crate) const STEP: Duration = Duration::from_secs(8);
 const SECOND: Duration = Duration::from_secs(4);
 /// How long a reply may take before the connection is asked whether it still works.
 const QUIET: Duration = Duration::from_secs(4);
-/// More bytes than what only keeps a connection open brings in that time or in a step.
-const BUSY: u64 = 1_000;
+/// More bytes than what only keeps a connection open brings in that time or in a step: two packets
+/// that are filled up to find out how large one can be.
+const BUSY: u64 = 3_000;
+/// For how long a reply may stand behind what others get. After that nobody works on it.
+const BEHIND: Duration = Duration::from_secs(60);
 /// The longest pause between two tries, short enough that a computer which woke up is there again
 /// in a moment. There are tries only while the app is in front.
 const PAUSE: Duration = Duration::from_secs(1);
@@ -389,8 +392,8 @@ impl Actor {
 
         let mut heard = Instant::now();
         let mut asked: Option<Instant> = None;
-        // How much had come by then.
-        let mut before = 0;
+        // How much had come by then, and until when that counts as a sign of life.
+        let (mut before, mut by) = (0, Instant::now());
         let mut arrived = 0;
         let mut beat = interval(Duration::from_secs(1));
         let mut received = (0, Instant::now());
@@ -618,13 +621,16 @@ impl Actor {
                         arrived = events.arrived();
                         heard = Instant::now();
                         asked = None;
-                    } else if asked.is_some() && bytes_in(&connection) <= before + BUSY {
+                    } else if asked.is_some()
+                        && (bytes_in(&connection) <= before + BUSY || Instant::now() >= by)
+                    {
                         end = Some(End::Lost);
                     } else if asked.is_some() {
                         // The reply stands behind what the terminals get.
                         (asked, before) = (Some(Instant::now()), bytes_in(&connection));
                     } else {
                         (asked, before) = (Some(Instant::now()), bytes_in(&connection));
+                        by = Instant::now() + BEHIND;
                         let (ping, sent) = self.ping(&mut to).await;
                         // While anything arrives, the computer is there and only slow.
                         if received.1.elapsed() + PAUSE >= QUIET {
@@ -812,7 +818,7 @@ pub(crate) async fn unless_idle<T>(
     work: impl Future<Output = Option<T>>,
 ) -> Option<T> {
     tokio::pin!(work);
-    let by = Instant::now() + Duration::from_secs(60);
+    let by = Instant::now() + BEHIND;
     loop {
         let before = bytes_in(connection);
         match timeout(STEP, &mut work).await {
