@@ -16,7 +16,7 @@ mod snapshot;
 mod tests;
 mod view;
 
-pub use asked::{Asked, Seen, asked};
+pub use asked::{Asked, Seen, asked, read_as_line};
 pub use contain::{abort_unless_contained, is_contained, set_hook};
 pub use keys::key_bytes;
 pub use marks::{Gift, Mark, Marked};

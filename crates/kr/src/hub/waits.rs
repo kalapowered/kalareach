@@ -8,7 +8,7 @@ use crate::agents::codex::menus;
 use crate::agents::terminal_card::{Offer, TerminalCard};
 use crate::hub::Cx;
 use crate::system;
-use crate::term::{Asked, Seen, View, asked};
+use crate::term::{Asked, Seen, View, asked, read_as_line};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -16,6 +16,8 @@ use tokio::time::Instant;
 const STILL: Duration = Duration::from_millis(1200);
 /// Longer where only a ":" says so: a line of a log or a script stops like that for a moment too.
 const UNSURE: Duration = Duration::from_secs(5);
+/// Programs that give what they run a terminal of its own, and keep this one raw.
+const RELAYS: [&str; 6] = ["sudo", "su", "ssh", "docker", "podman", "run0"];
 /// While the card is up, how soon the screen is looked at after new output.
 const AGAIN: Duration = Duration::from_millis(300);
 
@@ -172,7 +174,7 @@ impl Waits {
                 let offer = Offer {
                     keys: asked.keys,
                     typed: asked.typed,
-                    enter: asked.enter,
+                    enter: asked.enter || RELAYS.contains(&name) && read_as_line(&asked.text),
                     answer,
                     stamp: self.stamp,
                     from: asked.from,

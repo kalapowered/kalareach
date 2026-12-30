@@ -257,6 +257,14 @@ fn presses(text: &str, previous: Option<&str>) -> bool {
         && !previous.is_some_and(|previous| words(previous).starts_with(" press "))
 }
 
+/// Yes or no with the default marked, or spelled out. Such a question is read as a line, so it gets
+/// its Enter also where the terminal can't tell: sudo and its like give what they run a terminal of
+/// its own.
+pub fn read_as_line(text: &str) -> bool {
+    let forms = ["[Y/n]", "[y/N]", "(Y/n)", "(y/N)", "yes/no", "[default="];
+    forms.iter().any(|form| text.contains(form))
+}
+
 /// Whether the question asks for one of several: "Your choice?", "Pick a number?".
 fn picks(text: &str) -> bool {
     let text = words(text);
