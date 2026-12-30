@@ -302,11 +302,13 @@ final class AppModel {
         for (ref, store) in stores { messages[ref] = store.kept }
         // What was written to a computer that has been removed from this phone goes with it.
         messages = messages.filter { card($0.key.machine) != nil }
+        // A half-written answer is kept for as long as its question waits.
+        let open = Set(openAsks.map(\.mark))
         var terminal = false
         if case .session(let ref)? = path.last { terminal = ref == (inTerminal ?? terminalWanted) }
         Kept(
             path: path, terminal: terminal, tab: tab, account: accountSheet, pairing: pairing != nil,
-            messages: messages, answers: drafts
+            messages: messages, answers: drafts.filter { open.contains($0.key) }
         ).write()
     }
 
