@@ -59,7 +59,7 @@ type Told = (Vec<u8>, Asked, Lasts);
 /// Where the bytes come from.
 pub(crate) enum Source {
     Reads(Reads),
-    Running(Running),
+    Running(Box<Running>),
     Grows(Grows),
     /// And where its strings are cut.
     Http(reqwest::Response, Option<u32>),

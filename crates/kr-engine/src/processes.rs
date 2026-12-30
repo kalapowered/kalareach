@@ -80,7 +80,7 @@ pub fn start(may: &May, run: &Run, input: Vec<u8>) -> Result<Stream, Failed> {
     });
     let output = child.stdout.take();
     let running = Running { child, output, tree, ended: None, limit };
-    Ok(Stream::of(Source::Running(running), None))
+    Ok(Stream::of(Source::Running(Box::new(running)), None))
 }
 
 impl Running {
