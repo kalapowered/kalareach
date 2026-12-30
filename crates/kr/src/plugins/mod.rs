@@ -213,7 +213,9 @@ fn load() -> Vec<Arc<Plugin>> {
     // A newer list changes and adds. What it leaves out, or writes in a way that this `kr` can't
     // read, stays as it came with `kr`. A list of the other channel no longer counts.
     let channel = update::state::load().channel();
-    let newer = |list: &list::List| list.serial > SERIAL && list.channel == channel;
+    let newer = |list: &list::List| {
+        SERIAL.is_some_and(|here| list.serial > here) && list.channel == channel
+    };
     if let Some(list) = list::stored().filter(newer) {
         let files = list.plugins.iter();
         let list =
@@ -321,7 +323,7 @@ mod tests {
     // Every file that comes with kr, checked strictly: a slip in one must not reach a machine.
     #[test]
     fn every_file_that_comes_with_kr_reads() {
-        assert!(SERIAL > 0 && !MANIFESTS.is_empty());
+        assert!(!MANIFESTS.is_empty());
         let texts = MANIFESTS.iter().map(|(id, text)| ((*id).to_owned(), Ok((*text).to_owned())));
         assert_eq!(slips(texts, file::read), Vec::new());
     }
