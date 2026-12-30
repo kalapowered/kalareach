@@ -13,6 +13,8 @@ mod windows;
 pub use windows::show_version;
 
 pub use install::{run, under_sudo};
+#[cfg(target_os = "linux")]
+pub use traces::lingers;
 pub use uninstall::run as uninstall;
 
 /// Says whether the person pressed Ctrl-C, without ending the program in the middle of a step.

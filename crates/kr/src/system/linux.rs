@@ -70,12 +70,16 @@ pub fn above() -> impl Iterator<Item = String> {
 
 /// The groups that the person was added to since the main process started. With lingering the
 /// person's systemd stays when they log out, so what it starts gets them after a restart only.
+/// Without it nobody is told: a container that was started for a user by number has none of the
+/// groups that its image names for that user, and a restart changes nothing of that.
 pub fn new_groups() -> Vec<String> {
     let Some(user) = kr_hold::user() else { return Vec::new() };
     let has = crate::update::main_process()
         .and_then(|pid| fs::read_to_string(format!("/proc/{pid}/status")).ok());
     match (has, fs::read_to_string("/etc/group")) {
-        (Some(has), Ok(all)) => missing(&user.name.to_string_lossy(), &has, &all),
+        (Some(has), Ok(all)) if crate::setup::lingers() => {
+            missing(&user.name.to_string_lossy(), &has, &all)
+        }
         _ => Vec::new(),
     }
 }
