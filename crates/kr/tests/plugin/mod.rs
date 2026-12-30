@@ -554,6 +554,8 @@ async fn a_module_fails_with_an_answer_in_its_hands() {
     shell.notes("The milk is oat.").await;
 
     // A hook that still waits has printed nothing, so the next instance goes on with that answer.
+    // The module can break before it has said that these words arrived, and then nobody knows.
+    *shell.phone.refused.lock().unwrap() = Some(Vec::new());
     shell.say("run fail 1", Vec::new());
     let ask = shell.asked("fail 1").await;
     let yes = Answer::Allow { always: None };
