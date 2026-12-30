@@ -345,6 +345,19 @@ async fn nothing_is_typed_into_a_dialog_that_nobody_has_seen() {
     assert!(press(&id, seen, "1").await.is_err(), "it has its answer");
     shell.wrote("chose once").await;
 
+    // The same where the answer is given at the computer.
+    shell.say("slowly", Vec::new());
+    let (new, seen) = card(id).await;
+    id = new;
+    let holder = machine.home.join(".kalareach/run/s").join(&shell.session);
+    let mut desk = kr_hold::Conn::connect(&holder, "desk", true).unwrap();
+    desk.attach(kr_hold::From::Now).unwrap();
+    desk.sender().unwrap().input(1, b"\r").unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(press(&id, seen, "1").await.is_err(), "it was answered at the computer");
+    wait("the end", || (shell.wrote_count("chose once") == 2).then_some(())).await;
+    drop(desk);
+
     // Nobody has the session open, as with an answer from a notification, so it is drawn rarely.
     drop(talk);
     let book = machine.home.join(".small/book.jsonl");

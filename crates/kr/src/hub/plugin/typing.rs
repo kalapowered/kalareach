@@ -6,6 +6,7 @@
 use super::screen::pack;
 use super::{Follower, people};
 use crate::hold::{self, TypedIf};
+use crate::hub::now;
 use crate::term::key_bytes;
 use crate::{agents, system};
 use kr_engine::Asked;
@@ -29,6 +30,8 @@ const EACH: Duration = Duration::from_millis(50);
 const BEHIND: Duration = Duration::from_millis(300);
 /// How long a key of a card may take to go in.
 const PRESSES: Duration = Duration::from_secs(2);
+/// How long a key that somebody pressed at the computer may take to show, in milliseconds.
+const SHOWS: u64 = 2000;
 
 pub struct Job {
     pub what: Type,
@@ -118,7 +121,13 @@ impl Follower {
         let Ok(_keyboard) = timeout_at(until, self.keyboard.lock()).await else {
             return Typed::No { why: Not::Late };
         };
-        let what = Type { only: Only { rows, ..Only::default() }, ..Type::default() };
+        // Who typed at the computer may have answered it, and the program is slow to show that.
+        let desk = self.state().desk;
+        if desk.last.is_some_and(|last| now() < last + SHOWS) {
+            return Typed::No { why: Not::Desk };
+        }
+        let only = Only { rows, desk: Some(desk.keys), ..Only::default() };
+        let what = Type { only, ..Type::default() };
         self.types_pieces(&what, key, until, &|| !self.cx.stopped_since(since)).await
     }
 

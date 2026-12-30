@@ -93,6 +93,9 @@ impl Follower {
             Typed::No { why: Not::Screen } => {
                 (Why::NotNow, "The screen changed. Look again.".to_owned())
             }
+            Typed::No { why: Not::Desk } => {
+                (Why::NotNow, "Somebody is typing at the computer. Look again.".to_owned())
+            }
             Typed::No { why: Not::Gone } => (Why::Gone, "It isn't waiting any more.".to_owned()),
             Typed::No { why: Not::Stopped } => (Why::NotNow, format!("{name} was stopped.")),
             Typed::No { .. } => {
