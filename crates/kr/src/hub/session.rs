@@ -971,18 +971,14 @@ impl Task {
                     if self.shell_pid != 0 {
                         self.prompt_in = system::folder_of(self.shell_pid);
                     }
-                    self.cx.hub.update(&self.cx.session, |live| {
-                        if matches!(
-                            live.state,
-                            SessionState::Working { .. } | SessionState::Unknown
-                        ) {
-                            live.state = SessionState::Idle;
-                        }
-                    });
+                    self.at_rest();
                     self.describe();
                 }
                 Mark::Ready => {
                     self.marked = true;
+                    // A program that the first prompt runs, as Git's does, was taken for work: no
+                    // mark had said yet that this shell has any.
+                    self.at_rest();
                     if self.startup.is_some() {
                         // The line editor reads in a moment.
                         self.startup_at = Some(Instant::now() + Duration::from_millis(50));
@@ -1000,6 +996,15 @@ impl Task {
                 | Mark::Gave(_) => {}
             }
         }
+    }
+
+    /// The shell is at its prompt.
+    fn at_rest(&self) {
+        self.cx.hub.update(&self.cx.session, |live| {
+            if matches!(live.state, SessionState::Working { .. } | SessionState::Unknown) {
+                live.state = SessionState::Idle;
+            }
+        });
     }
 
     /// A command in a session that `kr` started can wait for, or be refused by, a question that

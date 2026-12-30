@@ -48,6 +48,8 @@ impl Terminal {
             .filter(|(name, _)| !theirs.iter().any(|one| name.eq_ignore_ascii_case(one)))
             .collect();
         env.push(("KR_HOME".into(), home.join(".kalareach").into()));
+        // Where Git Bash has its start files.
+        env.push(("HOME".into(), home.into()));
         let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
         let (shell, _) = console.spawn(program, &args, &env, home).unwrap();
         let (tell, output) = mpsc::channel();

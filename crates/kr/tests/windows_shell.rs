@@ -230,6 +230,60 @@ fn check(shell: &Path) {
     }
 }
 
+/// Git's own prompt runs programs while it is drawn, and on Windows those count as being in front.
+/// A session whose shell is at its first prompt is at rest all the same, and goes once its window
+/// has been closed, also after somebody has typed in it.
+#[test]
+fn a_git_bash_window_is_at_rest_from_its_first_prompt_on() {
+    let bash = PathBuf::from(std::env::var_os("ProgramFiles").unwrap()).join(r"Git\bin\bash.exe");
+    if !bash.is_file() {
+        return;
+    }
+    let machine = Machine::start();
+    let root = machine.home.join(".kalareach");
+    set_up(&root);
+    let (drive, path) = root.to_str().unwrap().split_once(":\\").unwrap();
+    let word = format!("/{}/{}", drive.to_lowercase(), path.replace('\\', "/"));
+    let scripts = [
+        ("alone.sh", include_str!("../src/shell/scripts/alone.sh")),
+        ("start.bash", include_str!("../src/shell/scripts/start.bash")),
+        ("join.bash", include_str!("../src/shell/scripts/join.bash")),
+        ("marks.bash", include_str!("../src/shell/scripts/marks.bash")),
+    ];
+    for (name, script) in scripts {
+        let text = script.replace("@ROOT@", &format!("'{word}'"));
+        fs::write(root.join("shell").join(name), text).unwrap();
+    }
+    let profile = format!(". '{word}/shell/start.bash'\nPS1='$(sleep 1)in-$KR_SESSION\\$ '\n");
+    fs::write(machine.home.join(".bash_profile"), profile).unwrap();
+
+    let mut window = Terminal::open(&machine.home, &bash, &["--login", "-i"]);
+    let start = Instant::now();
+    let session = loop {
+        if let Some(session) = sessions(&machine).pop() {
+            break session;
+        }
+        assert!(start.elapsed() < SOON, "no session: {:?}", window.text());
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    window.until(&format!("in-{session}$"));
+    let state = || machine.status()["sessions"][0]["session"]["state"]["is"].clone();
+    let start = Instant::now();
+    while state() != "idle" {
+        assert!(start.elapsed() < Duration::from_secs(5), "{} at the first prompt", state());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    window.type_in("echo ty''ped\r");
+    window.until("typed");
+    window.until(&format!("in-{session}$"));
+    drop(window);
+    let start = Instant::now();
+    while !sessions(&machine).is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(60), "the closed window's session stays");
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
 #[test]
 fn a_powershell_window_joins_or_keeps_its_prompt() {
     let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
