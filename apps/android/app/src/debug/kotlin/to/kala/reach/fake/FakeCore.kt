@@ -521,8 +521,11 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
         change(machine) { it.copy(machine = it.machine.copy(settings = settings)) }
     }
 
+    /** How long a computer takes to say which phones it lets in. */
+    var phonesTake = 300L
+
     override suspend fun phones(machine: String): List<Phone> {
-        delay(300)
+        delay(phonesTake)
         val day = 86_400L
         return listOf(
             Phone("p1", "Riley’s Pixel", FakeData.ago(12 * day), FakeData.ago(5), true, true),
