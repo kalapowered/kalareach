@@ -54,12 +54,21 @@ data class OpenAsk(val machine: Machine, val session: Session?, val ask: Ask) {
 }
 
 /** What was picked and typed into a card, which stays while the card is drawn again. */
-class CardWork {
+class CardWork(val ref: SessionRef) {
     /** The reason for "Tell instead", while its field is open. */
     var say by mutableStateOf<String?>(null)
     val picked = mutableStateMapOf<String, Set<String>>()
     val typed = mutableStateMapOf<String, String>()
+
+    /** The questions whose answers are secrets. */
+    val secrets = HashSet<String>()
 }
+
+/**
+ * The question before a session ends: what it said would be stopped, and lost. [front] is the
+ * program that it was asked of, where one holds the screen; a shell's line changes it all the time.
+ */
+data class Ending(val ref: SessionRef, val stops: String?, val front: ULong?, val unsent: Boolean)
 
 /** An answer on its way, or confirmed a moment ago. */
 data class Answering(val open: OpenAsk, val allows: Boolean, val word: Int, val state: State, val problem: String? = null) {
@@ -116,7 +125,12 @@ class AppModel(
 
     private val work = HashMap<String, CardWork>()
 
-    fun work(ask: String) = work.getOrPut(ask) { CardWork() }
+    fun work(open: OpenAsk) = work.getOrPut(open.id) { CardWork(open.ref) }
+
+    /** What was typed into the cards of a session and never sent. A secret is not among it. */
+    fun typedInCards(ref: SessionRef): List<String> = work.values.filter { it.ref == ref }.flatMap { card ->
+        listOfNotNull(card.say) + card.typed.filterKeys { it !in card.secrets }.values
+    }.filter { it.isNotBlank() }
 
     /** How each ask that ended did so, so that a screen showing it can say who was faster. */
     val ended = mutableStateMapOf<String, AskOver>()
@@ -415,6 +429,21 @@ class AppModel(
         // A command that waits for an answer runs as much as one that works.
         if (!session.working && session.state !is SessionState.NeedsYou) return null
         return session.line.ifEmpty { name }
+    }
+
+    /** What has to be asked before a session ends, or nothing where nothing is stopped or lost. */
+    fun beforeEnd(ref: SessionRef, session: Session): Ending? {
+        val stops = stops(ref, session)
+        val unsent = stores[ref]?.unsent == true || typedInCards(ref).isNotEmpty()
+        val front = session.front.takeUnless { session.kind == SessionKind.SHELL }
+        return if (stops == null && !unsent) null else Ending(ref, stops, front, unsent)
+    }
+
+    /** What ending would stop, as far as this phone can tell. */
+    fun stops(ref: SessionRef, session: Session): String? {
+        // Without the computer, what the phone knows of the session may be long out of date.
+        val connected = card(ref.machine)?.link == MachineLink.Connected
+        return wouldStop(session) ?: Words.name(context.resources, session).takeUnless { connected }
     }
 
     fun end(ref: SessionRef) {

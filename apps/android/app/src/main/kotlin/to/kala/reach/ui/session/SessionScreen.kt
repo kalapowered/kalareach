@@ -68,12 +68,13 @@ import to.kala.reach.design.Space
 import to.kala.reach.design.Type
 import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
+import to.kala.reach.model.Ending
 import to.kala.reach.model.Go
 import to.kala.reach.model.SessionRef
 import to.kala.reach.model.Words
 import to.kala.reach.ui.rememberNow
 import to.kala.reach.ui.cramped
-import to.kala.reach.ui.Confirm
+import to.kala.reach.ui.EndQuestion
 import to.kala.reach.ui.terminal.TerminalPane
 import uniffi.kr_core.MachineLink
 import uniffi.kr_wire.Session
@@ -118,7 +119,8 @@ fun SessionScreen(model: AppModel, ref: SessionRef) {
         // A session that was opened from a push may not be in the list yet.
         val missing = session == null && card?.link == MachineLink.Connected && store.loaded
         if (missing || store.ended) {
-            Ended(model, store.draft)
+            val typed = listOf(store.draft) + store.sending.map { it.text } + model.typedInCards(ref)
+            Ended(model, typed.filter { it.isNotBlank() }.joinToString("\n\n"))
             return@Column
         }
         if (session == null) {
@@ -163,7 +165,7 @@ private fun TopBar(
     val p = kala
     val res = LocalContext.current.resources
     var menu by remember { mutableStateOf(false) }
-    var ending by remember { mutableStateOf<String?>(null) }
+    var ending by remember { mutableStateOf<Ending?>(null) }
     val screen = model.conversation(ref).screen
     val home = model.card(ref.machine)?.machine?.home.orEmpty()
     val name = session?.let { Words.name(res, it) } ?: stringResource(R.string.session)
@@ -255,10 +257,12 @@ private fun TopBar(
                 HorizontalDivider()
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.end_session), color = p.danger) },
+                    // Not before the phone knows what runs there: it couldn't ask.
+                    enabled = session != null,
                     onClick = {
                         menu = false
-                        val stops = session?.let(model::wouldStop)
-                        if (stops == null) model.end(ref) else ending = stops
+                        val asked = session?.let { model.beforeEnd(ref, it) }
+                        if (asked == null) model.end(ref) else ending = asked
                     },
                 )
             }
@@ -270,14 +274,7 @@ private fun TopBar(
     }
     if (stacked) switch(Modifier.padding(start = Space.page, bottom = Space.xs))
     HorizontalDivider(color = p.lineSoft)
-    ending?.let { stops ->
-        Confirm(
-            stringResource(R.string.end_session_title),
-            stringResource(R.string.end_session_stops, stops),
-            stringResource(R.string.end_session),
-            onDismiss = { ending = null },
-        ) { model.end(ref) }
-    }
+    ending?.let { EndQuestion(model, it) { ending = null } }
 }
 
 /** A quiet line when the machine isn't there. */

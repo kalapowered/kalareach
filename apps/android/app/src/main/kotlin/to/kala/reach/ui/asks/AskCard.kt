@@ -182,7 +182,7 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
     val p = kala
     val answering = model.answering[open.id]
     var more by remember(open.id) { mutableStateOf(false) }
-    val work = remember(open.id) { model.work(open.id) }
+    val work = remember(open.id) { model.work(open) }
 
     // No fingerprint here: only an unlocked phone shows the app, and whoever has it could as well
     // type into the terminal. A notification's Allow still asks.
@@ -378,7 +378,8 @@ private fun Failure(answering: Answering?) {
 /** One or more questions: choices, a field for something else, and Send. */
 @Composable
 private fun Questions(model: AppModel, open: OpenAsk, questions: List<Question>, compact: Boolean) {
-    val work = remember(open.id) { model.work(open.id) }
+    val work = remember(open.id) { model.work(open) }
+    work.secrets.addAll(questions.filter { it.secret }.map { it.id })
     val picked = work.picked
     val typed = work.typed
     // What was picked before may stand here already when the card comes up.

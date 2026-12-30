@@ -21,6 +21,7 @@ import uniffi.kr_wire.Item
 import uniffi.kr_wire.ScreenText
 import uniffi.kr_wire.Session
 import uniffi.kr_wire.SessionKind
+import uniffi.kr_wire.What
 import uniffi.kr_wire.When
 import java.io.File
 import java.util.UUID
@@ -139,17 +140,17 @@ class ConversationStore(
         return if (app == null || app.startsWith("alias/")) session.isAgent else session.app == app
     }
 
-    /** What the system kept of a draft while the app was gone. Its files didn't outlive the app. */
     /** No field has had this store yet: only then does what the system kept belong in it. */
     private var fresh = true
 
+    /** What the system kept of a draft while the app was gone. Its files didn't outlive the app. */
     fun restore(text: String, over: ULong?, app: String?, names: List<String>, gone: String) {
         if (!fresh) return
         fresh = false
         if (draft.isNotEmpty() || files.isNotEmpty()) return
         draft = text
         meant = over
-        awaited = null
+        awaited = app
         for (name in names) {
             files.add(PendingFile(UUID.randomUUID().toString(), name, null, PendingFile.State.Failed(gone)))
         }
@@ -167,9 +168,9 @@ class ConversationStore(
     fun watch() {
         stop()
         ended = false
-        handle = core.watchConversation(ref.machine, ref.session, ConversationRelay(::take))
         // A picture from before may be of a program that has left. The core sends what is there now.
         screen = null
+        handle = core.watchConversation(ref.machine, ref.session, ConversationRelay(::take))
     }
 
     fun hide() {
@@ -326,7 +327,11 @@ class ConversationStore(
     val uploading get() = files.any { it.state is PendingFile.State.Uploading }
 
     /** Something of the person's that hasn't arrived, and would go with the session. */
-    val unsent get() = draft.isNotBlank() || files.isNotEmpty() || sending.isNotEmpty()
+    val unsent
+        get() = draft.isNotBlank() || files.isNotEmpty() ||
+            // What is on its way is not among it: the list may be old, and it arrives by itself.
+            sending.any { it.failed != null || it.waiting } ||
+            items.any { (it.what as? What.Said)?.held == true }
 
     /** How many of the chosen files have no name yet, so that a message can't leave without them. */
     var naming by mutableIntStateOf(0)

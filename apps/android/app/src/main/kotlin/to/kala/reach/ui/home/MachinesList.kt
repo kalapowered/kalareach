@@ -71,6 +71,7 @@ import to.kala.reach.design.Type
 import to.kala.reach.design.Wordmark
 import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
+import to.kala.reach.model.Ending
 import to.kala.reach.model.Go
 import to.kala.reach.model.JoinKind
 import to.kala.reach.model.JoinRequest
@@ -79,7 +80,7 @@ import to.kala.reach.model.newComputers
 import to.kala.reach.model.NewSession
 import to.kala.reach.model.SessionRef
 import to.kala.reach.model.Words
-import to.kala.reach.ui.Confirm
+import to.kala.reach.ui.EndQuestion
 import to.kala.reach.ui.rememberNow
 import uniffi.kr_core.MachineCard
 import uniffi.kr_core.MachineLink
@@ -97,7 +98,7 @@ private fun quiet(session: Session) = session.state is SessionState.Idle || sess
 fun MachinesList(model: AppModel, modifier: Modifier) {
     val now = rememberNow()
     var opened by rememberSaveable { mutableStateOf(listOf<String>()) }
-    var ending by remember { mutableStateOf<Pair<SessionRef, String>?>(null) }
+    var ending by remember { mutableStateOf<Ending?>(null) }
     val list = rememberLazyListState()
     LaunchedEffect(model.newest) { if (model.welcome) list.scrollToItem(0) }
 
@@ -129,8 +130,8 @@ fun MachinesList(model: AppModel, modifier: Modifier) {
                 val ref = SessionRef(id, session.id)
                 Swipeable(
                     onEnd = {
-                        val stops = model.wouldStop(session)
-                        if (stops == null) model.end(ref) else ending = ref to stops
+                        val asked = model.beforeEnd(ref, session)
+                        if (asked == null) model.end(ref) else ending = asked
                     },
                 ) {
                     SessionRow(
@@ -198,14 +199,7 @@ fun MachinesList(model: AppModel, modifier: Modifier) {
         }
     }
 
-    ending?.let { (ref, stops) ->
-        Confirm(
-            stringResource(R.string.end_session_title),
-            stringResource(R.string.end_session_stops, stops),
-            stringResource(R.string.end_session),
-            onDismiss = { ending = null },
-        ) { model.end(ref) }
-    }
+    ending?.let { EndQuestion(model, it) { ending = null } }
 }
 
 /** The machine that has just been paired, with its coding agent one tap away. */
@@ -348,17 +342,17 @@ private fun MachineHeader(model: AppModel, card: MachineCard, now: Long) {
 @Composable
 private fun Swipeable(onEnd: () -> Unit, content: @Composable () -> Unit) {
     val p = kala
-        // Once the row has settled, or the finger's own movement would end the way back.
-        onDismiss = {
-            onEnd()
-            scope.launch { state.reset() }
-        },
     val state = rememberSwipeToDismissBoxState()
     val end = stringResource(R.string.end_session)
     val scope = rememberCoroutineScope()
     SwipeToDismissBox(
         state = state,
         enableDismissFromStartToEnd = false,
+        // Once the row has settled, or the finger's own movement would end the way back.
+        onDismiss = {
+            onEnd()
+            scope.launch { state.reset() }
+        },
         modifier = Modifier.semantics {
             customActions = listOf(CustomAccessibilityAction(end) { onEnd(); true })
         },
