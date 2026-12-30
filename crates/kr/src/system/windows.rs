@@ -5,6 +5,7 @@
 use super::{Program, names};
 use crate::agents::apps;
 use crate::paths;
+use crate::shells::Shell;
 use kr_hold::windows::{console, pipe, sys};
 use std::ffi::{OsStr, OsString, c_void};
 use std::io;
@@ -293,13 +294,9 @@ pub fn has_started(pid: u32) -> bool {
 /// The shell that started this process, if a shell did.
 pub fn parent_shell() -> Option<PathBuf> {
     let all = console::processes();
-    let (parent, name) = all.get(&std::process::id()).and_then(|(by, _)| {
-        let (_, name) = all.get(by)?;
-        Some((*by, name.to_ascii_lowercase()))
-    })?;
-    let shells = ["pwsh.exe", "powershell.exe", "cmd.exe", "nu.exe", "bash.exe"];
-    let shell = shells.contains(&name.as_str());
-    shell.then(|| exe(parent)).flatten()
+    let (parent, name) =
+        all.get(&std::process::id()).and_then(|(by, _)| Some((*by, &all.get(by)?.1)))?;
+    Shell::called(name).and_then(|_| exe(parent))
 }
 
 /// The person's own shell. Windows has no record of one, so it is PowerShell.

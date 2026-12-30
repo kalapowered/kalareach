@@ -7,8 +7,9 @@
 use super::waiting::{SHELL_LINES, keep, keep_rest};
 use super::{Shell, Unrun, run};
 use crate::agents;
+use crate::hold::{Closed, TypedIf};
 use crate::hub::{Cx, Done};
-use crate::shells;
+use crate::plugins;
 use crate::system;
 use crate::term::View;
 use kr_wire::{Got, Why};
@@ -81,12 +82,12 @@ impl Shell {
         let key = self.reads().aside_keys();
         // A program that the shell runs to pick something has no such key. And a shell that an
         // earlier version set up doesn't answer it: remove `asides` once none of those is open.
-        let shell = |pid| system::program(pid).as_ref().and_then(shells::Shell::of).is_some();
+        let shell = |pid| system::program(pid).is_some_and(|it| plugins::is_shell(&it.name));
         if self.asides == Some(false) || !cx.program().is_none_or(shell) {
-            return self.type_line(cx, line, key).await;
+            return self.type_line(cx, line, &key, None).await;
         }
-        let since = Instant::now();
-        let refused = Some(agents::type_in(cx, key).await).filter(|got| *got != Got::Done);
+        let (since, keys) = (Instant::now(), cx.desk().keys);
+        let refused = Some(agents::type_in(cx, &key).await).filter(|got| *got != Got::Done);
         let (cx, behind) = (cx.clone(), Vec::new());
         let (twice, paste) = (false, self.paste);
         self.asking = Some(Asking { cx, line, behind, since, twice, keys, paste, said: refused });

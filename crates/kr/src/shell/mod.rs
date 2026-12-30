@@ -25,15 +25,6 @@ mod windows;
 #[cfg(windows)]
 pub use windows::{add, forget_policy, has_lines, refresh, remove, shells, write_files};
 
-/// Whether the shell that a new session runs has our lines, which put the shims first on its PATH.
-pub fn login_joins() -> bool {
-    let login = crate::system::login_shell();
-    let name = login.file_name();
-    Shell::ALL
-        .into_iter()
-        .any(|shell| shell.joins() && name.is_some_and(|name| name == shell.name()))
-}
-
 /// A shell that `kr` has lines for.
 // The names are those of the programs.
 #[cfg_attr(windows, allow(clippy::enum_variant_names))]

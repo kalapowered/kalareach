@@ -33,11 +33,11 @@ pub struct Words {
 impl Words {
     /// The program's name, as it is written.
     pub fn name(&self) -> Option<&str> {
-        self.from_program().first().map(String::as_str)
+        self.command().first().map(String::as_str)
     }
 
     /// The program and what it is told.
-    pub fn from_program(&self) -> &[String] {
+    pub fn command(&self) -> &[String] {
         self.program.map_or(&[], |at| &self.words[at..])
     }
 }
@@ -333,7 +333,7 @@ mod tests {
         ] {
             let split = split(line, syntax);
             assert_eq!(split.commands.len(), 1, "{line}");
-            assert_eq!(split.commands[0].from_program().join("|"), words, "{line}");
+            assert_eq!(split.commands[0].command().join("|"), words, "{line}");
             assert_eq!(split.sure, sure, "{line}");
         }
         let split = split("cat <<'END' && a\nb; c\nEND\nd", &POSIX);

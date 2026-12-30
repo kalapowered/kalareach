@@ -5,7 +5,7 @@
 
 use crate::agents::{button, claude, codex, opencode};
 use crate::plugins;
-use crate::shells::{Shell, Split};
+use crate::shells::Shell;
 use crate::{paths, system};
 use kr_wire::{InstalledApp, PaletteCommand};
 use serde::{Deserialize, Serialize};
@@ -69,12 +69,12 @@ impl Alias {
     fn does_more(&self, app: &str, shell: &Shell) -> Option<bool> {
         let split = shell.split(&self.means);
         // One that is cut short may have more.
-        let [command] = split.commands.as_slice() else { return None };
+        let [only] = split.commands.as_slice() else { return None };
         if !split.sure || self.means.ends_with('…') {
             return None;
         }
         let name = |word: &str| word.rsplit('/').next().unwrap_or_default().to_owned();
-        let mut words = command.from_program().iter().map(String::as_str);
+        let mut words = only.command().iter().map(String::as_str);
         let agent = |word: &&str| !word.contains('=') && name(word).contains(app);
         let program = words.find(agent)?;
         let mut words: Vec<&str> = words.collect();
@@ -99,20 +99,20 @@ impl Alias {
 /// tells the agent more. One that we can't read stays, as does one that only starts it, also
 /// through another program: they may hold a key, or a setting without which the agent doesn't find
 /// the conversation.
-pub fn past(aliases: &[Alias], name: &str, app: &str, shell: &Shell) -> &'static str {
+pub fn past(aliases: &[Alias], name: &str, app: &str, shell: &Shell) -> String {
     let more = |alias: &Alias| alias.name == name && alias.does_more(app, shell) == Some(true);
-    if aliases.iter().any(more) { shell.facts().past_alias } else { "" }
+    if aliases.iter().any(more) { shell.facts().past_alias.clone() } else { String::new() }
 }
 
 /// What the shell's start script printed, and the end of its history.
-pub fn read(shell: &Shell, printed: &str, history: &str) -> Vec<Alias> {
+pub fn read(shell: &Shell, printed: String, history: String) -> Vec<Alias> {
     let defined = shell.aliases(printed, history);
     let usable: Vec<_> = defined
         .into_iter()
         .filter(|alias| usable(&alias.name) && !alias.means.trim().is_empty())
         .collect();
     let starts: HashMap<_, _> =
-        usable.iter().map(|alias| (alias.name.as_str(), &alias.starts)).collect();
+        usable.iter().map(|alias| (alias.name.as_str(), &alias.starts[..])).collect();
     let mut all: Vec<Alias> = usable
         .iter()
         .map(|alias| Alias {
@@ -180,10 +180,9 @@ fn short(means: &str, most: usize) -> String {
 
 /// Whether this line starts an agent: the agent itself, a program named after it that runs it,
 /// like `claude-wrapper`, or another alias that does.
-fn starts_agent(line: &Split, all: &HashMap<&str, &Split>, depth: u32) -> bool {
-    let Some(first) = line.commands.first() else { return false };
+fn starts_agent(line: &[String], all: &HashMap<&str, &[String]>, depth: u32) -> bool {
     let mut skip = false;
-    let program = first.from_program().iter().find(|word| {
+    let program = line.iter().find(|word| {
         // `env -u NAME` and the like, and settings in front of the command.
         if std::mem::take(&mut skip) {
             return false;
@@ -209,7 +208,7 @@ mod tests {
     use super::*;
 
     fn read(shell: &str, printed: &str, history: &str) -> Vec<Alias> {
-        super::read(&Shell::called(shell).unwrap(), printed, history)
+        super::read(&Shell::called(shell).unwrap(), printed.to_owned(), history.to_owned())
     }
 
     fn summary(aliases: &[Alias]) -> Vec<(&str, &str, u32, bool)> {
