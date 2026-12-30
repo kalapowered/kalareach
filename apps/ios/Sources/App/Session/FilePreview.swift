@@ -88,7 +88,9 @@ private enum Shut {
 
     /// A rule stops loads, not a connection made ahead: a `<link>` stops meaning anything.
     static func page(_ data: Data) -> Data {
-        let html = String(decoding: data, as: UTF8.self)
+        // Windows PowerShell writes UTF-16, and says so only with its first two bytes.
+        let wide = data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF])
+        let html = (wide ? String(data: data, encoding: .utf16) : nil) ?? String(decoding: data, as: UTF8.self)
         return Data(html.replacing(/<(\/?)(?=link(?![a-z-]))/.ignoresCase()) { "<\($0.1)x-" }.utf8)
     }
 }
