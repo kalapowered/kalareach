@@ -392,8 +392,20 @@ final class FakeWorld {
             }
             try? image.pngData()?.write(to: url)
         } else if name.hasSuffix(".html") {
-            try? Data("<meta name=viewport content='width=device-width'><h1>Tides</h1><p>From \(path)</p>".utf8)
-                .write(to: url)
+            var page = "<meta name=viewport content='width=device-width'><h1>Tides</h1><p>From \(path)</p>"
+            // A test listens there: a page that is shown may ask for none of this.
+            let arguments = ProcessInfo.processInfo.arguments
+            if let i = arguments.firstIndex(of: "-page-port"), i + 1 < arguments.count {
+                let there = "http://127.0.0.1:\(arguments[i + 1])"
+                page += """
+                    <img src=\(there)/image><link rel=stylesheet href=\(there)/style>
+                    <link rel=preconnect href=\(there)><iframe src=\(there)/frame></iframe>
+                    <video src=\(there)/video autoplay muted></video><object data=\(there)/object></object>
+                    <style>@import url(\(there)/import);body{background-image:url(\(there)/behind)}</style>
+                    <meta http-equiv=refresh content='0;url=\(there)/next'>
+                    """
+            }
+            try? Data(page.utf8).write(to: url)
         } else {
             try? Data("A file from \(path)\n".utf8).write(to: url)
         }

@@ -3,6 +3,7 @@
 // Every screen and state, with the fake core, with a picture of each. Set the simulator to light or
 // dark first and give the runner the same word in KR_LOOK, so that the pictures carry it.
 
+import Network
 import XCTest
 
 @MainActor
@@ -373,13 +374,28 @@ class Screens: XCTestCase {
         XCTAssertFalse(app.buttons["allow"].exists, "Allow under part of a change")
     }
 
-    func testPage() {
-        open("page")
+    func testPage() throws {
+        // The page names things on this computer: showing it may ask for none of them.
+        let nobody = expectation(description: "nothing was asked for")
+        nobody.isInverted = true
+        nobody.assertForOverFulfill = false
+        let listening = expectation(description: "listening")
+        let listener = try NWListener(using: .tcp)
+        listener.newConnectionHandler = { connection in
+            nobody.fulfill()
+            connection.cancel()
+        }
+        listener.stateUpdateHandler = { if case .ready = $0 { listening.fulfill() } }
+        listener.start(queue: .global())
+        defer { listener.cancel() }
+        wait(for: [listening], timeout: 10)
+        open("page", extra: ["-page-port", "\(try XCTUnwrap(listener.port).rawValue)"])
         notNow()
         tap("session-claude")
         tap("file-tides.html")
         XCTAssertTrue(app.navigationBars["tides.html"].waitForExistence(timeout: 6), "no name over the page")
         XCTAssertTrue(app.webViews.staticTexts["Tides"].waitForExistence(timeout: 20), "the page did not come")
+        wait(for: [nobody], timeout: 3)
         shot("52-page")
         button("Close")
         XCTAssertTrue(exists("file-tides.html"))

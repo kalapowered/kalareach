@@ -2,7 +2,7 @@
 
 // A web page that a program wrote, as it looks. Quick Look can take seconds to draw one on a busy
 // phone and shows plain white meanwhile: here the name is up at once, and it says when the page is
-// still coming.
+// still coming. It fetches nothing, so that nobody learns that it was opened.
 
 import SwiftUI
 import WebKit
@@ -51,20 +51,45 @@ struct FilePreview: View {
             try? await Task.sleep(for: .milliseconds(300))
             slow = true
         }
-        .task { load() }
+        .task { await load() }
     }
 
-    private func load() {
-        guard let data = try? Data(contentsOf: url), let blank = URL(string: "about:blank") else {
+    private func load() async {
+        // Without the rules the page is not shown at all.
+        guard let data = try? Data(contentsOf: url), let blank = URL(string: "about:blank"),
+              let rules = await Shut.rules()
+        else {
             unread = true
             return
         }
         var configuration = WebPage.Configuration()
         // A file is shown, not run.
         configuration.defaultNavigationPreferences.allowsContentJavaScript = false
+        configuration.userContentController.add(rules)
         let page = WebPage(configuration: configuration, navigationDecider: LinksLeave())
-        _ = page.load(data, mimeType: "text/html", characterEncoding: .utf8, baseURL: blank)
+        _ = page.load(Shut.page(data), mimeType: "text/html", characterEncoding: .utf8, baseURL: blank)
         self.page = page
+    }
+}
+
+/// Only what is written into the page itself is drawn.
+private enum Shut {
+    /// Stops every load of what the page names.
+    @MainActor
+    static func rules() async -> WKContentRuleList? {
+        try? await WKContentRuleListStore.default().compileContentRuleList(
+            forIdentifier: "file-page",
+            encodedContentRuleList: """
+                [{"trigger":{"url-filter":".*"},"action":{"type":"block"}},
+                 {"trigger":{"url-filter":"^data:"},"action":{"type":"ignore-previous-rules"}},
+                 {"trigger":{"url-filter":"^about:"},"action":{"type":"ignore-previous-rules"}}]
+                """)
+    }
+
+    /// A rule stops loads, not a connection made ahead: a `<link>` stops meaning anything.
+    static func page(_ data: Data) -> Data {
+        let html = String(decoding: data, as: UTF8.self)
+        return Data(html.replacing(/<(\/?)(?=link(?![a-z-]))/.ignoresCase()) { "<\($0.1)x-" }.utf8)
     }
 }
 
@@ -72,10 +97,10 @@ private struct LinksLeave: WebPage.NavigationDeciding {
     func decidePolicy(
         for action: WebPage.NavigationAction, preferences: inout WebPage.NavigationPreferences
     ) async -> WKNavigationActionPolicy {
-        guard action.navigationType == .linkActivated, let url = action.request.url, url.opensOutside else {
-            return .allow
-        }
-        await UIApplication.shared.open(url)
+        guard let url = action.request.url else { return .cancel }
+        // The page itself and places within it. Where the page would send itself is not followed.
+        if url.scheme == "about" || url.scheme == "data" { return .allow }
+        if action.navigationType == .linkActivated, url.opensOutside { await UIApplication.shared.open(url) }
         return .cancel
     }
 }
