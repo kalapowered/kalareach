@@ -839,6 +839,8 @@ pub(super) struct Task {
     resume: Option<(String, Vec<u8>)>,
     startup: Option<String>,
     startup_at: Option<Instant>,
+    /// It is on its way into the terminal.
+    starting: Option<String>,
     /// The line of the question that the start file asks.
     asks_first: Option<String>,
     /// A program that takes seconds to start, was typed here and hasn't come to the front yet, and
@@ -933,7 +935,13 @@ impl Task {
             });
             resume = resumed.over;
             left_over = resumed.startup;
-            fed = resumed.fed;
+            if let Some(line) = resumed.starting {
+                let text = format!(
+                    "KalaReach was started again just as it typed \"{line}\" here. If that isn't \
+                     running, start it again."
+                );
+                cx.put("start-unsure", What::Note { text, bad: false });
+            }
             prompt_in = resumed.prompt_in.map(PathBuf::from);
             left_full = resumed.left_full;
         }
@@ -969,6 +977,7 @@ impl Task {
             resume,
             startup,
             startup_at,
+            starting: None,
             asks_first: None,
             due: None,
             last_output: now,
@@ -1900,8 +1909,17 @@ impl Task {
         self.startup_at = None;
         let Some(line) = self.startup.take() else { return };
         self.await_slow(&self.reads().split(&line));
-        let _ = self.cx.type_in(format!("{line}\r").as_bytes()).await;
-        // Kept at once, so that a main process that takes over doesn't type it again.
+        // A main process that takes over in this moment can't tell whether it went in. So it is kept
+        // as on its way first, and is never typed twice.
+        self.starting = Some(line.clone());
+        self.save().await;
+        let typed = self.cx.type_alone(&self.desk, format!("{line}\r").as_bytes()).await;
+        self.starting = None;
+        if matches!(typed, Ok(hold::TypedIf::Refused { .. })) {
+            // Somebody has just typed something else.
+            self.startup = Some(line);
+            self.startup_at = Some(Instant::now() + PROMPT);
+        }
         self.save().await;
     }
 
@@ -2233,7 +2251,7 @@ impl Task {
             shell: self.shell.stash(),
             over,
             startup: self.startup.clone(),
-            fed: self.fed,
+            starting: self.starting.clone(),
             // A folder whose name isn't text can't be written down as it is.
             prompt_in: self.prompt_in.as_ref().map(|at| at.to_string_lossy().into_owned()),
             left_full: self.left_full,
