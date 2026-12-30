@@ -21,6 +21,12 @@ struct ConversationPane: View {
     @State private var arrowHeld = false
     /// Counts what the person did that moves a full-screen program's cursor.
     @State private var acted = 0
+    /// The ask whose card was last shown. A card that goes fades where it stands, and keeps its room until
+    /// then: what comes in its place would else be drawn over it.
+    @State private var last: String?
+    @State private var cardHeight: CGFloat = 0
+    /// The commands were there before the card began to go.
+    @State private var hadCommands = false
     /// A program's screen has stayed empty for so long that empty is what it shows.
     @State private var stayedEmpty = false
     @Environment(\.verticalSizeClass) private var tall
@@ -138,7 +144,14 @@ struct ConversationPane: View {
         // While something is typed on a low screen, the program's text needs the room.
         let cramped = store.screen != nil && typing && tall == .compact
         let cards = model.cards(for: store.ref)
-        let starting = model.startingName(store.ref)
+        let closing = last != nil && last != cards.first?.id
+        let rises = reduce ? AnyTransition.opacity : .move(edge: .bottom).combined(with: .opacity)
+        // The commands make room while the person reads back.
+        // Under the big buttons of an empty shell they stay only for what those don't offer.
+        let offers = model.startingName(store.ref) == nil && !cramped
+            && commands?.shown.contains { !offered.contains($0.command.id) } == true
+            && (typing || atEnd || store.screen != nil)
+        let shown = offers && (!closing || hadCommands)
         return VStack(spacing: Space.xxs) {
             ProblemLine()
             // With the keyboard up only the commands and the bar stay. A half-written message keeps the
@@ -162,29 +175,33 @@ struct ConversationPane: View {
                 .accessibilityIdentifier("show-ask")
             }
             // Kept while something is typed, out of sight, so that what is written in it stays.
-            if let open = cards.first {
-                // A long card scrolls, and leaves room for the commands, the bar and a line above.
-                SessionCard(
-                    open: open, others: cards.count - 1, openTerminal: openTerminal,
-                    limit: height == 0 ? .infinity : max(height - 200, height * 0.55))
-                    .padding(.horizontal, Space.xs)
-                    .padding(.bottom, Space.xxs)
-                    .frame(height: typing ? 0 : nil)
-                    .clipped()
-                    .opacity(typing ? 0 : 1)
-                    .allowsHitTesting(!typing)
-                    .accessibilityHidden(typing)
-                    .id(open.id)
-                    .transition(reduce ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            if closing || !cards.isEmpty {
+                ZStack(alignment: .top) {
+                    Color.clear.frame(height: closing ? cardHeight : 0)
+                    if !closing, let open = cards.first {
+                        // A long card scrolls, and leaves room for the commands, the bar and a line above.
+                        SessionCard(
+                            open: open, others: cards.count - 1, openTerminal: openTerminal,
+                            limit: height == 0 ? .infinity : max(height - 200, height * 0.55))
+                            .padding(.horizontal, Space.xs)
+                            .padding(.bottom, Space.xxs)
+                            .frame(height: typing ? 0 : nil)
+                            .clipped()
+                            .opacity(typing ? 0 : 1)
+                            .allowsHitTesting(!typing)
+                            .accessibilityHidden(typing)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
+                            .id(open.id)
+                            .transition(.asymmetric(insertion: rises, removal: .opacity.animation(Motion.fade)))
+                    }
+                }
+                .transition(.asymmetric(insertion: rises, removal: .identity))
             }
             if store.screen != nil { Unsent(store: store) }
-            // The commands make room while the person reads back.
-            // Under the big buttons of an empty shell it stays only for what they don't offer.
-            if let commands, starting == nil, !cramped, commands.shown.contains(where: { !offered.contains($0.command.id) }),
-               typing || atEnd || store.screen != nil {
+            if let commands, shown {
                 CommandRow(
-                    commands: commands, working: working && cards.isEmpty && commands.toStop != nil, low: low, steady: full,
-                    blind: unseen, offered: offered)
+                    commands: commands, working: working && cards.isEmpty && commands.toStop != nil, low: low,
+                    steady: full, blind: unseen, offered: offered)
                     // Grey like the arrows while the computer can't be reached: nothing would arrive.
                     .disabled(store.link != .connected)
                     .opacity(store.link == .connected ? 1 : 0.4)
@@ -208,11 +225,16 @@ struct ConversationPane: View {
         .frame(maxWidth: 760)
         .frame(maxWidth: .infinity)
         .background(Color.ground)
-        .animation(Motion.either(Motion.sheetOpen, reduce: reduce), value: cards.map(\.id))
+        .animation(Motion.either(Motion.sheetOpen, reduce: reduce), value: cards.map(\.id) + [last])
         .animation(Motion.fade, value: atEnd)
         // A question that arrives must be seen. With nothing written, the keyboard just goes.
         .onChange(of: cards.first?.id) { _, waits in
             if waits != nil, store.draft.isEmpty { typing = false }
+        }
+        .onChange(of: shown, initial: true) { _, shown in hadCommands = shown }
+        .task(id: cards.first?.id) {
+            if last != nil { try? await Task.sleep(for: .milliseconds(140)) }
+            if !Task.isCancelled { last = cards.first?.id }
         }
     }
 }
