@@ -922,6 +922,39 @@ async fn a_phone_that_was_paired_again_is_said_to_the_one_that_removed_it() {
     assert_eq!(phones(&machine), 2);
 }
 
+/// A computer takes nothing that a phone signed before it was removed there itself. So what this
+/// phone passes on has to come in the order that it was made in, also when the first try fails.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_computer_that_was_off_hears_of_removals_in_their_order() {
+    const OWNER: &str = "kim@example.com";
+    let mut machine = Machine::start();
+    let phone = |folder, name| Phone::new(&machine, folder, name, Arc::default());
+    let (first, lost) = (phone("first", "Kim's iPhone"), phone("lost", "Kim's iPad"));
+    let new = phone("new", "Kim's Pixel");
+    for phone in [&first, &lost, &new] {
+        let (_pair, code) = machine.show_code();
+        phone.core.pair(code.link(), phone.seen.clone()).await.expect("paired");
+        phone.sign_in_as(OWNER).await;
+    }
+    let (_waiting, joining, number, _) = asks(&new, &first).await;
+    joining.pick(number);
+    assert!(matches!(first.ended().await, JoinStep::Done { .. }), "{:?}", first.step());
+    new.core.confirm_let_in();
+    assert_eq!(phones(&machine), 3);
+
+    machine.turn_off();
+    first.core.remove_device(lost.id()).await.expect("removed");
+    looked("the removal on the new phone", &new, |card| !card.waiting.is_empty()).await;
+    let gone = first.id();
+    drop(first);
+    new.core.remove_device(gone).await.expect("removed");
+    // Until every try so far is over, or all but the last removal.
+    tokio::time::sleep(std::time::Duration::from_secs(11)).await;
+    assert_eq!(new.account().waiting.len(), 2, "{:?}", new.account());
+    machine.turn_on();
+    wait("both to be out", || new.account().waiting.is_empty() && phones(&machine) == 1).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_calls_a_removed_phone_a_computer_does_not_hide_it() {
     const OWNER: &str = "pat@example.com";

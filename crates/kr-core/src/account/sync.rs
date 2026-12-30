@@ -446,75 +446,89 @@ pub(crate) fn send(shared: &Arc<Shared>) {
 
 /// Sends the computers the removals that they haven't confirmed, and returns whether one heard.
 pub(crate) async fn deliver(shared: &Arc<Shared>) -> bool {
-    let waiting: Vec<(String, Removal)> = lock(&shared.account.written)
-        .removals
-        .iter()
-        .flat_map(|sent| {
-            sent.waiting.iter().map(|computer| (computer.clone(), sent.removal.clone()))
-        })
-        .collect();
-    // Side by side: one that is off must not hold up the others.
+    let mut waiting: BTreeMap<String, Vec<Removal>> = BTreeMap::new();
+    for sent in &lock(&shared.account.written).removals {
+        for computer in &sent.waiting {
+            waiting.entry(computer.clone()).or_default().push(sent.removal.clone());
+        }
+    }
+    // Side by side: one that is off must not hold up the others. Each hears its own in the order
+    // kept, because once a phone is out it takes nothing more that this phone signed.
     let mut tries = JoinSet::new();
-    for (computer, removal) in waiting {
+    for (computer, removals) in waiting {
         let shared = shared.clone();
         tries.spawn(async move {
-            match reach(&shared, &computer, &removal).await {
-                Reach::Heard => {
-                    lock(&shared.account.off).remove(&computer);
-                    change(&shared, |written| {
-                        written.kept.retain(|kept| {
-                            kept.computer != computer || kept.removed != removal.removed
-                        });
-                        for sent in &mut written.removals {
-                            if sent.removal == removal {
-                                sent.waiting.retain(|waits| *waits != computer);
-                            }
-                        }
-                        // It said that it has done it. Its next list says so too.
-                        for device in written.devices.iter_mut().filter(|d| d.key == computer) {
-                            if let Some(phones) = &mut device.phones {
-                                phones.retain(|listed| !takes(&removal, &computer, listed));
-                            }
-                        }
-                    });
-                    return true;
+            let mut heard = false;
+            for removal in removals {
+                match pass_on(&shared, &computer, removal).await {
+                    Some(news) => heard |= news,
+                    // Without an answer to this one, a later one could overtake it.
+                    None => break,
                 }
-                // Its person decides there now: this phone says so and stops asking.
-                Reach::Again => {
-                    lock(&shared.account.off).remove(&computer);
-                    let name = shared.model().name_of(&computer);
-                    change(&shared, |written| {
-                        let mut phone = None;
-                        for sent in written.removals.iter_mut().filter(|s| s.removal == removal) {
-                            sent.waiting.retain(|waits| *waits != computer);
-                            phone = phone.or_else(|| sent.phone.clone());
-                        }
-                        keep_line(written, &computer, &removal.removed, phone, name);
-                    });
-                }
-                // The list that is fetched next says whether it took the phone off.
-                Reach::Looked => {
-                    lock(&shared.account.off).remove(&computer);
-                    change(&shared, |written| {
-                        for sent in written.removals.iter_mut().filter(|s| s.removal == removal) {
-                            if !sent.looked.contains(&computer) {
-                                sent.looked.push(computer.clone());
-                            }
-                        }
-                    });
-                    return true;
-                }
-                Reach::Off => {
-                    if lock(&shared.account.off).insert(computer) {
-                        tell(&shared);
-                    }
-                }
-                Reach::No => {}
             }
-            false
+            heard
         });
     }
     tries.join_all().await.contains(&true)
+}
+
+/// Tells a computer of a removal and keeps what it said. True if it heard, and nothing if it
+/// couldn't be connected to.
+async fn pass_on(shared: &Arc<Shared>, computer: &str, removal: Removal) -> Option<bool> {
+    let done = reach(shared, computer, &removal).await;
+    if !matches!(done, Reach::Off | Reach::No) {
+        lock(&shared.account.off).remove(computer);
+    }
+    match done {
+        Reach::Heard => {
+            change(shared, |written| {
+                written
+                    .kept
+                    .retain(|kept| kept.computer != computer || kept.removed != removal.removed);
+                for sent in written.removals.iter_mut().filter(|s| s.removal == removal) {
+                    sent.waiting.retain(|waits| waits != computer);
+                }
+                // It said that it has done it. Its next list says so too.
+                for device in written.devices.iter_mut().filter(|d| d.key == computer) {
+                    if let Some(phones) = &mut device.phones {
+                        phones.retain(|listed| !takes(&removal, computer, listed));
+                    }
+                }
+            });
+            Some(true)
+        }
+        // Its person decides there now: this phone says so and stops asking.
+        Reach::Again => {
+            let name = shared.model().name_of(computer);
+            change(shared, |written| {
+                let mut phone = None;
+                for sent in written.removals.iter_mut().filter(|s| s.removal == removal) {
+                    sent.waiting.retain(|waits| waits != computer);
+                    phone = phone.or_else(|| sent.phone.clone());
+                }
+                keep_line(written, computer, &removal.removed, phone, name);
+            });
+            Some(false)
+        }
+        // The list that is fetched next says whether it took the phone off.
+        Reach::Looked => {
+            change(shared, |written| {
+                for sent in written.removals.iter_mut().filter(|s| s.removal == removal) {
+                    if !sent.looked.iter().any(|looked| looked == computer) {
+                        sent.looked.push(computer.to_owned());
+                    }
+                }
+            });
+            Some(true)
+        }
+        Reach::Off => {
+            if lock(&shared.account.off).insert(computer.to_owned()) {
+                tell(shared);
+            }
+            None
+        }
+        Reach::No => Some(false),
+    }
 }
 
 enum Reach {
