@@ -12,16 +12,18 @@ use crate::hub::session::now;
 use crate::shells::{self, Shell};
 use crate::system;
 use kr_engine::Asked;
-use kr_plugin_api::{Error, Made, Reopens, Reply, Want};
+use kr_plugin_api::{Error, FileInfo, Made, Reopens, Reply, Want};
 use kr_wire::What;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
 /// The most that a plugin may save.
 const SAVED: usize = 1024 * 1024;
+/// How long the files of one turn may be looked for.
+const LOOKS: Duration = Duration::from_secs(5);
 
 pub fn yes(asked: Asked, yes: bool) {
     asked.reply(if yes { Reply::Yes } else { Reply::No }, Vec::new());
@@ -126,6 +128,7 @@ pub fn want(follower: &Arc<Follower>, asked: Asked, want: Want, tail: Vec<u8>) {
             });
         }
 
+        Want::Made(made) if made.until.is_some() => follower.finds(made, asked),
         Want::Made(made) => {
             let turn = format!("{}-{}", follower.module.id, made.since);
             made::show(cx, &turn, move || turn_of(made));
@@ -186,6 +189,15 @@ impl Follower {
         });
     }
 
+    /// A disk on a server may not answer, and macOS may ask the person first.
+    fn finds(&self, made: Made, asked: Asked) {
+        self.runtime.spawn(async move {
+            let looked = timeout(LOOKS, system::aside(move || files_of(made))).await;
+            let files = looked.ok().flatten().unwrap_or_default();
+            asked.reply(Reply::Files { files }, Vec::new());
+        });
+    }
+
     /// A process that is this plugin's business: its own, one whose hook came here, and what runs
     /// below those.
     fn look_up(self: &Arc<Self>, pid: u32, asked: Asked) {
@@ -203,9 +215,30 @@ impl Follower {
     }
 }
 
+/// The files of a turn that is read back, for the plugin to put where they belong.
+fn files_of(made: Made) -> Vec<FileInfo> {
+    let until = time(made.until.unwrap_or(made.since));
+    let files = made::named_in(&turn_of(made), until);
+    let info = |path: PathBuf| {
+        let found = path.metadata().ok()?;
+        let changed = found.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+        Some(FileInfo {
+            name: path.file_name()?.to_string_lossy().into_owned(),
+            path: path.to_string_lossy().into_owned(),
+            size: found.len(),
+            changed: changed.as_millis() as u64,
+            folder: false,
+        })
+    };
+    files.into_iter().filter_map(info).collect()
+}
+
+fn time(at: u64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(at)
+}
+
 /// What a turn did, with the names of files in it found.
 fn turn_of(made: Made) -> made::Turn {
-    let time = |at: u64| UNIX_EPOCH + Duration::from_millis(at);
     let folder = PathBuf::from(&made.folder);
     let mut shown: Vec<PathBuf> = made.shown.iter().map(PathBuf::from).collect();
     let mut named = Vec::new();
@@ -225,4 +258,35 @@ fn turn_of(made: Made) -> made::Turn {
         ));
     }
     made::Turn { folder, since: time(made.since), reply: made.reply, named, shown }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kr_plugin_api::Command;
+
+    #[test]
+    fn a_turn_that_is_read_back_has_only_what_it_left() {
+        let folder = std::env::temp_dir().join(format!("kr-read-back-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).expect("a time").as_millis() as u64;
+        let hour = 60 * 60 * 1000;
+        for (name, changed) in [("chart.png", now - 2 * hour), ("later.png", now)] {
+            let file = std::fs::File::create(folder.join(name)).expect("a file");
+            file.set_modified(time(changed)).expect("its time");
+        }
+        let place = folder.to_string_lossy().into_owned();
+        let command = "python3 plot.py chart.png later.png".to_owned();
+        let made = Made {
+            since: now - 3 * hour,
+            folder: place.clone(),
+            ran: vec![Command { command, folder: place, at: now - 3 * hour }],
+            until: Some(now - hour),
+            ..Made::default()
+        };
+        let found: Vec<String> = files_of(made).into_iter().map(|file| file.name).collect();
+        std::fs::remove_dir_all(&folder).expect("it goes");
+        // The other one was changed by somebody since.
+        assert_eq!(found, ["chart.png"]);
+    }
 }
