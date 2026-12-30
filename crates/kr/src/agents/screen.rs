@@ -37,6 +37,8 @@ pub struct Screen {
     paste: bool,
     /// A shell with our marks runs inside it, so the commands show and not the screen.
     shell: bool,
+    /// What a phone shows under the screen, whatever the program says there.
+    pub under: Option<String>,
 }
 
 impl Screen {
@@ -49,6 +51,7 @@ impl Screen {
             app_cursor: false,
             paste: false,
             shell: false,
+            under: None,
         }
     }
 
@@ -76,6 +79,9 @@ impl Screen {
         let pager = plugins::is_pager(&self.program);
         let mut screen = if pager { text::paged(view) } else { text::of(view) };
         screen.edits = self.edits(view);
+        if let Some(under) = &self.under {
+            screen.status.clone_from(under);
+        }
         cx.show_screen(self.pid, screen);
     }
 

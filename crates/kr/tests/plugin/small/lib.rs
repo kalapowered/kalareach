@@ -7,7 +7,9 @@ use kr_plugin::api::stand_in::Act;
 use kr_plugin::api::talk::{
     Answer, Ask, AskWhat, Choice, DetailIs, Edit, Files, Question, Said, SessionState, What, Why,
 };
-use kr_plugin::api::{AtPrompt, Card, Did, Message, On, Only, Role, Run, Type, Typed, Wish, call};
+use kr_plugin::api::{
+    AtPrompt, Card, Did, Message, On, Only, Role, Run, Shown, Type, Typed, Wish, call,
+};
 use kr_plugin::fs::{Batch, Follow};
 use kr_plugin::sync::mpsc;
 use kr_plugin::time::{Duration, now, timeout};
@@ -119,6 +121,18 @@ fn person(cx: &Cx, id: u64, wish: Wish, done: Done) {
                 let said = String::from_utf8_lossy(&said.unwrap_or_default()).trim().to_owned();
                 cx.put("version", What::Wrote { text: format!("version: {said}"), writing: false });
             });
+        }
+        Wish::Say { text, .. } if text == "rows" => {
+            let picture = cx.screen().picture();
+            let (title, status) = (String::new(), String::new());
+            let (first, last, margin) = (0, 0, 0);
+            let (cursor, wraps) = (false, false);
+            cx.shows(Shown::Rows { picture, first, last, margin, cursor, wraps, title, status });
+            done.send(Did::Done);
+        }
+        Wish::Say { text, .. } if text == "messages" => {
+            cx.shows(Shown::Messages);
+            done.send(Did::Done);
         }
         Wish::Say { text, .. } if text == "open late" => {
             // The person has had an answer, so nothing may start for them.

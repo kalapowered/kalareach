@@ -94,6 +94,12 @@ impl InFront {
         self.follower.is_plain()
     }
 
+    /// The next instance is on its way.
+    fn comes_back(&self) -> bool {
+        let state = self.follower.state();
+        state.down && state.hears
+    }
+
     /// Its module does more than show its screen.
     pub fn speaks(&self) -> bool {
         !self.is_plain() && (self.follower.module.is_agent() || self.kind() == SessionKind::Agent)
@@ -107,18 +113,20 @@ impl InFront {
     /// How Conversation shows the session.
     pub fn kind(&self) -> SessionKind {
         let shown = self.follower.state().show.screen.clone();
+        let agent = self.follower.module.is_agent();
         match (self.is_plain(), shown) {
+            (true, _) if agent && self.comes_back() => SessionKind::Agent,
             // A shell with our lines inside it shows its commands.
             (true, _) if !self.plain.shows() => SessionKind::Shell,
             (true, _) | (_, Some(Shown::Rows { .. })) => SessionKind::Screen,
             // Its module hasn't said yet that it has messages.
-            (_, None) if !self.follower.module.is_agent() => SessionKind::Screen,
+            (_, None) if !agent => SessionKind::Screen,
             _ => SessionKind::Agent,
         }
     }
 
     pub fn takes_files(&self) -> bool {
-        match self.is_plain() {
+        match self.is_plain() && !self.follower.module.is_agent() {
             true => self.plain.takes_files(),
             false => self.follower.state().show.takes_files.unwrap_or(false),
         }
@@ -153,6 +161,9 @@ impl InFront {
         self.look(view, self.reads);
         let plain = self.is_plain();
         if plain {
+            // The conversation, where the same is said, isn't there beside a screen.
+            let lost = self.unfollowed() && self.follower.state().down && !self.comes_back();
+            self.plain.under = lost.then(|| self.follower.lost_words());
             self.plain.shown(cx, view);
         }
         cx.kind(self.kind());
@@ -220,11 +231,7 @@ impl InFront {
     }
 
     pub fn say(&self, cx: &Cx, words: &str, files: &[String], when: When, done: Done) {
-        let comes_back = || {
-            let state = self.follower.state();
-            state.down && state.hears
-        };
-        if self.unfollowed() && !comes_back() {
+        if self.unfollowed() && !self.comes_back() {
             let _ = done.send(self.not_followed());
             return;
         }
@@ -248,6 +255,10 @@ impl InFront {
     pub async fn run(&self, cx: &Cx, command: &str, value: Option<&str>, done: Done) {
         let read = read(cx);
         if command == "held/send" {
+            if self.unfollowed() && !self.comes_back() {
+                let _ = done.send(self.not_followed());
+                return;
+            }
             return self.follower.send_held(value.unwrap_or_default(), read, done);
         }
         let value = value.map(str::to_owned);

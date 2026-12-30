@@ -36,15 +36,22 @@ def turn():
 def ask(**about):
     event = json.dumps({"hook_event_name": "Ask", **about}).encode()
     hook = [os.environ["KR"], "hook", "small"]
-    said = subprocess.run(hook, input=event, stdout=subprocess.PIPE).stdout
+    env = dict(os.environ, SMALL_PID=str(os.getpid()))
+    said = subprocess.run(hook, input=event, stdout=subprocess.PIPE, env=env).stdout
     return said and json.loads(said)["allow"]
+
+
+def run(command):
+    return {True: "ran it", False: "didn't run it", b"": "nobody said"}[ask(command=command)]
 
 
 def works(words):
     show("* working")
     if words.startswith("run "):
-        allowed = ask(command=words[4:])
-        write({True: "ran it", False: "didn't run it", b"": "nobody said"}[allowed])
+        write(run(words[4:]))
+    elif words.startswith("inside "):
+        # Another one, in this one's shell and without a screen of its own.
+        subprocess.run([sys.executable, sys.argv[0], "--ask", words[7:]])
     elif words == "edit":
         path = os.path.abspath("tea.txt")
         allowed = ask(path=path, old="black", new="green")
@@ -114,6 +121,9 @@ def works(words):
         write("you said " + words)
 
 
+if sys.argv[1:2] == ["--ask"]:
+    write("the other " + run(sys.argv[2]))
+    sys.exit()
 before = termios.tcgetattr(0)
 tty.setraw(0)
 try:

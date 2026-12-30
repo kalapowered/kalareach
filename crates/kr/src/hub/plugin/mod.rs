@@ -316,9 +316,8 @@ impl Cx {
         let started = instance.is_some();
         drop(instance);
         if !started {
-            follower.state().hears = false;
-            // What came for it in the meantime.
-            follower.closes(false);
+            follower.is_lost();
+            follower.shows_another_way();
         }
         tokio::spawn(typing::type_all(Arc::downgrade(&follower), typed));
         tokio::spawn(card::show(Arc::downgrade(&follower), card));

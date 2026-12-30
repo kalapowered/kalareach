@@ -12,6 +12,11 @@ slow = true
 events = true
 stop = "esc"
 
+[hooks]
+name = "hook_event_name"
+pid = "SMALL_PID"
+wait = ["Ask"]
+
 [allow]
 types = true
 run = [["--version"]]

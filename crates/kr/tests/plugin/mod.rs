@@ -126,6 +126,14 @@ async fn a_module_follows_its_program() {
     shell.say("version", Vec::new());
     shell.wrote("version: small 3 in moved").await;
 
+    // Its module may show its screen in place of messages, for as long as it says so.
+    shell.say("rows", Vec::new());
+    shell.shows(">").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(shell.now().kind, SessionKind::Screen);
+    shell.say("messages", Vec::new());
+    shell.kind(SessionKind::Agent).await;
+
     // Questions, with both answers.
     for (allow, wrote) in [(true, "ran it"), (false, "didn't run it")] {
         shell.say("run make", Vec::new());
@@ -647,17 +655,57 @@ async fn a_module_that_fails_too_often_is_left_alone() {
             assert!(since.elapsed() < Duration::from_secs(60), "{note}");
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        breaks().await;
+        if times < 4 {
+            breaks().await;
+        }
     }
+    // The last time it works on something, and something else waits.
+    *shell.phone.refused.lock().unwrap() = Some(Vec::new());
+    shell.say("wait", Vec::new());
+    wait("work", || matches!(shell.now().state, SessionState::Working { .. }).then_some(())).await;
+    shell.say("for later", Vec::new());
+    let later = |hold: bool| {
+        shell.items().iter().any(|item| {
+            matches!(&item.what, What::Said { text, queued: true, held, .. }
+                if text == "for later" && *held == hold)
+        })
+    };
+    wait("the message", || later(false).then_some(())).await;
+    shell.say("break", Vec::new());
+    wait("the held message", || later(true).then_some(())).await;
+    shell.kind(SessionKind::Screen).await;
+    let lost = "KalaReach can't show this conversation any more. Small keeps running: go on in \
+                Terminal. Start it again to get the conversation back.";
+    shell.notes(lost).await;
+    assert_eq!(shell.shows("* working").await.status, lost);
+    wait("both that weren't sent", || {
+        let refused = shell.phone.refused.lock().unwrap().clone()?;
+        (refused.len() > 1).then(|| refused.iter().for_each(|(said, _)| talk.cancel(said.clone())))
+    })
+    .await;
+    // Whatever else changes, it stays like that.
     let why = breaks().await;
     assert!(why.contains("can't follow this Small"), "{why}");
+    let now = shell.now();
+    assert_eq!((now.kind, now.state), (SessionKind::Screen, SessionState::Idle));
+    assert!(!now.takes_files && !now.can_queue);
+    let buttons: Vec<&str> = now.commands.iter().map(|button| button.id.as_str()).collect();
+    assert_eq!(buttons, ["screen/escape", "screen/stop"]);
+    shell.shows("* working").await;
+
+    // Its own Stop is there, and Ctrl+C isn't, which may close such a program.
+    let book = machine.home.join(".small/book.jsonl");
+    let written = || std::fs::read_to_string(&book).unwrap_or_default();
+    shell.press("ctrl+c");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!written().contains("stopped by"), "Ctrl+C went in");
+    shell.button("screen/stop", None).await;
+    wait("its Stop", || written().contains(r"stopped by b'\\x1b'").then_some(())).await;
 
     // An Enter could allow what its screen asks, so only the terminal has one.
     let (id, session, phone) = (shell.machine.clone(), shell.session.clone(), shell.phone.clone());
     let terminal = shell.core.terminal(id, session, TermSize { cols: 80, rows: 24 }, phone);
     terminal.type_in(b"run make".to_vec());
-    let book = machine.home.join(".small/book.jsonl");
-    let written = || std::fs::read_to_string(&book).unwrap_or_default();
     shell.press("enter");
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(!written().contains("nobody said"), "the phone's Enter went in");

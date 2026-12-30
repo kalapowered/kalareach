@@ -9,7 +9,9 @@ use crate::plugins::{self, module};
 use crate::{really, stand_in, system};
 use kr_engine::{Asked, Down, Instance, Level, May};
 use kr_plugin_api::manifest::Where;
+use kr_plugin_api::talk::SessionState;
 use kr_plugin_api::{Event, On, Program, Role, Start, Want};
+use kr_wire::What;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -80,13 +82,45 @@ impl kr_engine::Host for Host {
         }
         match down.again {
             true => self.0.pauses(),
-            false => self.0.closes(false),
+            false => self.0.is_lost(),
         }
         self.0.shows_another_way();
     }
 }
 
 impl Follower {
+    /// No instance follows its program any more. What was open ends, and nothing waits for one: the
+    /// program is shown as any screen is from now on.
+    pub(super) fn is_lost(&self) {
+        {
+            let mut state = self.state();
+            (state.down, state.hears) = (true, false);
+            if self.module.is_agent() {
+                // Nobody hears when it has finished.
+                if matches!(state.show.state, Some(SessionState::Working { .. })) {
+                    (state.show.state, state.show.line) =
+                        (Some(SessionState::Idle), Some(String::new()));
+                }
+                (state.show.can_queue, state.show.takes_files) = (Some(false), Some(false));
+            }
+        }
+        self.closes(false);
+        self.holds_all();
+        if self.module.is_agent() && self.state().was_front && self.is_there() {
+            let (id, text) = (format!("lost-{}", self.process.pid), self.lost_words());
+            self.cx.put(id, What::Note { text, bad: true });
+        }
+    }
+
+    /// Why the conversation stops, and why a question that was open is gone.
+    pub(super) fn lost_words(&self) -> String {
+        let name = self.module.name();
+        format!(
+            "KalaReach can't show this conversation any more. {name} keeps running: go on in \
+             Terminal. Start it again to get the conversation back."
+        )
+    }
+
     /// The first message of an instance, and what the last one saved.
     fn starts(self: &Arc<Self>, fresh: bool) -> (Start, Vec<u8>) {
         let info = self.cx.info();

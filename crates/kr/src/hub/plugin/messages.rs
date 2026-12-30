@@ -178,6 +178,15 @@ impl Follower {
         waits && since.is_none_or(|since| !self.cx.stopped_since(since))
     }
 
+    /// Nobody brings these to the program any more, nor says that it has them. So they are a
+    /// person's to send again.
+    pub(super) fn holds_all(&self) {
+        let _order = lock(&self.messages);
+        for waits in self.waits().iter().filter(|waits| waits.stands != Stands::Held) {
+            self.cx.hold(&waits.item);
+        }
+    }
+
     /// A Stop: what waits and isn't with the program yet doesn't go out by itself.
     pub(super) fn holds_waiting(&self) {
         // An app from before shows a held message as one that waits, with no way to send it.
