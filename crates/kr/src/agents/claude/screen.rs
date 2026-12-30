@@ -211,6 +211,11 @@ pub fn prompt(rows: &[String]) -> Option<String> {
     Some(packed(&rows[top + 1..bottom])).filter(|held| held.starts_with('❯'))
 }
 
+/// True while the prompt takes a shell command, or a note to remember, and no message.
+pub fn command_prompt(rows: &[String]) -> bool {
+    box_of(rows).is_some_and(|(top, bottom)| packed(&rows[top + 1..bottom]).starts_with(['!', '#']))
+}
+
 /// True while the line that takes what a person types is on the screen, with its footer or
 /// between its two rules. Without it, Claude Code waits for something else.
 pub fn input(rows: &[String]) -> bool {
