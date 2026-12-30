@@ -4,7 +4,8 @@
 //! is wrong with plugin files, before they are tried or sent in.
 //!
 //! `kr plugins --hashes` prints the modules in use as `sha256sum` does, for whoever compares them with
-//! the sources. `kr plugins pack <folder> <out>` is for release/plugins.sh.
+//! the sources, and in a release the number of its set. `kr plugins pack <folder> <out>` is for
+//! release/plugins.sh.
 
 use crate::cli::out;
 use crate::plugins::{self, module};
@@ -71,6 +72,9 @@ fn check(folder: &Path) -> ExitCode {
 fn hashes() -> ExitCode {
     for (id, hash) in module::hashes() {
         println!("{hash}  {id}.wasm");
+    }
+    if let Some(serial) = kr_plugins::SERIAL {
+        println!("{serial}  SERIAL");
     }
     ExitCode::SUCCESS
 }

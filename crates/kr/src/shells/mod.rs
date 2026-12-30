@@ -304,7 +304,11 @@ impl Shell {
     fn ask(&self, call: Call) -> Option<Answer> {
         let usual = || usual().map(|plugin| plugin.id.clone());
         let id = self.with_code().map(|plugin| plugin.id.clone()).or_else(usual)?;
-        module::ask(&id, &call)
+        match call {
+            // It goes into the person's start files, and what is there runs without the engine around it.
+            Call::StartFiles { .. } => module::ask_inside(&id, &call),
+            _ => module::ask(&id, &call),
+        }
     }
 
     fn with_code(&self) -> Option<&Arc<Plugin>> {

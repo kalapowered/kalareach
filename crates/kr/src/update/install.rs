@@ -5,6 +5,7 @@
 
 use super::manifest::{self, File};
 use super::{VERSION, fetch, state, versions};
+use crate::plugins::list;
 use anyhow::{Context, bail, ensure};
 use std::path::Path;
 use std::process::Stdio;
@@ -12,6 +13,8 @@ use std::time::Duration;
 
 /// How long the new version has to test itself.
 const SELFTEST: Duration = Duration::from_secs(60);
+/// A version doesn't wait longer than this for the plugins.
+const PLUGINS: Duration = Duration::from_secs(3 * 60);
 /// A version that failed its own check isn't downloaded again for this long.
 const LATER: u64 = 24 * 60 * 60;
 
@@ -31,8 +34,9 @@ pub enum Outcome {
     Busy,
 }
 
-/// Looks for a newer version on this computer's channel and installs it.
-pub async fn install_newest() -> anyhow::Result<Outcome> {
+/// Looks for newer plugins and a newer version on this computer's channel, and installs them.
+/// `no_plugins` hears why the plugins can't be had, which holds no version back.
+pub async fn install_newest(no_plugins: impl Fn(&anyhow::Error)) -> anyhow::Result<Outcome> {
     // Never anything new where KalaReach was taken off, also not while waiting for the lock.
     let installed_here = || {
         ensure!(crate::paths::versions().is_dir(), "KalaReach isn't installed.");
@@ -53,7 +57,7 @@ pub async fn install_newest() -> anyhow::Result<Outcome> {
         // is over. A list that can't be fetched or trusted changes nothing.
         let stable = fetch::manifest(&client, "stable").await.ok().flatten();
         if let Some(stable) =
-            stable.filter(|list| list.files.contains_key(&manifest::this_system()))
+            stable.filter(|stable| stable.files.contains_key(&manifest::this_system()))
         {
             // `kr update --test` may have been typed while the list was on its way.
             state = state::change(|state| {
@@ -62,6 +66,13 @@ pub async fn install_newest() -> anyhow::Result<Outcome> {
             })?;
             found = (!state.test).then_some(stable);
         }
+    }
+    // New and changed plugins come between versions, whatever happens to the version. The lock keeps
+    // two looks from writing over each other, and anything from being written while KalaReach is
+    // taken off.
+    let fetched = tokio::time::timeout(PLUGINS, list::fetch(&client, state.channel())).await;
+    if let Err(error) = fetched.context("That takes too long.").flatten() {
+        no_plugins(&error);
     }
     if found.is_none() {
         found = fetch::manifest(&client, state.channel()).await?;

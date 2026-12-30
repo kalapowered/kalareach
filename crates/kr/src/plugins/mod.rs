@@ -74,8 +74,9 @@ pub fn all() -> All {
     loaded().all
 }
 
-/// Reads them again.
+/// Reads them again after something changed, see [`stamp`].
 pub fn reload() -> All {
+    list::pass_over_none();
     read_again().all
 }
 
@@ -148,10 +149,11 @@ fn same(one: &str, other: &str) -> bool {
     one == other || cfg!(windows) && one.eq_ignore_ascii_case(other)
 }
 
-/// Changes when the signed list or a person's own file has, or a newer plugin was left out.
+/// Changes when the signed list has, or a person's own file, or this computer's channel, or when a
+/// newer plugin came or gave way.
 pub fn stamp() -> Vec<(PathBuf, Option<SystemTime>)> {
     let mut files = files_in(&own_folder(), "toml").unwrap_or_default();
-    files.extend([list::file(), list::left_out_file()]);
+    files.extend(list::places());
     let modified = |path: &PathBuf| std::fs::metadata(path).and_then(|found| found.modified()).ok();
     files.into_iter().map(|path| (path.clone(), modified(&path))).collect()
 }
@@ -252,8 +254,9 @@ fn load(list: Option<&List>) -> Vec<Arc<Plugin>> {
         let files = list.plugins.iter();
         let read =
             read(files.filter_map(|(name, text)| Some((name.strip_suffix(".toml")?, &**text))));
-        let fits =
-            |(id, one): &(String, Plugin)| one.interface.is_none() || list.module(id).is_some();
+        let fits = |(id, one): &(String, Plugin)| {
+            one.interface.is_none() || list.module(id).is_some() || list.has_no_code_for(id)
+        };
         let newer = read.into_iter().filter(fits).map(|(id, one)| (id, over(&all, one)));
         let newer: Vec<_> = newer.collect();
         all.extend(newer);

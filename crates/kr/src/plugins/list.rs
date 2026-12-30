@@ -5,11 +5,18 @@
 //! the whole set, never a change to one, and its number only grows. A program that it leaves out
 //! stays as it came with `kr`.
 //!
+//! It is `plugins/<channel>.list` on the server. Versions from before plugins were code ask for
+//! `<channel>.plugins`, which isn't there: they couldn't make sense of these files.
+//!
 //! A plugin that is code has its module beside the list. Every computer gets all that it doesn't have
 //! yet, whatever is installed there: otherwise the server would learn what somebody uses.
+//!
+//! They lie in `~/.kalareach/modules`, by their hashes. What a version of `kr` found out about one is
+//! in a file of its own beside it, `<hash>.<version>.<note>`: so no process writes over the note of
+//! another one, and the next version finds out for itself.
 
 use super::file::is_id;
-use crate::update::{VERSION, fetch as download, manifest};
+use crate::update::{VERSION, fetch as download, manifest, versions};
 use crate::{paths, system, update};
 use anyhow::{Context, anyhow, ensure};
 use data_encoding::HEXLOWER;
@@ -22,10 +29,11 @@ use ring::digest::{Context as Hash, SHA256};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
+use toml::{Table, Value};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct List {
@@ -35,8 +43,7 @@ pub struct List {
     pub serial: u64,
     /// The files by their path, such as "nano.toml". That of a plugin with code is in its module too.
     pub plugins: BTreeMap<String, String>,
-    /// The plugins that are code, by id. Versions from before there were any don't look here.
-    #[serde(default)]
+    /// The plugins that are code, by id.
     pub modules: BTreeMap<String, Listed>,
 }
 
@@ -47,8 +54,9 @@ pub struct Listed {
     pub sha256: String,
     /// What it needs of a `kr`. One that is for a newer `kr` waits for that.
     pub interface: u32,
-    /// The hash of the files that it brings, such as the scripts of a shell. Those run without the
-    /// engine around them, so they come only with `kr`: other ones wait for the next `kr`.
+    /// The hash of the files that it brings, such as the scripts of a shell, and of what its manifest
+    /// says of them and of the shell. Those run without the engine around them, so they come only
+    /// with `kr`: one with other ones waits for the next `kr`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<String>,
     /// Compressed, below the downloads address.
@@ -67,9 +75,18 @@ const LONGEST: Duration = Duration::from_secs(60);
 impl List {
     /// The module of this plugin, if there is one for this `kr` that is newer than its own.
     pub fn module(&self, id: &str) -> Option<&Listed> {
-        self.modules.get(id).filter(|listed| {
-            suits(id, listed) && !is_left_out(&listed.sha256) && path(&listed.sha256).is_file()
-        })
+        self.modules.get(id).filter(|listed| suits(id, listed) && counts(&listed.sha256))
+    }
+
+    /// The code for this one is in `kr` itself, so its file says something also without a module.
+    pub fn has_no_code_for(&self, id: &str) -> bool {
+        !self.modules.contains_key(id) || kr_plugins::WAITING.contains(&id)
+    }
+
+    /// Those of its modules that gave way, and why.
+    pub fn left_out(&self) -> Vec<String> {
+        let why = |listed: &Listed| std::fs::read_to_string(note(&listed.sha256, LEFT_OUT)).ok();
+        self.modules.values().filter_map(why).collect()
     }
 }
 
@@ -80,14 +97,17 @@ fn suits(id: &str, listed: &Listed) -> bool {
         && !kr_plugins::WAITING.contains(&id)
 }
 
-/// Whether these files of a plugin are the ones that came with this `kr`.
+/// Whether this is the hash of what this `kr` has of a plugin outside of the engine.
 pub fn has_our_files(id: &str, files: Option<&String>) -> bool {
-    files == hash_of_files(kr_plugins::files(id).iter().copied()).as_ref()
+    let ours = kr_plugins::MANIFESTS.iter().find(|(own, _)| *own == id);
+    let ours = ours
+        .and_then(|(_, manifest)| hash_of_files(kr_plugins::files(id).iter().copied(), manifest));
+    files == ours.as_ref()
 }
 
-/// The list that was fetched last, if it is still ours.
-pub fn stored() -> Option<List> {
-    let bytes = std::fs::read(file()).ok()?;
+/// The list that was fetched last from this channel, if it is still ours.
+fn stored(channel: &str) -> Option<List> {
+    let bytes = read(&file(channel), LARGEST as u64).ok()?;
     open(&bytes, &kr_brand::RELEASE_KEYS).ok()
 }
 
@@ -95,7 +115,7 @@ pub fn stored() -> Option<List> {
 /// computer is on now.
 pub fn in_use() -> Option<List> {
     let channel = update::state::load().channel();
-    stored().filter(|list| is_newer(list.serial) && list.channel == channel)
+    stored(channel).filter(|list| is_newer(list.serial) && list.channel == channel)
 }
 
 /// Than this `kr`. One that somebody built has no number and takes nothing from the list: whoever
@@ -104,9 +124,15 @@ fn is_newer(serial: u64) -> bool {
     SERIAL.is_some_and(|here| serial > here)
 }
 
-/// Where it is kept, as it came.
-pub fn file() -> PathBuf {
-    paths::root().join("plugins.list")
+/// Where a channel's list is kept, as it came. Each has its own, so that an old one can't come back
+/// after somebody went to the other channel and returned.
+pub fn file(channel: &str) -> PathBuf {
+    paths::root().join(format!("{channel}.plugins"))
+}
+
+/// What changes when the list or a module does, or what this `kr` thinks of one.
+pub fn places() -> [PathBuf; 2] {
+    [file(update::state::load().channel()), folder()]
 }
 
 fn open(bytes: &[u8], keys: &[&str]) -> anyhow::Result<List> {
@@ -114,33 +140,41 @@ fn open(bytes: &[u8], keys: &[&str]) -> anyhow::Result<List> {
     serde_json::from_slice(body).context("this is no list of plugins")
 }
 
+/// A file of ours is an ordinary one and not larger than this.
+fn read(path: &Path, most: u64) -> io::Result<Vec<u8>> {
+    let found = std::fs::metadata(path)?;
+    if !found.is_file() || found.len() > most {
+        return Err(io::Error::other("it is no file of KalaReach"));
+    }
+    std::fs::read(path)
+}
+
 /// Gets the channel's list and what it names, and keeps it if it is newer than what is here. Only
 /// under the lock of the updates.
 pub async fn fetch(client: &reqwest::Client, channel: &str) -> anyhow::Result<()> {
-    // After a change of channel, the other one's list no longer counts.
-    if stored().is_some_and(|list| list.channel != channel) {
-        std::fs::remove_file(file()).map_err(download::disk)?;
-    }
     let get = async |path: &str, most: usize| {
         let url = format!("{}/{path}", download::downloads());
         tokio::time::timeout(LONGEST, download::small(client, &url, most))
             .await
             .context("The download server takes too long to answer.")?
     };
-    let Some(bytes) = get(&format!("{channel}.plugins"), LARGEST).await? else { return Ok(()) };
+    let Some(bytes) = get(&format!("plugins/{channel}.list"), LARGEST).await? else {
+        return Ok(());
+    };
     let list =
         open(&bytes, &kr_brand::RELEASE_KEYS).context("The list of plugins can't be trusted")?;
     ensure!(list.channel == channel, "The list of plugins is for another channel.");
     ensure!(!list.plugins.is_empty(), "The list of plugins is empty.");
-    // An old list that is served again changes nothing.
-    let stored = stored().map_or(0, |stored| stored.serial);
-    if list.serial < stored || !is_newer(list.serial) {
+    // An old list that is served again changes nothing, and nor does another one with the same number.
+    let stored = stored(channel).map_or(0, |stored| stored.serial);
+    let same = || read(&file(channel), LARGEST as u64).is_ok_and(|here| here == bytes);
+    if list.serial < stored || !is_newer(list.serial) || list.serial == stored && !same() {
         return Ok(());
     }
     // Also if it is the one that is here: a module may have gone since.
     bring(&list, get).await?;
     if list.serial > stored {
-        keep(&file(), &bytes)?;
+        keep(&file(channel), &bytes)?;
     }
     tidy(&list);
     Ok(())
@@ -152,34 +186,72 @@ async fn bring(
     list: &List,
     get: impl AsyncFn(&str, usize) -> anyhow::Result<Option<Vec<u8>>>,
 ) -> anyhow::Result<()> {
+    ensure!(is_plain(list), "The list of plugins names an odd file.");
     for (id, listed) in &list.modules {
         let hash = &listed.sha256;
-        let plain = is_id(id)
+        // One that didn't change since this `kr` was made is in it.
+        if !suits(id, listed) || note(hash, LEFT_OUT).exists() || is_inside(id, hash) {
+            continue;
+        }
+        let module = match bytes(hash) {
+            Ok(module) => module,
+            Err(_) => {
+                let packed = get(&listed.path, listed.size as usize).await?;
+                let packed = packed.context("A plugin is missing on the download server.")?;
+                let module = unpack(&packed, listed)?;
+                std::fs::create_dir_all(folder()).map_err(download::disk)?;
+                system::make_private(&folder())?;
+                keep(&path(hash), &module)?;
+                module
+            }
+        };
+        look_through(list, id, listed, &module)?;
+    }
+    Ok(())
+}
+
+/// Whether every computer can take what it says of its modules. Their hashes become names of files.
+fn is_plain(list: &List) -> bool {
+    list.modules.iter().all(|(id, listed)| {
+        let hash = &listed.sha256;
+        is_id(id)
             && hash.len() == 64
             && HEXLOWER.decode(hash.as_bytes()).is_ok()
             && manifest::is_plain_path(&listed.path)
-            && listed.size.max(listed.unpacked) <= LARGEST_MODULE;
-        ensure!(plain, "The list of plugins names an odd file.");
-        if !suits(id, listed) || is_left_out(hash) || bytes(hash).is_ok() {
-            continue;
-        }
-        // It didn't change since this `kr` was made.
-        if super::module::bytes_inside(id).is_some_and(|inside| hash_of(&inside) == *hash) {
-            continue;
-        }
-        let packed = get(&listed.path, listed.size as usize).await?;
-        let packed = packed.context("A plugin is missing on the download server.")?;
-        let module = unpack(&packed, listed)?;
-        // It is what was signed. If this `kr` can't run it all the same, the one that it has stays.
-        if let Err(why) = check(id, listed, &module, list.plugins.get(&format!("{id}.toml"))) {
-            leave_out(id, hash, &why);
-            continue;
-        }
-        std::fs::create_dir_all(folder()).map_err(download::disk)?;
-        system::make_private(&folder())?;
-        keep(&path(hash), &module)?;
+            && listed.size.max(listed.unpacked) <= LARGEST_MODULE
+    })
+}
+
+fn is_inside(id: &str, hash: &str) -> bool {
+    super::module::bytes_inside(id).is_some_and(|inside| hash_of(&inside) == hash)
+}
+
+/// Each version of `kr` looks once through all of a module, which nothing does later. It is what was
+/// signed. If this `kr` can't run it all the same, the one that it has stays.
+fn look_through(list: &List, id: &str, listed: &Listed, module: &[u8]) -> anyhow::Result<()> {
+    let hash = &listed.sha256;
+    if note(hash, SOUND).exists() {
+        return Ok(());
+    }
+    match check(id, listed, module, list.plugins.get(&format!("{id}.toml"))) {
+        Ok(()) => std::fs::write(note(hash, SOUND), "").map_err(download::disk)?,
+        Err(why) => leave_out(id, hash, &why),
     }
     Ok(())
+}
+
+/// The same for modules that another version of `kr` brought. For the main process, which has the time.
+pub fn look_through_stored() {
+    let Some(list) = in_use().filter(is_plain) else { return };
+    for (id, listed) in &list.modules {
+        if suits(id, listed)
+            && !note(&listed.sha256, LEFT_OUT).exists()
+            && let Ok(module) = bytes(&listed.sha256)
+            && let Err(error) = look_through(&list, id, listed, &module)
+        {
+            tracing::warn!("the newer plugin {id} has to wait: {error}");
+        }
+    }
 }
 
 fn unpack(packed: &[u8], listed: &Listed) -> anyhow::Result<Vec<u8>> {
@@ -194,7 +266,7 @@ fn unpack(packed: &[u8], listed: &Listed) -> anyhow::Result<Vec<u8>> {
     Ok(module)
 }
 
-/// Reads all of a module, as nothing does later, and compares it with what the list says of it.
+/// Whether it is what the list says of it, and works here.
 fn check(id: &str, listed: &Listed, module: &[u8], text: Option<&String>) -> Result<(), String> {
     let about = About::of(id, module)?;
     if (about.interface, &about.files) != (listed.interface, &listed.files) {
@@ -203,7 +275,7 @@ fn check(id: &str, listed: &Listed, module: &[u8], text: Option<&String>) -> Res
     if text.map(String::as_str) != Some(&*about.manifest) {
         return Err("its plugin file on the list is another one".into());
     }
-    Ok(())
+    about.module.works()
 }
 
 /// What the list says of a module, found out from the module.
@@ -212,18 +284,21 @@ pub struct About {
     pub files: Option<String>,
     /// Its plugin file.
     pub manifest: String,
+    pub module: super::Module,
 }
 
 impl About {
+    /// Reads all of a module.
     pub fn of(id: &str, module: &[u8]) -> Result<About, String> {
         let code = Code::new(module)?;
-        let files = files_of(&code);
         let manifest = code.section(SECTION).unwrap_or_default();
         let manifest = String::from_utf8_lossy(manifest).into_owned();
+        let files = files_of(&code);
         // It says what is wrong with the manifest.
         super::file::read(id, &manifest)?;
         let module = super::Module::new(id, code)?;
-        Ok(About { interface: module.manifest.interface.unwrap_or_default(), files, manifest })
+        let interface = module.manifest.interface.unwrap_or_default();
+        Ok(About { interface, files, manifest, module })
     }
 }
 
@@ -246,11 +321,16 @@ pub fn pack(from: &Path, out: &Path) -> anyhow::Result<String> {
         std::fs::create_dir_all(out.join("plugins"))?;
         std::fs::write(out.join(&path), &packed)?;
         let (size, unpacked) = (packed.len() as u64, module.len() as u64);
-        let About { interface, files, manifest } = about;
-        plugins.insert(format!("{id}.toml"), manifest);
+        about.module.works().map_err(|why| anyhow!("{id}.wasm: {why}"))?;
+        let About { interface, files, manifest, .. } = about;
+        let other = plugins.insert(format!("{id}.toml"), manifest);
+        ensure!(other.is_none(), "there is an {id}.toml beside {id}.wasm");
         modules.insert(id, Listed { sha256, interface, files, path, size, unpacked });
     }
-    Ok(json!({ "plugins": plugins, "modules": modules }).to_string())
+    let list = List { channel: String::new(), serial: 0, plugins, modules };
+    let body = json!({ "plugins": list.plugins, "modules": list.modules }).to_string();
+    ensure!(is_plain(&list) && body.len() < LARGEST - 1024, "no kr takes a list as large as this");
+    Ok(body)
 }
 
 /// Written whole and then put in its place.
@@ -264,11 +344,17 @@ fn keep(file: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// What the list doesn't name goes. An instance that runs has its own copy in memory.
+/// What the list doesn't name goes, and what a version noted that has gone. An instance that runs has
+/// its own copy in memory.
 fn tidy(list: &List) {
-    let named: BTreeSet<_> = list.modules.values().map(|listed| path(&listed.sha256)).collect();
+    let is_here = |version: &str| version == VERSION || versions::folder(version).is_dir();
     for file in std::fs::read_dir(folder()).into_iter().flatten().flatten() {
-        if !named.contains(&file.path()) && file.path() != left_out_file() {
+        let name = file.file_name();
+        let name = name.to_string_lossy();
+        let (hash, rest) = name.split_once('.').unwrap_or((&name, ""));
+        let named = list.modules.values().any(|listed| listed.sha256 == hash);
+        let version = rest.rsplit_once('.').map(|(version, _)| version);
+        if !(named && (rest == "wasm" || version.is_some_and(is_here))) {
             let _ = std::fs::remove_file(file.path());
         }
     }
@@ -285,60 +371,67 @@ fn path(hash: &str) -> PathBuf {
     folder().join(format!("{hash}.wasm"))
 }
 
-/// A module that is here, as it was signed.
-pub fn bytes(hash: &str) -> std::io::Result<Vec<u8>> {
-    let bytes = std::fs::read(path(hash))?;
+/// A module that is here, as it was signed. If its file has changed since, the next look at the list
+/// brings it again.
+pub fn bytes(hash: &str) -> io::Result<Vec<u8>> {
+    let bytes = read(&path(hash), LARGEST_MODULE)?;
     if hash_of(&bytes) != hash {
-        // It comes anew with the next look at the list.
-        let _ = std::fs::remove_file(path(hash));
-        return Err(std::io::Error::other("its file has changed"));
+        return Err(io::Error::other("its file has changed"));
     }
     Ok(bytes)
 }
 
-/// Those that didn't work with this version of `kr`. Another version tries them again.
-static LEFT_OUT: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// This version has looked through all of it.
+const SOUND: &str = "sound";
+/// It failed once, on what somebody sent it.
+const FAILED: &str = "failed";
+/// It gave way to the one in this version, and why.
+const LEFT_OUT: &str = "left-out";
 
-pub fn left_out_file() -> PathBuf {
-    folder().join("left-out")
+fn note(hash: &str, what: &str) -> PathBuf {
+    folder().join(format!("{hash}.{VERSION}.{what}"))
 }
 
-/// This process doesn't use this module any more.
+/// Those that this process doesn't use any more.
+static PASSED_OVER: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+fn passed_over() -> MutexGuard<'static, BTreeSet<String>> {
+    PASSED_OVER.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 pub fn pass_over(hash: &str) {
-    LEFT_OUT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(hash.to_owned());
+    passed_over().insert(hash.to_owned());
+}
+
+/// Something changed, so they get another try. Those with a note stay out.
+pub fn pass_over_none() {
+    passed_over().clear();
+}
+
+fn counts(hash: &str) -> bool {
+    path(hash).is_file()
+        && note(hash, SOUND).exists()
+        && !note(hash, LEFT_OUT).exists()
+        && !passed_over().contains(hash)
+}
+
+/// It failed on what somebody sent it. True if that is the second time.
+pub fn failed_again(id: &str, hash: &str, why: &str) -> bool {
+    let again = note(hash, FAILED).exists();
+    write_note(id, hash, FAILED, why);
+    again
 }
 
 /// No process of this version of `kr` uses this module any more.
 pub fn leave_out(id: &str, hash: &str, why: &str) {
     pass_over(hash);
-    let before = std::fs::read_to_string(left_out_file()).unwrap_or_default();
-    let ours = before.lines().filter(|line| line.starts_with(&format!("{VERSION} ")));
-    let mut lines: String = ours.map(|line| format!("{line}\n")).collect();
-    let why = why.replace(['\r', '\n'], " ");
-    lines.push_str(&format!("{VERSION} {hash} {id}: {why}\n"));
-    let _ = std::fs::create_dir_all(folder());
-    if let Err(error) = keep(&left_out_file(), lines.as_bytes()) {
-        tracing::warn!("couldn't note which plugin is left out: {error}");
-    }
+    write_note(id, hash, LEFT_OUT, why);
 }
 
-fn is_left_out(hash: &str) -> bool {
-    LEFT_OUT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(hash)
-        || std::fs::read_to_string(left_out_file())
-            .is_ok_and(|lines| lines.lines().any(|line| noted(line, hash).is_some()))
-}
-
-/// Which plugin and why, if the line is about this module and this version of `kr`.
-fn noted<'a>(line: &'a str, hash: &str) -> Option<&'a str> {
-    line.strip_prefix(VERSION)?.strip_prefix(' ')?.strip_prefix(hash)?.strip_prefix(' ')
-}
-
-impl List {
-    /// Those of its modules that gave way, and why.
-    pub fn left_out(&self) -> Vec<String> {
-        let lines = std::fs::read_to_string(left_out_file()).unwrap_or_default();
-        let noted = |listed: &Listed| lines.lines().find_map(|line| noted(line, &listed.sha256));
-        self.modules.values().filter_map(noted).map(str::to_owned).collect()
+fn write_note(id: &str, hash: &str, what: &str, why: &str) {
+    let line = format!("{id}: {}", why.replace(['\r', '\n'], " "));
+    if let Err(error) = std::fs::write(note(hash, what), line) {
+        tracing::warn!("couldn't note what is wrong with the plugin {id}: {error}");
     }
 }
 
@@ -346,21 +439,56 @@ pub fn hash_of(bytes: &[u8]) -> String {
     HEXLOWER.encode(ring::digest::digest(&SHA256, bytes).as_ref())
 }
 
-/// The hash of the files that a module brings.
+/// The hash of what of a module runs without the engine around it.
 pub fn files_of(code: &Code) -> Option<String> {
-    hash_of_files(code.files().iter().map(|(name, text)| (&**name, &**text)))
+    let manifest = String::from_utf8_lossy(code.section(SECTION).unwrap_or_default());
+    hash_of_files(code.files().iter().map(|(name, text)| (&**name, &**text)), &manifest)
 }
 
-/// One hash for all of them, in any order. None if there are none.
-fn hash_of_files<'a>(files: impl Iterator<Item = (&'a str, &'a str)>) -> Option<String> {
+/// One hash for the files, in any order, and for what the manifest says of them and of the shell. None
+/// if there is neither.
+fn hash_of_files<'a>(
+    files: impl Iterator<Item = (&'a str, &'a str)>,
+    manifest: &str,
+) -> Option<String> {
+    let manifest: Table = toml::from_str(manifest).unwrap_or_default();
+    let facts = manifest.into_iter().filter(|(key, _)| ["file", "shell"].contains(&&**key));
+    let facts = Value::Table(facts.collect());
     let mut files: Vec<_> = files.collect();
     files.sort_unstable();
     let mut hash = Hash::new(&SHA256);
-    for part in files.iter().flat_map(|(name, text)| [name, text]) {
-        hash.update(&(part.len() as u64).to_le_bytes());
-        hash.update(part.as_bytes());
+    for (name, text) in &files {
+        add(&mut hash, name);
+        add(&mut hash, text);
     }
-    (!files.is_empty()).then(|| HEXLOWER.encode(hash.finish().as_ref()))
+    add_value(&mut hash, &facts);
+    let none = files.is_empty() && facts.as_table().is_some_and(Table::is_empty);
+    (!none).then(|| HEXLOWER.encode(hash.finish().as_ref()))
+}
+
+fn add(hash: &mut Hash, part: &str) {
+    hash.update(&(part.len() as u64).to_le_bytes());
+    hash.update(part.as_bytes());
+}
+
+/// As it is written there, so a key that only a newer `kr` knows counts too.
+fn add_value(hash: &mut Hash, value: &Value) {
+    match value {
+        Value::Table(table) => {
+            let mut all: Vec<_> = table.iter().collect();
+            all.sort_unstable_by_key(|(key, _)| *key);
+            add(hash, &format!("table {}", all.len()));
+            for (key, value) in all {
+                add(hash, key);
+                add_value(hash, value);
+            }
+        }
+        Value::Array(all) => {
+            add(hash, &format!("array {}", all.len()));
+            all.iter().for_each(|value| add_value(hash, value));
+        }
+        other => add(hash, &other.to_string()),
+    }
 }
 
 #[cfg(test)]
@@ -373,7 +501,7 @@ mod tests {
         pub static FOLDER: RefCell<PathBuf> = panic!("a test uses its own folder");
     }
 
-    /// The smallest module that a shell's plugin can be: it is asked and has no answer.
+    /// The smallest module that a plugin can be: it hears everything and wants nothing.
     fn module(name: &str, note: &str) -> Vec<u8> {
         let mut module = b"\0asm\x01\0\0\0".to_vec();
         let mut section = |id: u8, bytes: &[u8]| {
@@ -383,12 +511,15 @@ mod tests {
         let custom = |name: &str, text: &str| {
             [&[name.len() as u8], name.as_bytes(), text.as_bytes()].concat()
         };
-        // Two types, (i32) -> i32 and (i32, i32) -> i64, a function of each, and a page of memory.
-        section(1, b"\x02\x60\x01\x7f\x01\x7f\x60\x02\x7f\x7f\x01\x7e");
-        section(3, b"\x02\x00\x01");
+        // Three types, (i32) -> i32, (i32, i32) -> i64 and (i32, i32), a function of each and one more
+        // of the last, and a page of memory.
+        section(1, b"\x03\x60\x01\x7f\x01\x7f\x60\x02\x7f\x7f\x01\x7e\x60\x02\x7f\x7f\x00");
+        section(3, b"\x04\x00\x01\x02\x02");
         section(5, b"\x01\x00\x01");
-        section(7, b"\x03\x06memory\x02\x00\x08kr_alloc\x00\x00\x07kr_call\x00\x01");
-        section(10, b"\x02\x04\x00\x41\x00\x0b\x04\x00\x42\x00\x0b");
+        let calls =
+            b"\x08kr_alloc\x00\x00\x07kr_call\x00\x01\x08kr_start\x00\x02\x09kr_handle\x00\x03";
+        section(7, &[b"\x05\x06memory\x02\x00", &calls[..]].concat());
+        section(10, b"\x04\x04\x00\x41\x00\x0b\x04\x00\x42\x00\x0b\x02\x00\x0b\x02\x00\x0b");
         section(0, &custom(SECTION, &manifest(name)));
         section(0, &custom("note", note));
         module
@@ -474,12 +605,43 @@ mod tests {
         served.bring().await.unwrap();
         assert!(served.has("one") && served.asked.get() == 3);
 
-        // What a newer list doesn't name goes.
-        std::fs::write(folder().join("old.wasm"), "x").unwrap();
-        leave_out("bash", &"0".repeat(64), "it\nfailed");
+        // What a newer list doesn't name goes, and what a version noted that is gone.
+        let old = "0".repeat(64);
+        std::fs::write(path(&old), "x").unwrap();
+        leave_out("bash", &old, "it\nfailed");
+        std::fs::write(folder().join(format!("{hash}.0.0.1.{LEFT_OUT}")), "x").unwrap();
         tidy(&served.list);
-        assert_eq!(std::fs::read_dir(folder()).unwrap().count(), 3);
-        assert!(!folder().join("old.wasm").exists() && served.has("two"));
+        assert_eq!(std::fs::read_dir(folder()).unwrap().count(), 4);
+        assert!(served.has("one") && served.has("two"));
+    }
+
+    #[tokio::test]
+    async fn one_that_another_version_brought_is_looked_through_first() {
+        let served = Served::new(&[("one", module("one", "g"))]);
+        served.bring().await.unwrap();
+        let hash = &served.list.modules["one"].sha256;
+        std::fs::remove_file(note(hash, SOUND)).unwrap();
+        assert!(!served.has("one"));
+        served.bring().await.unwrap();
+        assert!(served.has("one"));
+        assert_eq!(served.asked.get(), 1);
+    }
+
+    #[tokio::test]
+    async fn one_that_fails_gives_way_the_second_time() {
+        let served = Served::new(&[("one", module("one", "h"))]);
+        served.bring().await.unwrap();
+        let hash = &served.list.modules["one"].sha256;
+        assert!(!failed_again("one", hash, "an odd message"));
+        assert!(served.has("one"));
+        assert!(failed_again("one", hash, "an odd message"));
+        leave_out("one", hash, "an odd\nmessage");
+        assert!(!served.has("one"));
+        assert_eq!(served.list.left_out(), ["one: an odd message"]);
+        // Also for the next look, and for a process that begins later.
+        pass_over_none();
+        served.bring().await.unwrap();
+        assert!(!served.has("one") && served.asked.get() == 1);
     }
 
     #[tokio::test]
@@ -520,16 +682,32 @@ mod tests {
     #[test]
     fn the_plugins_in_this_kr_are_whole() {
         for id in kr_plugins::CODED {
-            super::super::module::inside_in_full(id).map_err(|why| format!("{id}: {why}")).unwrap();
+            let works = super::super::module::inside_in_full(id).and_then(|module| module.works());
+            works.map_err(|why| format!("{id}: {why}")).unwrap();
         }
     }
 
     #[test]
     fn files_have_one_hash_in_any_order() {
-        let hash = |files: &[(&'static str, &'static str)]| hash_of_files(files.iter().copied());
+        let hash = |files: &[(&'static str, &'static str)], manifest| {
+            hash_of_files(files.iter().copied(), manifest)
+        };
         let (one, two) = (("a.sh", "x"), ("b.sh", "y"));
-        assert_eq!(hash(&[one, two]), hash(&[two, one]));
-        assert_ne!(hash(&[one, two]), hash(&[("a.sh", "xb.sh"), ("", "y")]));
-        assert_eq!(hash(&[]), None);
+        assert_eq!(hash(&[one, two], ""), hash(&[two, one], ""));
+        assert_ne!(hash(&[one, two], ""), hash(&[("a.sh", "xb.sh"), ("", "y")], ""));
+        assert_eq!(hash(&[], "name = 'x'"), None);
+    }
+
+    /// Where they go and what the shell is told come only with `kr`. The rest of the file doesn't
+    /// count.
+    #[test]
+    fn what_the_manifest_says_of_files_and_the_shell_counts_too() {
+        let hash = |manifest: &str| hash_of_files([("a.sh", "x")].into_iter(), manifest);
+        let file = "[[file]]\npath = 'shell/a.sh'\nfrom = 'a.sh'\n[shell]\nenv = ['HOME']\n";
+        let ours = hash(file);
+        assert_eq!(ours, hash(&format!("name = 'x'\n{file}[start]\noffer = false\n")));
+        assert_ne!(ours, hash(&file.replace("shell/a.sh", "../a.sh")));
+        assert_ne!(ours, hash(&file.replace("HOME", "PATH")));
+        assert_ne!(ours, hash(&format!("{file}newer = true\n")));
     }
 }

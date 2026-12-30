@@ -55,6 +55,8 @@ pub fn command(id: &str) -> Option<String> {
 
 /// Looks which of them are installed, and again when asked to.
 pub async fn follow(hub: Arc<Hub>) {
+    // Once after an update. Until then the plugins in this `kr` are in use.
+    let _ = tokio::task::spawn_blocking(plugins::list::look_through_stored).await;
     let mut before = None;
     let mut files = None;
     let mut unwritten = false;

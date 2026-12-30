@@ -11,10 +11,11 @@ use super::{Plugin, own_folder};
 use crate::link::files_folder;
 use crate::{paths, system};
 use flate2::read::ZlibDecoder;
-use kr_engine::{Code, Level, Local, Native};
+use kr_engine::{Code, Level, Limits, Local, Native};
 use kr_plugin_api::call::{Answer, Call};
 use kr_plugin_api::manifest::{Allow, Manifest, SECTION};
-use kr_plugin_api::{self as api, INTERFACE};
+use kr_plugin_api::stand_in::{Act, StandIn};
+use kr_plugin_api::{self as api, INTERFACE, Process, Program, Role, Start, Want};
 use kr_plugins::sdk;
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -31,11 +32,20 @@ pub struct Module {
 }
 
 /// Those that were asked for. An instance keeps the one that it began with.
-static LOADED: Mutex<BTreeMap<String, Option<Arc<Module>>>> = Mutex::new(BTreeMap::new());
+struct Loaded {
+    modules: BTreeMap<String, Option<Arc<Module>>>,
+    /// How often the list was read, so that nobody puts one of an older list here.
+    lists: u64,
+}
 
-fn loaded() -> MutexGuard<'static, BTreeMap<String, Option<Arc<Module>>>> {
+static LOADED: Mutex<Loaded> = Mutex::new(Loaded { modules: BTreeMap::new(), lists: 0 });
+
+fn loaded() -> MutexGuard<'static, Loaded> {
     LOADED.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
+
+/// The most memory that a manifest can ask for, in megabytes.
+const MEMORY: u32 = 256;
 
 impl Module {
     /// Reads what its code brings with it. What is wrong is in the words for its author.
@@ -65,6 +75,99 @@ impl Module {
         matches!(ask(&self.id, &Call::OnlySets { words, wrapped }), Some(Answer::Yes { yes: true }))
     }
 
+    /// What an instance of it may use.
+    pub fn limits(&self) -> Limits {
+        let mut limits = Limits::default();
+        if let Some(memory) = self.manifest.allow.memory {
+            limits.memory = (memory.min(MEMORY) as usize) << 20;
+        }
+        limits
+    }
+
+    /// Has it do something: that of a shell answers a few questions, and any other starts in each of
+    /// its roles, with nobody who does what it asks for. The error is for its author.
+    pub fn works(&self) -> Result<(), String> {
+        if let Some(shell) = &self.manifest.shell {
+            if shell.kinds.is_empty() {
+                return Err("it names no shell".to_owned());
+            }
+            return shell.kinds.iter().try_for_each(|kind| self.answers_as(&kind.name));
+        }
+        if self.code.only_answers() {
+            return Err("it can't follow its program".to_owned());
+        }
+        let host = host(configs(&self.manifest.allow, |_| None));
+        let starts = |role| {
+            let start = Start { host: host.clone(), role, can: Vec::new() };
+            self.code.starts(&start, &self.limits()).map_err(|why| why.to_string())
+        };
+        let program = |stand_in| Program {
+            session: "selftest".to_owned(),
+            process: Process {
+                pid: std::process::id(),
+                started: 0,
+                group: 0,
+                name: self.id.clone(),
+                path: String::new(),
+                args: Vec::new(),
+                folder: None,
+                elsewhere: false,
+                stand_in,
+            },
+            folder: String::new(),
+            front: None,
+            typed: None,
+            saved: None,
+            known: Vec::new(),
+            waits: Vec::new(),
+            drawn: false,
+            away: false,
+            parcel: None,
+        };
+        starts(Role::Program(program(false)))?;
+        let Some(rules) = self.manifest.stand_in.as_ref().filter(|rules| !rules.only_env) else {
+            return Ok(());
+        };
+        starts(Role::Program(program(true)))?;
+        let about = StandIn {
+            args: Vec::new(),
+            folders: BTreeMap::new(),
+            folder: String::new(),
+            session: None,
+            terminal: true,
+            env: BTreeMap::new(),
+            program: rules.command.clone(),
+            real: rules.command.clone(),
+            screen: String::new(),
+            proxy: rules.proxy.then(|| "http://127.0.0.1:1".to_owned()),
+            group: 0,
+        };
+        // Otherwise it would leave its program to itself every time.
+        match starts(Role::StandIn(about))?.as_slice() {
+            [] | [Want::StandIn(Act::Plain), ..] => Err("it doesn't stand in".to_owned()),
+            _ => Ok(()),
+        }
+    }
+
+    fn answers_as(&self, shell: &str) -> Result<(), String> {
+        let shell = || shell.to_owned();
+        let line = || "cd 'a b' && echo $HOME".to_owned();
+        let quoted = answer(self, &Call::Quote { shell: shell(), word: "it's in $HOME".into() })?;
+        if quoted == Answer::Unknown {
+            return Err("it writes no words".to_owned());
+        }
+        let (session, path, env) = ("selftest".to_owned(), shell(), BTreeMap::new());
+        for call in [
+            Call::Launch { os: super::here(), session, path, login: false, env },
+            Call::Open { shell: shell(), text: line() },
+            Call::Split { shell: shell(), line: line() },
+            Call::Aliases { shell: shell(), printed: String::new(), history: line() },
+        ] {
+            answer(self, &call)?;
+        }
+        Ok(())
+    }
+
     /// The same program as a file without code says it: what the rest of `kr` knows of it.
     pub fn plugin(&self) -> Plugin {
         // What it has to offer it says while it runs.
@@ -75,9 +178,13 @@ impl Module {
 
 /// The module of the plugin with this id, if it has one.
 pub fn with_id(id: &str) -> Option<Arc<Module>> {
-    if let Some(known) = loaded().get(id) {
-        return known.clone();
-    }
+    let lists = {
+        let loaded = loaded();
+        if let Some(known) = loaded.modules.get(id) {
+            return known.clone();
+        }
+        loaded.lists
+    };
     // The list first, which stands there also where nothing asked for the plugins yet.
     let list = super::list();
     let listed = list.as_ref().and_then(|list| list.module(id));
@@ -90,13 +197,18 @@ pub fn with_id(id: &str) -> Option<Arc<Module>> {
             Err(error) => {
                 tracing::warn!("the newer plugin {id} can't be read: {error}");
                 list::pass_over(&listed.sha256);
-                super::reload();
+                super::read_again();
                 return with_id(id);
             }
         },
         (None, None) => inside(id),
     };
-    loaded().entry(id.to_owned()).or_insert(module.map(Arc::new)).clone()
+    let mut loaded = loaded();
+    if loaded.lists != lists {
+        drop(loaded);
+        return with_id(id);
+    }
+    loaded.modules.entry(id.to_owned()).or_insert(module.map(Arc::new)).clone()
 }
 
 /// The same, if an instance of it follows its program. A shell's only answers questions.
@@ -127,40 +239,65 @@ pub fn readable(allow: &Allow, configs: &BTreeMap<String, String>) -> Vec<PathBu
     }
 }
 
-/// This one failed for good. One that the list brought gives way to the one in this `kr`, for
-/// whatever comes next. False if there is no other.
-pub fn went_wrong(module: &Module, why: &str) -> bool {
-    let Some(hash) = &module.listed else { return false };
-    list::leave_out(&module.id, hash, why);
-    super::reload();
-    true
-}
-
-/// Asks the plugin with this id.
-pub fn ask(id: &str, call: &Call) -> Option<Answer> {
-    loop {
-        let module = with_id(id)?;
-        let why = match module.code.ask(call, &[]) {
-            Ok(answer) => return Some(answer),
-            Err(error) => error.to_string(),
-        };
-        tracing::warn!("the plugin {id} can't answer: {why}");
-        if !went_wrong(&module, &why) {
-            return None;
-        }
+/// This one can't go on. One that the list brought gives way to the one in this `kr`, for whatever
+/// comes next.
+pub fn went_wrong(module: &Module, why: &str) {
+    if let Some(hash) = &module.listed {
+        list::leave_out(&module.id, hash, why);
+        super::read_again();
     }
 }
 
-/// The module of each plugin that has one, by its hash, and its id. None in a build that has them
+/// This one failed on what somebody sent it, which can happen to any. One that the list brought gives
+/// way the second time.
+pub fn stumbled(module: &Module, why: &str) {
+    if let Some(hash) = &module.listed
+        && list::failed_again(&module.id, hash, why)
+    {
+        went_wrong(module, why);
+    }
+}
+
+/// Asks the plugin with this id. What a newer one can't answer goes to the one in this `kr`. If that
+/// one can, the newer one was at fault, and not the question.
+pub fn ask(id: &str, call: &Call) -> Option<Answer> {
+    let module = with_id(id)?;
+    let why = match answer(&module, call) {
+        Ok(answer) => return Some(answer),
+        Err(why) => why,
+    };
+    tracing::warn!("the plugin {id} can't answer: {why}");
+    module.listed.as_ref()?;
+    let answer = answer(&inside(id)?, call).ok()?;
+    went_wrong(&module, &why);
+    Some(answer)
+}
+
+/// The same, but only from the one in this `kr`: for what then runs without the engine around it, such
+/// as the lines in a shell's start file.
+pub fn ask_inside(id: &str, call: &Call) -> Option<Answer> {
+    let answer = match with_id(id).filter(|module| module.listed.is_none()) {
+        Some(module) => answer(&module, call),
+        None => answer(&inside(id)?, call),
+    };
+    answer.inspect_err(|why| tracing::warn!("the plugin {id} can't answer: {why}")).ok()
+}
+
+fn answer(module: &Module, call: &Call) -> Result<Answer, String> {
+    let answer = module.code.ask(call, &[]).map_err(|why| why.to_string())?;
+    call.takes(&answer).then_some(answer).ok_or_else(|| "it answers something else".to_owned())
+}
+
+/// The hash of the module of each plugin that has one, by its id. None in a build that has them
 /// linked in.
 pub fn hashes() -> BTreeMap<String, String> {
     let list = super::list();
     let listed = list.iter().flat_map(|list| list.modules.keys().map(String::as_str));
     let ids = kr_plugins::CODED.iter().copied().chain(listed);
     let hash = |id: &str| {
-        let listed = list.as_ref().and_then(|list| list.module(id));
-        let inside = || Some(list::hash_of(&bytes_inside(id)?));
-        listed.map(|listed| listed.sha256.clone()).or_else(inside)
+        // As it is on the disk now.
+        let listed = list.as_ref().and_then(|list| list::bytes(&list.module(id)?.sha256).ok());
+        Some(list::hash_of(&listed.or_else(|| bytes_inside(id))?))
     };
     ids.filter_map(|id| Some((id.to_owned(), hash(id)?))).collect()
 }
@@ -168,7 +305,9 @@ pub fn hashes() -> BTreeMap<String, String> {
 /// Forgets those that this list doesn't have, or has in another form.
 pub(super) fn forget(list: Option<&List>) {
     let of_list = |id: &str| list.and_then(|list| Some(list.module(id)?.sha256.as_str()));
-    loaded().retain(|id, module| match module {
+    let mut loaded = loaded();
+    loaded.lists += 1;
+    loaded.modules.retain(|id, module| match module {
         Some(module) => module.listed.as_deref() == of_list(id) && !cfg!(debug_assertions),
         None => false,
     });

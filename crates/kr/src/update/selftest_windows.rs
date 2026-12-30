@@ -27,7 +27,8 @@ const STEP: Duration = Duration::from_secs(15);
 /// The updater gives the whole test a minute. What it started has to be gone before that.
 const ALL: Duration = Duration::from_secs(45);
 
-pub fn session() -> anyhow::Result<()> {
+/// `started` is when the whole test did.
+pub fn session(started: Instant) -> anyhow::Result<()> {
     for folder in [paths::root(), paths::run(), paths::sockets()] {
         std::fs::create_dir_all(&folder)?;
         system::make_private(&folder)?;
@@ -46,7 +47,7 @@ pub fn session() -> anyhow::Result<()> {
         login: false,
         ..Start::new(&session, paths::session_socket(&session), shell, home, env)
     };
-    deadline(paths::session_socket(&session));
+    deadline(paths::session_socket(&session), started);
     hold::start(&start).context("no holder")?;
     let _session = Holder(paths::session_socket(&session));
 
@@ -61,9 +62,9 @@ pub fn session() -> anyhow::Result<()> {
 }
 
 /// A test that hangs ends itself. A holder is a process of its own, so it is closed first.
-fn deadline(socket: PathBuf) {
+fn deadline(socket: PathBuf, started: Instant) {
     std::thread::spawn(move || {
-        std::thread::sleep(ALL);
+        std::thread::sleep(ALL.saturating_sub(started.elapsed()));
         drop(Holder(socket));
         eprintln!("not done within {ALL:?}");
         std::process::exit(1);

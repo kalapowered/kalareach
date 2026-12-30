@@ -3,10 +3,11 @@
 //! A plugin's code: a module, or a plugin that is linked in and speaks the same messages.
 
 use crate::api::{
-    self, Start,
+    self, Start, Want,
     call::{Answer, Call},
 };
 use crate::contained::contained;
+use crate::life::asked;
 use crate::{Level, Limits, Wrong, wasm};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
@@ -69,11 +70,11 @@ impl Code {
     }
 
     /// Gives an instance its first message and ends it. Nobody does what it asks for. It shows that the
-    /// plugin runs on this computer.
-    pub fn starts(&self, start: &Start) -> Result<(), Wrong> {
+    /// plugin runs on this computer, and gives what it wants first.
+    pub fn starts(&self, start: &Start, limits: &Limits) -> Result<Vec<Want>, Wrong> {
         let message = api::pack(start, &[]).map_err(|why| Wrong::Broke(why.to_string()))?;
-        Machine::new(self, &Limits::default())?.start(&message, &AtomicBool::new(false))?;
-        Ok(())
+        let left = Machine::new(self, limits)?.start(&message, &AtomicBool::new(false))?;
+        left.sent.iter().map(|sent| Ok(asked(sent)?.1)).collect()
     }
 
     /// It has no instances, and only answers questions.

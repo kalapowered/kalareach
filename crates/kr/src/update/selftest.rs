@@ -8,10 +8,9 @@
 
 use super::VERSION;
 use crate::plugins::module;
-use anyhow::{Context, bail, ensure};
-use kr_plugin_api::call::{Answer, Call};
-use kr_plugin_api::{Process, Program, Role, Start};
+use anyhow::{Context, anyhow, ensure};
 use std::process::ExitCode;
+use std::time::Instant;
 
 pub fn run() -> ExitCode {
     match check() {
@@ -29,60 +28,18 @@ pub fn run() -> ExitCode {
 fn check() -> anyhow::Result<()> {
     // Everything it makes goes there, and the computer's own sessions stay out of it.
     ensure!(std::env::var_os("KR_HOME").is_some(), "Set KR_HOME to an empty folder first.");
+    let started = Instant::now();
     crate::web::client().context("no secure connections")?;
+    // All of each plugin that came with this version is read here, which nothing does later.
     for id in kr_plugins::CODED {
-        plugin(id).with_context(|| format!("the plugin {id} doesn't work"))?;
+        let works = module::inside_in_full(id).and_then(|module| module.works());
+        works.map_err(|why| anyhow!("the plugin {id} doesn't work: {why}"))?;
     }
     #[cfg(unix)]
-    unix::session()?;
+    unix::session(started)?;
     #[cfg(windows)]
-    windows::session()?;
+    windows::session(started)?;
     Ok(())
-}
-
-/// Reads all of a plugin that came with this version, which nothing does later, and has it do
-/// something: that of a shell writes a word, and any other starts, with nobody who does what it
-/// asks for.
-fn plugin(id: &str) -> anyhow::Result<()> {
-    let module = module::inside_in_full(id).map_err(anyhow::Error::msg)?;
-    if let Some(shell) = &module.manifest.shell {
-        for kind in &shell.kinds {
-            let word = "it's in $HOME".to_owned();
-            match module.code.ask(&Call::Quote { shell: kind.name.clone(), word }, &[]) {
-                Ok(Answer::Text { .. }) => {}
-                Ok(other) => bail!("it answers {other:?}"),
-                Err(why) => bail!("{why}"),
-            }
-        }
-        return Ok(());
-    }
-    let process = Process {
-        pid: std::process::id(),
-        started: 0,
-        group: 0,
-        name: id.to_owned(),
-        path: String::new(),
-        args: Vec::new(),
-        folder: None,
-        elsewhere: false,
-        stand_in: false,
-    };
-    let program = Program {
-        session: "selftest".to_owned(),
-        process,
-        folder: String::new(),
-        front: None,
-        typed: None,
-        saved: None,
-        known: Vec::new(),
-        waits: Vec::new(),
-        drawn: false,
-        away: false,
-        parcel: None,
-    };
-    let host = module::host(module::configs(&module.manifest.allow, |_| None));
-    let start = Start { host, role: Role::Program(program), can: Vec::new() };
-    module.code.starts(&start).map_err(|why| anyhow::anyhow!("{why}"))
 }
 
 #[cfg(windows)]
@@ -113,7 +70,8 @@ mod unix {
     /// The main process of the test, for the deadline.
     static MAIN: AtomicI32 = AtomicI32::new(0);
 
-    pub fn session() -> anyhow::Result<()> {
+    /// `started` is when the whole test did.
+    pub fn session(started: Instant) -> anyhow::Result<()> {
         for folder in [paths::root(), paths::run(), paths::sockets()] {
             std::fs::create_dir_all(&folder)?;
             system::make_private(&folder)?;
@@ -136,7 +94,7 @@ mod unix {
                 env.into(),
             )
         };
-        deadline(paths::session_socket(&session));
+        deadline(paths::session_socket(&session), started);
         hold::start(&start).context("no holder")?;
         let _session = Holder(paths::session_socket(&session));
 
@@ -152,9 +110,9 @@ mod unix {
     }
 
     /// A test that hangs ends itself. A holder is a process of its own, so nobody else would.
-    fn deadline(socket: PathBuf) {
+    fn deadline(socket: PathBuf, started: Instant) {
         std::thread::spawn(move || {
-            std::thread::sleep(ALL);
+            std::thread::sleep(ALL.saturating_sub(started.elapsed()));
             drop(Holder(socket));
             let main = MAIN.load(Ordering::SeqCst);
             if main > 0 {

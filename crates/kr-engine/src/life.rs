@@ -44,9 +44,18 @@ pub struct Life {
     asks: Arc<Semaphore>,
 }
 
-#[derive(serde::Deserialize)]
-struct Number {
-    id: u64,
+/// The number of a request, what it is and the bytes behind it.
+pub fn asked(message: &[u8]) -> Result<(u64, Want, &[u8]), Wrong> {
+    #[derive(serde::Deserialize)]
+    struct Number {
+        id: u64,
+    }
+    // Its number first: a newer plugin may want something that we can't read.
+    let Some((Number { id }, tail)) = api::unpack::<Number>(message) else {
+        return Err(Wrong::Broke("it sent something that is no request".into()));
+    };
+    let want = api::unpack::<Request>(message).map_or(Want::Unknown, |(asked, _)| asked.want);
+    Ok((id, want, tail))
 }
 
 /// A request without an answer yet.
@@ -205,11 +214,7 @@ impl Life {
     }
 
     fn ask(&mut self, keeper: &mut Keeper, message: &[u8]) -> Result<(), Wrong> {
-        // Its number first: a newer plugin may want something that we can't read.
-        let Some((Number { id }, tail)) = api::unpack::<Number>(message) else {
-            return Err(Wrong::Broke("it sent something that is no request".into()));
-        };
-        let want = api::unpack::<Request>(message).map_or(Want::Unknown, |(asked, _)| asked.want);
+        let (id, want, tail) = asked(message)?;
         if let Want::Cancel { id } = want {
             match self.open.get_mut(&id) {
                 // They wait to be sent, whoever wants to hear of it.

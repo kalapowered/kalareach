@@ -83,10 +83,7 @@ async fn stand_in(
     let may = may(module, &place, &folder, &config);
     let host = Host { module: Arc::clone(module), about, config, asks };
     // One that went wrong knows nothing any more of what it started, so it doesn't start again.
-    let mut limits = Limits { again: &[], ..Limits::default() };
-    if let Some(memory) = module.manifest.allow.memory {
-        limits.memory = (memory.min(256) as usize) << 20;
-    }
+    let limits = Limits { again: &[], ..module.limits() };
     let runtime = Handle::current();
     let instance = Instance::new(&module.id, Arc::clone(&module.code), limits, may, runtime, host)
         .map_err(|why| why.to_string())?;
@@ -167,7 +164,7 @@ impl kr_engine::Host for Host {
 
     fn down(&self, down: Down) {
         if let Some(why) = &down.why {
-            module::went_wrong(&self.module, &why.to_string());
+            module::stumbled(&self.module, &why.to_string());
         }
         let why = down.why.map_or_else(|| "its plugin ended".to_owned(), |why| why.to_string());
         let _ = self.asks.send(Asks::Failed(why));

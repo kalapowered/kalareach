@@ -7,15 +7,13 @@ use super::{Follower, wants};
 use crate::link::files_folder;
 use crate::plugins::module;
 use crate::{paths, stand_in, system};
-use kr_engine::{Asked, Down, Instance, Level, Limits, May};
+use kr_engine::{Asked, Down, Instance, Level, May};
 use kr_plugin_api::{Event, On, Program, Role, Start, Want};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// The most memory that a manifest can ask for, in megabytes.
-const MEMORY: u32 = 256;
 /// Folders above the session's that are looked at.
 const ABOVE: usize = 32;
 
@@ -24,13 +22,9 @@ struct Host(Arc<Follower>);
 /// Starts the module for this process. None if the system has no thread left for it.
 pub fn start(follower: &Arc<Follower>) -> Option<Instance> {
     let module = &follower.module;
-    let mut limits = Limits::default();
-    if let Some(memory) = module.manifest.allow.memory {
-        limits.memory = (memory.min(MEMORY) as usize) << 20;
-    }
     let host = Host(Arc::clone(follower));
     let (code, runtime) = (Arc::clone(&module.code), follower.runtime.clone());
-    match Instance::new(&module.id, code, limits, may(follower), runtime, host) {
+    match Instance::new(&module.id, code, module.limits(), may(follower), runtime, host) {
         Ok(instance) => Some(instance),
         Err(error) => {
             tracing::warn!("the plugin {} didn't start: {error}", module.id);

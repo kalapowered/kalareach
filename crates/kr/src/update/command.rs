@@ -73,23 +73,19 @@ pub fn command(args: &[String]) -> ExitCode {
         .map_err(anyhow::Error::from)
         .and_then(|runtime| {
             runtime.block_on(async {
-                // New and changed plugins come between versions, whatever happens to the version.
-                // Under the updates' lock, so that two looks don't write over each other and
-                // nothing is written while KalaReach is taken off. Whoever has it looks too.
-                if let Ok(Some(_lock)) = versions::lock_updates()
-                    && let Err(error) = newest_plugins().await
-                    && details
-                {
-                    say(&format!("No new plugins: {error:#}"));
-                }
-                let first = install_newest().await?;
+                let no_plugins = |error: &anyhow::Error| {
+                    if details {
+                        say(&format!("No new plugins: {error:#}"));
+                    }
+                };
+                let first = install_newest(no_plugins).await?;
                 // A look in the background leaves it to whoever is at it.
                 if quiet || !matches!(first, Outcome::Busy) {
                     return Ok(first);
                 }
                 // The main process looks as it starts, so it may well be at it.
                 say("KalaReach is updating already. Waiting for it...");
-                wait_for_the_other().await
+                wait_for_the_other(no_plugins).await
             })
         });
     // Another process may have done it while this one waited.
@@ -146,16 +142,11 @@ pub fn command(args: &[String]) -> ExitCode {
     code
 }
 
-async fn newest_plugins() -> anyhow::Result<()> {
-    let client = crate::web::client()?;
-    crate::plugins::list::fetch(&client, state::load().channel()).await
-}
-
-async fn wait_for_the_other() -> anyhow::Result<Outcome> {
+async fn wait_for_the_other(no_plugins: impl Fn(&anyhow::Error)) -> anyhow::Result<Outcome> {
     let mut outcome = Outcome::Busy;
     for _ in 0..120 {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        outcome = install_newest().await?;
+        outcome = install_newest(&no_plugins).await?;
         if !matches!(outcome, Outcome::Busy) {
             break;
         }
