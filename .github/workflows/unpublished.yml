@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+# Runs the tests of a change that can't be public yet, such as the repair of a security hole, on the
+# machines that `check` uses. Its sources lie encrypted in a draft release, which shows itself only to
+# people who may write here. What it says is encrypted too, as the run's artifact. Started by hand.
+name: unpublished
+
+on:
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: 'Which jobs on which machines, such as [{"do": "test", "os": "macos-26-intel"}]'
+        required: true
+      sum:
+        description: The SHA-256 of sources.enc in the draft release
+        required: true
+
+permissions: {}
+
+jobs:
+  run:
+    name: ${{ matrix.do }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    # To see the draft.
+    permissions: { contents: write }
+    strategy:
+      fail-fast: false
+      matrix: { include: "${{ fromJSON(inputs.jobs) }}" }
+    steps:
+      - name: Get the sources
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ secrets.UNPUBLISHED_KEY }}
+          SUM: ${{ inputs.sum }}
+        run: |
+          cd "$RUNNER_TEMP"
+          gh release download unpublished --repo "$GITHUB_REPOSITORY" --pattern sources.enc
+          openssl dgst -sha256 -r sources.enc | grep -q "^$SUM "
+          mkdir unpublished
+          openssl enc -d -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -pass env:KEY -in sources.enc |
+            tar -xz -C unpublished
+      - name: Run it
+        timeout-minutes: 50
+        env: { JOB: "${{ matrix.do }}-${{ matrix.os }}" }
+        run: ${{ runner.temp }}/unpublished/${{ runner.os == 'Windows' && 'run.ps1' || 'run.sh' }}
+      - name: Encrypt what it said
+        if: always()
+        shell: bash
+        env: { KEY: "${{ secrets.UNPUBLISHED_KEY }}" }
+        run: |
+          cd "$RUNNER_TEMP"
+          gzip -c log | openssl enc -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -pass env:KEY -out log.enc
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.do }}-${{ matrix.os }}
+          path: ${{ runner.temp }}/log.enc
+          retention-days: 3
