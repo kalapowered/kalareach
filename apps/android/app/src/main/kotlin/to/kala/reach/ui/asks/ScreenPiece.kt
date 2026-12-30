@@ -128,10 +128,23 @@ private fun wordsAbove(rows: List<String>, headline: String): String {
 /** The marks that menus without numbers put before the choice that Enter takes. */
 private const val CURSORS = "❯›▶"
 
-/** A scroll through the question that reaches an end stops there: it must not pull the card away. */
-private val STAYS = object : NestedScrollConnection {
-    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource) = available
-    override suspend fun onPostFling(consumed: Velocity, available: Velocity) = available
+/**
+ * A scroll through the question that reaches an end stops there: it must not pull the card away. A
+ * drag on rows that don't move is the card's.
+ */
+private class Stays : NestedScrollConnection {
+    private var moved = false
+
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+        if (consumed.y != 0f) moved = true
+        return if (moved) available else Offset.Zero
+    }
+
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+        val kept = if (moved || consumed.y != 0f) available else Velocity.Zero
+        moved = false
+        return kept
+    }
 }
 
 /** A choice is taken by somebody who had all of the question before them. */
@@ -180,6 +193,7 @@ fun ScreenPiece(model: AppModel, open: OpenAsk, what: AskWhat.InTerminal, compac
     // A new picture has to rest like a new card: the tap may have been meant for the one before.
     val still = remember(open.id, what.seen, what.keys) { Still() }
     val down = rememberScrollState()
+    val stays = remember { Stays() }
     // The keys can change on the same picture: kr takes the yes away and leaves only Esc.
     val choices = remember(what.rows, what.keys) { menuChoices(what.rows, what.keys) }
     // With a numbered menu, the screen and the other keys wait until somebody wants them.
@@ -209,9 +223,9 @@ fun ScreenPiece(model: AppModel, open: OpenAsk, what: AskWhat.InTerminal, compac
             CodeBlock(Modifier.padding(top = Space.xs).fillMaxWidth().heightIn(max = room), scroll = false) {
                 ScreenRows(
                     shown, Type.monoSmall, kala.blockDim, follow,
-                    if (numbered) Modifier.nestedScroll(STAYS).verticalScroll(down) else {
+                    if (numbered) Modifier.nestedScroll(stays).verticalScroll(down) else {
                         Modifier.fadeTop(read.more).fadeBottom(read.scroll.canScrollForward)
-                            .nestedScroll(STAYS).verticalScroll(read.scroll).testTag("ask-rows")
+                            .nestedScroll(stays).verticalScroll(read.scroll).testTag("ask-rows")
                     },
                     mark = cursor, onMark = { read.cursor.value = it },
                 )
@@ -222,7 +236,7 @@ fun ScreenPiece(model: AppModel, open: OpenAsk, what: AskWhat.InTerminal, compac
             ScreenRows(
                 words.lines(), Type.secondary, kala.inkSecond, follow,
                 Modifier.padding(top = Space.xs).heightIn(max = 200.dp).fadeTop(read.more)
-                    .fadeBottom(read.scroll.canScrollForward).nestedScroll(STAYS).verticalScroll(read.scroll)
+                    .fadeBottom(read.scroll.canScrollForward).nestedScroll(stays).verticalScroll(read.scroll)
                     .testTag("ask-rows"),
                 color = kala.inkSecond,
             )

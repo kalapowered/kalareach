@@ -224,9 +224,9 @@ fun ConversationPane(
                 }
             }
             // A card taller than the room scrolls, so that the field below keeps its place. A new
-            // picture of a screen starts at its top again, where its question is.
-            val picture = (cards.firstOrNull()?.ask?.what as? AskWhat.InTerminal)?.seen
-            Column(Modifier.verticalScroll(key(inCard, picture) { rememberScrollState() })) {
+            // question of a screen starts at its top again. A moved cursor keeps the place.
+            val asked = (cards.firstOrNull()?.ask?.what as? AskWhat.InTerminal)?.let { it.text to it.keys }
+            Column(Modifier.verticalScroll(key(inCard, asked) { rememberScrollState() })) {
                 cards.firstOrNull()?.let { AskCard(model, it, cards.size, Modifier.padding(bottom = Space.xs)) }
             }
         }
