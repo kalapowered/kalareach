@@ -240,9 +240,22 @@ pub fn inside() -> bool {
     let told = std::env::var_os("KR_SESSION").is_some()
         && std::env::var_os("KR_TTY").is_some_and(|name| name == terminal);
     // Without the variables, the holders know which terminals are theirs.
-    told || holders().any(|mut holder| {
-        holder.info().is_ok_and(|info| std::ffi::OsStr::new(&info.tty) == terminal)
-    })
+    told || may_be_a_session()
+        && holders().any(|mut holder| {
+            holder.info().is_ok_and(|info| std::ffi::OsStr::new(&info.tty) == terminal)
+        })
+}
+
+/// A holder starts the first program of its terminal itself. Where something else did, there is no
+/// holder to ask, and asking all of them takes longer with every session.
+#[cfg(unix)]
+fn may_be_a_session() -> bool {
+    // SAFETY: takes no pointer.
+    let first = unsafe { libc::getsid(0) };
+    let by = u32::try_from(first).ok().and_then(kr_hold::parent);
+    let name = by.and_then(|pid| kr_hold::program(i32::try_from(pid).ok()?));
+    // Not to be seen counts as yes.
+    name.is_none_or(|name| name == "kr")
 }
 
 /// This console is a session already: the shell of a session is one of those that use it. A

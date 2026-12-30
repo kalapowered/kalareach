@@ -328,6 +328,14 @@ fn check(shell: &str) {
     assert_eq!(sessions.len(), 1, "{shell}");
     window.line("echo in=$KR_SESSION.");
     window.expect(&format!("in={}.", sessions[0]));
+    // A shell in the session that lost the variables, as after `sudo -s`, is in it all the same.
+    window.line(&format!("env -u KR_SESSION -u KR_TTY {shell} -i"));
+    window.expect("PS> ");
+    window.line("echo in''ner=$KR_SESSION.");
+    window.expect("inner=.");
+    assert_eq!(home.sessions().len(), 1, "{shell}");
+    window.line("exit");
+    window.expect("PS> ");
     // A terminal opens a new tab where its program is. That is in the shell's folder by the time
     // the terminal has the output that came after the cd.
     window.line("cd /usr/share && echo mo''ved");
