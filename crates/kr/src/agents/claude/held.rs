@@ -175,10 +175,14 @@ async fn take_back(
 /// Whether there is something for an Esc to end. At rest two of them open the list of what to go
 /// back to, so only a person's first may go where that isn't sure. What just began takes a moment
 /// to show.
-async fn has_work(screen: &Screen, me: &Follower, first: bool) -> bool {
+async fn has_work(screen: &Screen, me: &Follower, by: By, first: bool) -> bool {
     let until = Instant::now() + CLOSES;
     loop {
         let now = look(me).await;
+        // The person has said something meanwhile.
+        if by == By::Itself && !now.halted {
+            return false;
+        }
         let unsure = first && (!now.rests || !screen::input(&screen.rows()));
         if now.works || now.begun.is_some() || unsure {
             return true;
@@ -222,7 +226,9 @@ async fn after_esc(
         if (now.left > before.left || unasked) && since > BEGINS {
             return After::Again;
         }
-        if since > CLOSES && !now.works {
+        // What still waits may take longer to begin on a computer that is busy.
+        let calm = if now.queued.is_empty() { CLOSES } else { SLOW };
+        if since > calm && !now.works {
             return After::Rests;
         }
         // Not before the key has done something: the next one would come too late, and be one of
@@ -302,7 +308,7 @@ async fn stop_all(
         }
         // As a key it goes where the person sends it.
         let key = first && by == By::Key;
-        let after = match key || has_work(screen, me, first).await {
+        let after = match key || has_work(screen, me, by, first).await {
             false => After::Rests,
             true if !screen.type_in(cx, ESC).await? => break Stopped::Gone,
             true => after_esc(screen, me, over, &now, was.as_deref()).await,

@@ -56,6 +56,8 @@ const REST: Duration = Duration::from_millis(5100);
 const SETTLING: Duration = Duration::from_secs(20);
 /// A mode that stayed this long was chosen. Shift+Tab goes through others on its way round.
 const CHOSEN: Duration = Duration::from_secs(2);
+/// Two Esc within this time at rest open a list or empty the prompt.
+const AGAIN: Duration = Duration::from_secs(2);
 /// How much of the end of a long transcript is read when it is opened.
 pub(super) const TAIL: u64 = 4 * 1024 * 1024;
 /// How far back a conversation that is opened anew is read, at most.
@@ -357,6 +359,8 @@ pub struct Follow {
     pub(super) summarising: bool,
     /// While Stop is under way.
     taking: Option<Taking>,
+    /// When the last Stop left Claude Code at rest.
+    rested: Option<Instant>,
     /// The person stopped Claude Code and has said nothing since.
     pub(super) halted: bool,
     pub(super) stops: u64,
@@ -433,6 +437,7 @@ impl Follow {
             mode_since: Instant::now(),
             summarising: false,
             taking: None,
+            rested: None,
             halted: false,
             stops: 0,
             bypass: false,
@@ -1001,8 +1006,11 @@ impl Follow {
             _ if in_view => self.runs(),
             status => begun.is_some() || status == Some(true) && self.reading.turn,
         };
-        let silent = in_view && !self.summarising && !say::turns(&rows);
-        let rests = silent && (self.status() == Some(false) || !works && !half_typed(&rows));
+        let silent = !self.summarising && !say::turns(&rows);
+        let idle = self.status() == Some(false) && screen::input(&rows);
+        // Twice in a row, such as from two phones, a key that isn't sure to end anything is too much.
+        let just = self.rested.is_some_and(|at| at.elapsed() < AGAIN);
+        let rests = silent && (idle || in_view && !works && (just || !half_typed(&rows)));
         let unasked = self.reading.unasked;
         let left = self.taking.as_ref().map_or(0, |taking| taking.left);
         let queued = self.reading.waiting();
@@ -1017,17 +1025,20 @@ impl Follow {
     }
 
     /// Whether it says below its prompt that a turn runs. A subagent in the background is none.
-    /// With a half line in the prompt it doesn't say so, and only what it writes down tells, as
-    /// long as nothing else keeps it busy.
+    /// With a half line in the prompt it doesn't say so, and only what it writes down tells: a turn
+    /// that nobody asked for always gets its end there. A person's that is stopped before the
+    /// answer has none, and then work in the background keeps it busy too.
     pub(super) fn runs(&self) -> bool {
-        let rows = self.screen.rows();
-        let asked = self.reading.turn && !self.reading.answered && !self.reading.is_in_background();
-        say::turns(&rows) || half_typed(&rows) && asked && self.status() == Some(true)
+        let (rows, reading) = (self.screen.rows(), &self.reading);
+        let open = reading.turn && !reading.answered;
+        let sure = open && (reading.news || !reading.is_in_background());
+        say::turns(&rows) || half_typed(&rows) && sure && self.status() == Some(true)
     }
 
     /// Stop is done.
     fn took(&mut self, back: Back, rests: bool) {
         let Some(taking) = self.taking.take() else { return };
+        self.rested = rests.then(Instant::now);
         if rests {
             self.reading.turn = false;
             // What waited and began has ended that too.
