@@ -295,17 +295,22 @@ fn uses<'a>(
 /// The words of a line that begin its commands: in `cd shop && claude` both. What stands in
 /// quotes begins none.
 pub fn begins(line: &str) -> impl Iterator<Item = &str> {
-    let mut quote = None;
-    let ends = move |c: char| match quote {
-        Some(end) => {
-            quote = quote.filter(|_| c != end);
-            false
+    let (mut quote, mut last) = (None, ' ');
+    let ends = move |c: char| {
+        let before = std::mem::replace(&mut last, c);
+        match quote {
+            Some(end) => {
+                quote = quote.filter(|_| c != end);
+                false
+            }
+            // Behind a backslash it is a letter of a name. The other signs are not looked at that
+            // way: in PowerShell a folder can end in a backslash.
+            None if (c == '\'' || c == '"') && before != '\\' => {
+                quote = Some(c);
+                false
+            }
+            None => matches!(c, ';' | '|' | '&' | '(' | ')'),
         }
-        None if c == '\'' || c == '"' => {
-            quote = Some(c);
-            false
-        }
-        None => matches!(c, ';' | '|' | '&' | '(' | ')'),
     };
     line.split(ends).filter_map(|command| {
         command.split_whitespace().find(|word| !word.contains('=') && *word != "sudo")
@@ -351,6 +356,8 @@ mod tests {
         assert_eq!(begins("cd ~/shop && FOO=1 clc --model opus; date"), "cd clc date");
         assert_eq!(begins("(cd ~/shop && clc)"), "cd clc");
         assert_eq!(begins("claude 'Why does make && cc main.c fail?'; date"), "claude date");
+        assert_eq!(begins(r"cd ~/Sarah\'s\ shop && clc"), "cd clc");
+        assert_eq!(begins(r"cd C:\shop\; clc"), "cd clc");
     }
 
     fn summary(aliases: &[Alias]) -> Vec<(&str, &str, u32, bool)> {
