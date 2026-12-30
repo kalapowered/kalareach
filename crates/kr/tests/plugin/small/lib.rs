@@ -33,7 +33,11 @@ async fn start(started: Started) {
     }
     let before = saved.first().copied().unwrap_or_default();
     let text = format!("Small's plugin has started {before} times before.");
-    cx.put(format!("start-{}-{before}", cx.process().pid), What::Note { text, bad: false });
+    // A row of its own for each start, also for one that knows nothing of the others.
+    let rows = (0..).map(|row| format!("start-{}-{row}", cx.process().pid));
+    if let Some(row) = rows.into_iter().find(|row| !cx.has(row)) {
+        cx.put(row, What::Note { text, bad: false });
+    }
     let asks = saved.get(1) == Some(&1);
     cx.save(1, &[before + 1, asks.into()]);
     if asks {

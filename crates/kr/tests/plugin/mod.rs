@@ -648,16 +648,25 @@ async fn a_module_that_fails_too_often_is_left_alone() {
         talk.cancel(said);
         why
     };
-    for times in 0..5 {
+    let starts = || {
+        let items = shell.items().into_iter();
+        let notes = items.filter_map(|item| match item.what {
+            What::Note { text, .. } if text.starts_with("Small's plugin has started") => Some(text),
+            _ => None,
+        });
+        notes.collect::<Vec<_>>()
+    };
+    // What it saved may be what breaks it, so the last two begin without that.
+    for (life, times) in [0, 1, 2, 0, 1].into_iter().enumerate() {
         // It is started again later each time, at last after half a minute.
-        let note = format!("Small's plugin has started {times} times before.");
         let since = Instant::now();
-        let is = |item: &Item| matches!(&item.what, What::Note { text, .. } if *text == note);
-        while !shell.items().iter().any(is) {
-            assert!(since.elapsed() < Duration::from_secs(60), "{note}");
+        while starts().len() == life {
+            assert!(since.elapsed() < Duration::from_secs(60), "{life}: {:?}", starts());
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        if times < 4 {
+        let note = format!("Small's plugin has started {times} times before.");
+        assert_eq!(starts().last(), Some(&note));
+        if life < 4 {
             breaks().await;
         }
     }
