@@ -110,6 +110,20 @@ not_out_yet() {
     local at
     at=$(newest_of "$channel")
     newer "$version" "$at" || die "$channel is at $at already"
+    # What a newer set repaired would be broken again.
+    at=$(set_of "$channel")
+    [ "$plugins_serial" -ge "$at" ] || die "$channel has set $at of the plugins already, and this is set $plugins_serial"
+}
+
+# The number of the set of plugins in the version that a channel is at. 0 if there is none.
+set_of() { # channel
+    local code
+    code=$(curl -sS -o "$WORK/newest" -w '%{http_code}' "$downloads/$1.manifest") || die "couldn't reach $downloads"
+    case $code in
+        200) tail -n +2 "$WORK/newest" | jq -r '.plugins.serial // 0' ;;
+        404) echo 0 ;;
+        *) die "$downloads/$1.manifest answers $code" ;;
+    esac
 }
 
 newer() { # a b: a is a later version than b
