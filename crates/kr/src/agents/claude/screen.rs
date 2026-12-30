@@ -53,7 +53,8 @@ const DIALOGS: [Dialog; 20] = [
         text: "Claude Code asks whether you trust this folder.",
     },
     Dialog {
-        words: &["trustthisrepository"],
+        // Not `Trust this repository and your home folder?`, which a yes for one mustn't answer.
+        words: &["trustthisrepository?"],
         end: "esctocancel",
         asks: Some(&TRUST_ALL),
         text: "Claude Code asks whether you trust this repository.",
@@ -231,9 +232,11 @@ pub fn dialog(rows: &[String]) -> Option<&'static Dialog> {
     let screen = packed(rows);
     let drawn: Vec<&String> = rows.iter().filter(|row| !row.trim().is_empty()).collect();
     let last = packed_each(&drawn[drawn.len().saturating_sub(2)..]);
-    DIALOGS.iter().find(|dialog| {
+    let found = DIALOGS.iter().find(|dialog| {
         last.contains(dialog.end) && dialog.words.iter().all(|words| screen.contains(words))
-    })
+    });
+    // Without the name of what is trusted there is nothing to say yes to.
+    found.filter(|dialog| dialog.asks != Some(&TRUST_ALL) || repository(rows).is_some())
 }
 
 /// True on the first start's question about the theme.
@@ -763,6 +766,14 @@ mod tests {
         assert_eq!(dialog(&all).and_then(|dialog| dialog.asks), Some(&TRUST_ALL));
         assert_eq!(repository(&all).as_deref(), Some("/home/sam/projects/shop"));
         assert_eq!(trust_facts(&all), " Files there can run code without asking.");
+        // The screen begins below the name.
+        assert!(dialog(&all[5..]).is_none());
+        let home = rows(
+            " Trust this repository and your home folder?\n\n /home/sam\n\n Files here can run code \
+             without asking.\n\n \u{276f} No, exit\n   Yes, I trust this repository and my home \
+             folder\n\n enter to confirm \u{00b7} esc to cancel",
+        );
+        assert!(dialog(&home).is_none());
         assert!(dialog(&rows("❯ a prompt")).is_none());
         // As 2.1.358 draws them while a turn runs.
         let rule = "─".repeat(100);
