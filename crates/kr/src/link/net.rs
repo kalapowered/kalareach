@@ -19,7 +19,7 @@ use std::net::UdpSocket;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{Notify, watch};
-use tokio::task::AbortHandle;
+use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
 
 /// How long a computer must have slept before its connections are surely dead.
@@ -152,18 +152,25 @@ pub async fn keep(link: Link) {
         };
         relays.keep_to(&endpoint).await;
         net.endpoint.send_replace(Some(endpoint.clone()));
-        tokio::select! {
-            () = accept(&link, &endpoint) => {}
-            () = stale(&link, &endpoint, &mut direct, &mut relays, &mut tried) => {}
+        let reachable = tokio::select! {
+            () = accept(&link, &endpoint) => true,
+            reachable = stale(&link, &endpoint, &mut direct, &mut relays, &mut tried) => reachable,
             _ = stopped.wait_for(|stopped| *stopped) => return,
-        }
+        };
         net.endpoint.send_replace(None);
+        relays.stop_checking();
         for connection in link.inner.phones.connections() {
             connection.close(closed::RESTARTING.into(), b"");
         }
-        // Given a second and then dropped, which stops it at once: an old endpoint that lived on
-        // would connect to the relay again and take the new one's place there.
-        let _ = timeout(Duration::from_secs(1), endpoint.close()).await;
+        // An old endpoint that lived on would connect to the relay again and take the new one's
+        // place there. A close that is cut off half way leaves it living, so it runs to its end on
+        // a task of its own. After the network was away that end is most of a minute off, spent
+        // waiting for connections that are gone: then the endpoint is dropped instead, which stops
+        // it at once.
+        if reachable {
+            let closing = tokio::spawn(async move { endpoint.close().await });
+            let _ = timeout(Duration::from_secs(1), closing).await;
+        }
     }
 }
 
@@ -177,8 +184,13 @@ fn wanted(link: &Link) -> bool {
 }
 
 async fn accept(link: &Link, endpoint: &Endpoint) {
+    // Both go with this, so that nothing keeps an endpoint that was given up alive: the
+    // handshakes, and what listens for loss.
+    let mut running = JoinSet::new();
+    let (_given_up, current) = watch::channel(());
     let mut handshakes = VecDeque::new();
     while let Some(incoming) = endpoint.accept().await {
+        while running.try_join_next().is_some() {}
         handshakes.retain(|handshake: &AbortHandle| !handshake.is_finished());
         // With too many on the way the oldest makes way, so that handshakes that somebody starts
         // and never finishes can't keep a phone out.
@@ -187,15 +199,19 @@ async fn accept(link: &Link, endpoint: &Endpoint) {
         {
             oldest.abort();
         }
-        let (link, endpoint) = (link.clone(), endpoint.clone());
-        let handshake = tokio::spawn(async move {
+        let (link, endpoint, current) = (link.clone(), endpoint.clone(), current.clone());
+        let handshake = running.spawn(async move {
             let connection = timeout(Duration::from_secs(10), async { incoming.await }).await;
             let Ok(Ok(connection)) = connection else { return };
+            if connection.alpn() == ALPN {
+                let listening =
+                    listen_for_loss(link.clone(), endpoint, connection.clone(), current);
+                tokio::spawn(listening);
+            }
             // A task of its own, which making way for a handshake doesn't touch.
             tokio::spawn(async move {
                 if connection.alpn() == ALPN {
                     link.look_at_the_door(&connection.remote_id().to_string()).await;
-                    tokio::spawn(listen_for_loss(link.clone(), endpoint, connection.clone()));
                     stream::serve(link, connection).await;
                 } else if connection.alpn() == PAIR_ALPN {
                     link.inner.pairing.serve(&link, connection).await;
@@ -204,13 +220,20 @@ async fn accept(link: &Link, endpoint: &Endpoint) {
                 }
             });
         });
-        handshakes.push_back(handshake.abort_handle());
+        handshakes.push_back(handshake);
     }
 }
 
-/// Says when the relay that carries a phone's connection is gone.
-async fn listen_for_loss(link: Link, endpoint: Endpoint, connection: Connection) {
+/// Says when the relay that carries a phone's connection is gone, for as long as the endpoint
+/// that it came to is the one in use.
+async fn listen_for_loss(
+    link: Link,
+    endpoint: Endpoint,
+    connection: Connection,
+    mut current: watch::Receiver<()>,
+) {
     tokio::select! {
+        _ = current.changed() => {}
         _ = connection.closed() => {}
         lost = kr_net::lost_relay(&endpoint, &connection) => {
             link.inner.net.gone.send_replace(Some(lost));
@@ -224,14 +247,15 @@ fn may_go_direct(link: &Link) -> bool {
     !cfg!(target_os = "macos") || (!link.inner.phones.is_empty() && local::allowed() == Some(true))
 }
 
-/// Returns when this endpoint should give way to a new one.
+/// Returns when this endpoint should give way to a new one, and says whether what is connected to
+/// it can still be reached.
 async fn stale(
     link: &Link,
     endpoint: &Endpoint,
     direct: &mut bool,
     relays: &mut Relays,
     tried: &mut Option<Instant>,
-) {
+) -> bool {
     let mut tick = interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let (mut mono, mut wall) = (Instant::now(), SystemTime::now());
@@ -260,12 +284,12 @@ async fn stale(
         if wanted(link) {
             used = Instant::now();
         } else if used.elapsed() >= IDLE {
-            return;
+            return true;
         }
         if slept > ASLEEP {
             tracing::info!("the computer slept, connecting afresh");
             link.inner.account.look_soon();
-            return;
+            return false;
         }
         // A new endpoint would cut off a phone that is being paired or joined.
         if link.inner.pairing.is_open() || link.inner.account.is_busy() {
@@ -279,14 +303,14 @@ async fn stale(
                 if may_go_direct(link) {
                     *direct = true;
                     tracing::info!("phones may now come straight to this computer");
-                    return;
+                    return true;
                 }
             } else if local::allowed() != Some(false) {
                 refused = None;
             } else if refused.get_or_insert_with(Instant::now).elapsed() >= STAYS {
                 *direct = false;
                 tracing::info!("this computer may not use its network, so phones come by relay");
-                return;
+                return true;
             }
         }
         if relays.back(endpoint).await {
@@ -323,7 +347,7 @@ async fn stale(
         {
             tracing::info!("the relay is back in reach, connecting afresh");
             *tried = Some(Instant::now());
-            return;
+            return false;
         }
     }
 }

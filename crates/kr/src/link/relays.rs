@@ -92,7 +92,8 @@ impl Relays {
         Some(true)
     }
 
-    fn stop_checking(&mut self) {
+    /// Lets go of what is being asked, and of the endpoint that it is asked over.
+    pub(super) fn stop_checking(&mut self) {
         if let Some(check) = self.checking.take() {
             check.abort();
         }
