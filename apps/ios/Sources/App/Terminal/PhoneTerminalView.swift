@@ -51,9 +51,12 @@ final class PhoneTerminalView: TerminalView, UIGestureRecognizerDelegate {
         case .keyboardDeleteOrBackspace: return [escape, held.contains(.control) ? 0x08 : 0x7F]
         case .keyboardReturnOrEnter: return [escape, 0x0D]
         // SwiftTerm sends the word keys itself, and repeats them while held, except with the longer
-        // codes, where it drops Option.
+        // codes, where it drops Option from every arrow. Codex takes a queued message back with
+        // Option and the up arrow.
         case .keyboardLeftArrow where longerCodes: return [escape, UInt8(ascii: "b")]
         case .keyboardRightArrow where longerCodes: return [escape, UInt8(ascii: "f")]
+        case .keyboardUpArrow where longerCodes: return Array("\u{1B}[1;3A".utf8)
+        case .keyboardDownArrow where longerCodes: return Array("\u{1B}[1;3B".utf8)
         default: break
         }
         // Letters, digits and signs.
