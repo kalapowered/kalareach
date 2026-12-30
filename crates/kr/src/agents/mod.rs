@@ -134,6 +134,10 @@ impl Front {
             Front::Screen(screen) => screen.say(cx, text, files, when).await,
             Front::OpenCode(opencode) => opencode.say(cx, text, files, when).await,
         };
+        // An app that says nothing about a refused message still shows the screen.
+        if let Got::No { failure } = &got {
+            cx.say_on_screen(&failure.text);
+        }
         // Whoever asked may be gone, and that is fine.
         let _ = done.send(got);
     }

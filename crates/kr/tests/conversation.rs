@@ -472,6 +472,16 @@ async fn a_shell_without_marks_shows_its_screen() {
         (says && screen.status.contains("setup on the computer")).then_some(())
     })
     .await;
+    // An app that says nothing about a refused message still shows why on the screen.
+    *shell.phone.refused.lock().unwrap() = Some(Vec::new());
+    std::fs::write(machine.home.join("note"), "x\n").unwrap();
+    let file = shell.upload(&machine.home.join("note"), "note.txt").await;
+    shell.say("what is this", vec![file]);
+    wait("the reason on the screen", || {
+        let screen = shell.phone.screen.lock().unwrap().clone()?;
+        screen.status.starts_with("Put the file's name in [brackets]").then_some(())
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

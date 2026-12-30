@@ -160,6 +160,14 @@ impl Cx {
         Cx { hub, session, hold, to: None, reopen: Arc::default() }
     }
 
+    /// Puts a line under the screen that a phone shows, if it shows one.
+    pub fn say_on_screen(&self, text: &str) {
+        if let Some(mut screen) = self.hub.screen(&self.session) {
+            screen.status = text.to_owned();
+            self.screen(screen);
+        }
+    }
+
     pub fn reopen_at_prompt(&self, reopen: Reopen) {
         *self.reopens() = Some(reopen);
     }
@@ -965,10 +973,7 @@ impl Task {
     /// the screen, which may be all that an app shows.
     fn tell_unsent(&self) {
         let text = "Not sent: a password is asked for here. Type it in Terminal.";
-        if let Some(mut screen) = self.cx.hub.screen(&self.cx.session) {
-            screen.status = text.to_owned();
-            self.cx.screen(screen);
-        }
+        self.cx.say_on_screen(text);
         let note = What::Note { text: text.to_owned(), bad: true };
         self.cx.put(format!("unsent-{}", now()), note);
     }
