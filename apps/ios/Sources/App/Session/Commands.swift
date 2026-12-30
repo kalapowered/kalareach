@@ -20,6 +20,8 @@ final class Commands {
     var fill = ""
     /// The program in front when the line was asked for. It is the one the line is for.
     @ObservationIgnored private var fillingFor: UInt64?
+    /// A line that the computer refused, kept for the next try of its command.
+    @ObservationIgnored private var refused: (command: String, line: String)?
 
     @ObservationIgnored private let model: AppModel
 
@@ -53,7 +55,7 @@ final class Commands {
         var front = model.session(ref)?.front ?? model.conversation(ref).session?.front
         if case .fill = command.does {
             guard value != nil else {
-                fill = ""
+                fill = refused?.command == command.id ? refused?.line ?? "" : ""
                 fillingFor = front
                 filling = command
                 return
@@ -81,10 +83,12 @@ final class Commands {
                 try? await Task.sleep(until: tapped + .seconds(1))
                 // What was said about one that failed is over.
                 model.problem = nil
+                if self.refused?.command == command.id { self.refused = nil }
                 self.reload()
                 self.taken += 1
             } catch {
                 model.problem = Trouble.words(error)
+                if case .fill = command.does, let value { self.refused = (command.id, value) }
             }
             self.free(tap)
         }
