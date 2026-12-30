@@ -140,7 +140,8 @@ final class PasteTextView: UITextView {
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-        if action == #selector(paste(_:)), UIPasteboard.general.hasImages { return true }
+        // What isn't text attaches. Counted only: a look at what it is may bring up iOS's question.
+        if action == #selector(paste(_:)), UIPasteboard.general.numberOfItems > 0 { return true }
         return super.canPerformAction(action, withSender: sender)
     }
 
