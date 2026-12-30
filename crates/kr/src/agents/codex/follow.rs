@@ -1011,6 +1011,10 @@ impl Follow {
                         again when it says it is done.";
             let what = What::Note { text: text.to_owned(), bad: false };
             self.cx.put(self.shared.message_id(), what);
+            // No conversation comes of this one: the phones are given its screen, which shows the
+            // update, instead of waiting for Codex to start.
+            let (cx, group) = (self.cx.clone(), self.group);
+            tokio::spawn(async move { cx.unconnected(group).await });
         }
     }
 

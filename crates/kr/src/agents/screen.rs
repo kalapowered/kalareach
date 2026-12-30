@@ -31,6 +31,7 @@ const OPENS: Duration = Duration::from_secs(4);
 enum CodexNow {
     /// Starting, or something other than its box for a message is up.
     Asks,
+    Updates,
     Works,
     Rests,
 }
@@ -44,6 +45,9 @@ impl CodexNow {
                  again.",
             ),
             CodexNow::Works => Some("Codex is working. Send this when it is done."),
+            CodexNow::Updates => {
+                Some("Codex is updating itself. Start it again when it says it is done.")
+            }
             CodexNow::Rests => None,
         }
     }
@@ -388,7 +392,9 @@ impl Screen {
     /// Before its box is there, or while it works, Enter may answer what a person has to.
     fn codex_at(&self, view: &View) -> CodexNow {
         let rows = view.text_rows();
-        if !self.codex_up || !codex::menus::takes_words(&rows, view.cursor_shown()) {
+        if codex::menus::updating(&rows) {
+            CodexNow::Updates
+        } else if !self.codex_up || !codex::menus::takes_words(&rows, view.cursor_shown()) {
             CodexNow::Asks
         } else if codex::menus::works(&rows, view.title()) {
             CodexNow::Works
