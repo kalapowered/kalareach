@@ -1,8 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 #
-# A newer plugin reaches an installed kr through the signed list, without a new kr, and starts the
-# shell of the next window. Lists that must change nothing: signed by another key, with a damaged
+# A newer plugin reaches an installed kr through the signed list, without a new kr, and answers for
+# its shell from then on. Lists that must change nothing: signed by another key, with a damaged
 # module, with a lower number, with a module for a newer kr, or with one that doesn't work. A module
 # that fails later gives way to the one in kr. And the list goes on under the next kr, until one comes
 # that has newer plugins itself.
@@ -78,10 +78,11 @@ PY
 }
 mkdir -p dl
 modules ours
-bash_answers 'let mut answer = answer(call); if let Answer::Launch(launch) = &mut answer { launch.env.insert("PLUGIN".to_owned(), "newer".to_owned()); } answer'
+bash_answers 'let again = matches!(call, Call::ReadAgain { .. }); match answer(call) { Answer::Text { text } if again => Answer::Text { text: text + " # newer" }, other => other }'
 modules newer
 mv lib.rs plugins/bash/src/lib.rs
-bash_answers 'assert!(!matches!(&call, Call::Launch { session, .. } if session != "selftest"), "as this test wants"); answer(call)'
+# Nothing asks this before it is in use.
+bash_answers 'assert!(!matches!(call, Call::ReadAgain { .. }), "as this test wants"); answer(call)'
 modules failing
 mv lib.rs plugins/bash/src/lib.rs
 bash_answers 'assert!(!matches!(call, Call::Launch { .. }), "as this test wants"); answer(call)'
@@ -115,7 +116,7 @@ for set in ours newer failing; do
 done
 # One that doesn't work can't be packed, so the list with it is made of another one.
 if KR_HOME=\$PWD/home ./kr plugins pack broken dl >/dev/null 2>said; then echo "FAILED: it packs a broken plugin"; exit 1; fi
-grep -q "bash.wasm: .*as this test wants" said || { cat said; exit 1; }
+grep -q "^bash.wasm: " said && grep -q "as this test wants" said || { cat said; exit 1; }
 python3 - <<'PY'
 import gzip, hashlib, json
 list, module = json.load(open("failing.list")), open("broken/bash.wasm", "rb").read()
@@ -157,34 +158,32 @@ comes_to_use() {
     for _ in \$(seq 30); do [ "\$(in_use)" != "\$(hash_in "\$1")" ] || return 0; sleep 1; done
     uses "\$1" "\$2"
 }
-# What the plugin told the shell of a new window. The main process looks for a new list once a minute.
-told() {
-    id=\$(in_box "cd /root && \$kr new --shell /bin/bash")
-    in_box "(sleep 2; printf 'echo told-\"[\\\$PLUGIN]\"\r'; sleep 2) | timeout 5 script -qfec '\$kr window \$id' /tmp/seen >/dev/null 2>&1; tr -d '\r' </tmp/seen" |
-        grep -ao 'told-\[[a-z]*\]' | tail -1
+# What setup says to type in a bash that was open before: its plugin writes that.
+says() { # what stands behind it
+    said=\$(in_box "bash -c 'KR_FROM=\\\$\\\$ \$kr setup; true'" | sed -n 's/^ *source //p')
+    [ "\$said" = "~/.bashrc\$1" ] || fail "it says to type '\$said', not '~/.bashrc\$1'"
 }
-starts_with() { # what
-    for _ in \$(seq 16); do
-        said=\$(told)
-        [ "\$said" != "told-[\$1]" ] || return 0
-        sleep 1
-    done
-    fail "a new window was told \${said:-nothing}, not [\$1]"
+a_window_opens() {
+    id=\$(in_box "cd /root && \$kr new --shell /bin/bash")
+    in_box "(sleep 2; printf 'echo it-\"works\"\r'; sleep 2) | timeout 5 script -qfec '\$kr window \$id' /tmp/seen >/dev/null 2>&1; grep -aq it-works /tmp/seen" ||
+        fail "a new window doesn't work"
 }
 
 say "Installing"
 in_box "cd /root && cp /kr kr && ./kr setup --test >/dev/null && rm kr"
 uses ours "after setup"
-starts_with ''
-echo "  bash is started by the plugin in kr"
+says ''
+a_window_opens
+echo "  the plugin in kr answers for bash"
 
 say "A newer plugin"
 offer newer 10
 in_box "\$kr update --details" >said || { cat said; fail "kr update"; }
 uses newer "after kr update"
 [ "\$(in_box 'ls /root/.kalareach/modules/*.wasm | wc -l')" = 1 ] || fail "it fetched more than the one that changed"
-starts_with newer
-echo "  bash is started by the newer one, without a new kr"
+says ' # newer'
+a_window_opens
+echo "  the newer one answers for bash, without a new kr"
 
 say "Lists that change nothing"
 unchanged() { in_box "\$kr update" >said 2>&1 || true; uses newer "\$1"; echo "  \$1"; }
@@ -215,14 +214,15 @@ say "A plugin that fails"
 offer failing 24
 in_box "\$kr update" >/dev/null
 uses failing "after kr update"
-starts_with ''
+says ''
 uses ours "after it failed"
+a_window_opens
 in_box "timeout 70 sh -c 'until grep -q \"a newer plugin is left out, bash: .*as this test wants\" /root/.kalareach/kr.log; do sleep 1; done'" ||
     fail "the log doesn't say it"
-echo "  the shell starts all the same, by the one in kr"
+echo "  the one in kr answers in its place"
 offer newer 25
 in_box "\$kr update" >/dev/null
-starts_with newer
+says ' # newer'
 uses newer "after a better one came"
 echo "  and the next one on the list counts again"
 
@@ -232,13 +232,13 @@ sign 0.1.90002.body dl/test.manifest
 in_box "\$kr update" >/dev/null
 is_at 0.1.90002
 comes_to_use newer "after the update of kr"
-starts_with newer
+says ' # newer'
 echo "  with older plugins: it goes on with those of the list"
 sign 0.1.90003.body dl/test.manifest
 in_box "\$kr update" >/dev/null
 is_at 0.1.90003
 uses ours "after an update to a kr with newer plugins"
-starts_with ''
+says ''
 echo "  with newer plugins: they are in use"
 
 in_box "\$kr uninstall --yes >/dev/null && ! test -e /root/.kalareach" || fail "uninstall left something"
