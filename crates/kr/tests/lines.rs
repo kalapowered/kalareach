@@ -487,15 +487,12 @@ fn replace_main(home: &Home, shell: &str) -> Child {
 /// replaced in the middle of a loop.
 fn a_closed_window_keeps_what_the_shell_itself_runs(shell: &str) {
     let home = Home::new(shell);
-    let forever = match shell.ends_with("fish") {
-        true => "echo go''ing; while true; end",
-        false => "echo go''ing; while :; do :; done",
-    };
-    // Stops the loop and waits for the prompt, which says that it is over.
-    let stop = |window: &mut Window| {
-        window.master.write_all(b"\x03").unwrap();
-        window.line("echo sto''pped");
-        window.expect("stopped");
+    // The second goes on until there is a file of this name.
+    let (forever, until_told) = match shell.ends_with("fish") {
+        true => ("echo go''ing; while true; end", "echo go''ing; while not test -e over; end"),
+        false => {
+            ("echo go''ing; while :; do :; done", "echo go''ing; while ! [ -e over ]; do :; done")
+        }
     };
 
     let (mut looping, loops) = joined(&home, shell);
@@ -511,19 +508,22 @@ fn a_closed_window_keeps_what_the_shell_itself_runs(shell: &str) {
     after.line("sleep 6; echo do''ne");
     after.expect("done");
     let (mut broken, stopped) = joined(&home, shell);
-    broken.line(forever);
+    // A program, which says itself that it is in front. The shells can miss a Ctrl+C in a loop.
+    broken.line("sh -c 'echo go\"\"ing; exec sleep 600'");
     broken.expect("going");
-    stop(&mut broken);
+    broken.master.write_all(b"\x03").unwrap();
+    broken.expect("PS> ");
     let (mut across, crosses) = joined(&home, shell);
     across.line(forever);
     across.expect("going");
     let (mut over, finishes) = joined(&home, shell);
-    over.line(forever);
+    over.line(until_told);
     over.expect("going");
 
     let mut main = replace_main(&home, shell);
     // Ends under the new main process what began under the old one.
-    stop(&mut over);
+    fs::write(home.0.join("over"), "").unwrap();
+    over.expect("PS> ");
     std::thread::sleep(Duration::from_secs(2));
     for window in [looping, reading, resting, after, broken, across, over] {
         window.hang_up();
