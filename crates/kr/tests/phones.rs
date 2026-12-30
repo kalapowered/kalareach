@@ -11,9 +11,10 @@ use kr_net::iroh::{Endpoint, EndpointId, SecretKey};
 use kr_net::{About, Frames, PairError, closed_with, send, send_term};
 use kr_wire::term::Term;
 use kr_wire::{
-    Call, Door, Event, Got, Hello, Open, Opened, Removal, Request, TermSize, Why, closed,
+    Answer, Call, Door, Event, Got, Hello, Open, Opened, Removal, Request, TermSize, Why, closed,
 };
-use machine::{Machine, SOON, read};
+use machine::{Machine, SOON, Socket, read, write};
+use serde_json::json;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
@@ -407,6 +408,73 @@ async fn a_request_with_a_key_is_done_once_also_after_a_restart() {
     let mut control = phone.control().await;
     assert!(matches!(control.call(Some("k1"), rename("One")).await, Got::Done));
     assert_eq!(phone.control().await.name, "Two");
+}
+
+/// An agent whose question waits over a restart asks again a moment after the new main process is
+/// there. An answer that comes before it waits for that, unless the phone hangs up meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_that_is_there_before_its_question_is_waits_for_it() {
+    let mut machine = Machine::start();
+    let phone = Phone::pair(Phone::endpoint().await, &machine).await;
+    let mut control = phone.control().await;
+    let session = control.start_session(&mut machine).await;
+    // What `kr hook` says for Claude Code, also when it has to connect again.
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+    let asks = |machine: &Machine, id: &str| {
+        let event = json!({ "hook_event_name": "PermissionRequest", "tool_name": "Bash",
+            "tool_input": { "command": "touch one" }, "tool_use_id": id, "session_id": "s" });
+        let about = json!({ "id": id, "name": "PermissionRequest", "pid": std::process::id(),
+                            "since": since, "waits": true });
+        let mut hook = machine.socket();
+        write(
+            &mut hook,
+            &json!({ "to": "hook", "agent": "claude", "session": session, "id": id,
+                                  "event": event, "about": about }),
+        );
+        hook
+    };
+    async fn asked(control: &mut Control) -> String {
+        loop {
+            let event = timeout(SOON, control.from.next()).await.unwrap().unwrap().unwrap();
+            if let Event::Ask { ask } = event {
+                return ask.id;
+            }
+        }
+    }
+    let said = |hook: &mut Socket| {
+        let answer = read(hook).expect("an answer").to_string();
+        write(hook, &json!({ "to": "printed" }));
+        answer
+    };
+    let allow =
+        |ask: &str| Call::Answer { ask: ask.into(), answer: Answer::Allow { always: None } };
+
+    let first = asks(&machine, "one");
+    let ask = asked(&mut control).await;
+    machine.restart();
+    drop(first);
+    let mut control = phone.control().await;
+    control.ask(Some("allow one"), None, allow(&ask)).await;
+    assert!(timeout(Duration::from_secs(1), control.reply()).await.is_err(), "it waits");
+    let mut again = asks(&machine, "one");
+    assert!(said(&mut again).contains(r#""behavior":"allow""#));
+    assert_eq!(control.reply().await, Got::Done);
+
+    let second = asks(&machine, "two");
+    let ask = asked(&mut control).await;
+    machine.restart();
+    drop(second);
+    let mut control = phone.control().await;
+    control.ask(Some("allow two"), None, allow(&ask)).await;
+    assert!(timeout(Duration::from_secs(1), control.reply()).await.is_err(), "it waits");
+    control.connection.close(0u32.into(), b"");
+    let mut control = phone.control().await;
+    let mut again = asks(&machine, "two");
+    assert_eq!(asked(&mut control).await, ask);
+    let deny = Call::Answer { ask, answer: Answer::Deny { say: None } };
+    control.ask(Some("deny two"), None, deny).await;
+    assert!(said(&mut again).contains(r#""behavior":"deny""#));
+    assert_eq!(control.reply().await, Got::Done);
 }
 
 /// A command that prints `Mark-<tag>2`, which the typed line doesn't hold, and Enter.

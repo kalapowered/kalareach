@@ -125,9 +125,18 @@ pub async fn run(
                     typing.send((id, key, times, call, seat)).is_ok()
                 } else {
                     let (link, caller, out) = (link.clone(), caller.clone(), out.clone());
-                    let others = others.clone();
+                    let (others, connection) = (others.clone(), connection.clone());
                     tokio::spawn(async move {
                         let _seat = seat;
+                        // Right after a start the question may not be back yet. Nothing has begun
+                        // while this waits: a phone that hangs up allows nothing later.
+                        if let Call::Answer { ask, .. } = &call {
+                            tokio::select! {
+                                biased;
+                                _ = connection.closed() => return,
+                                () = link.inner.hub.asked_again(ask) => {}
+                            }
+                        }
                         let Ok(_permit) = others.acquire_owned().await else { return };
                         // It may have been taken off while this waited.
                         if !link.inner.phones.allows(&caller) {

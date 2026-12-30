@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot};
-use tokio::time::timeout;
+use tokio::time::{timeout, timeout_at};
 
 /// The most of a command or a change that an ask carries: what a person can still look through.
 const MOST: usize = 256 * 1024;
@@ -84,6 +84,9 @@ fn bound(what: &mut AskWhat) -> bool {
 /// How long the agent has to take an answer before the phone hears that it didn't work. Longer than
 /// an agent's own wait for its hook, so that a phone never hears "no" about what still goes through.
 const TAKE: Duration = Duration::from_secs(16);
+/// How long after its start the main process waits for an ask that it doesn't know. Whoever asked
+/// the one before asks again within a few seconds, under the same id.
+const AGAIN: Duration = Duration::from_secs(10);
 
 /// An answer. Call [`Reply::taken`] when the agent really has it.
 pub struct Reply {
@@ -161,6 +164,10 @@ impl Asks {
             .map(|open| &open.ask)
             .filter(|ask| ask.session == session)
             .min_by_key(|ask| ask.since)
+    }
+
+    fn knows(&self, id: &str) -> bool {
+        self.open.contains_key(id) || self.over.iter().any(|over| over.ask == id)
     }
 
     pub fn open(&self) -> Vec<Ask> {
@@ -340,6 +347,20 @@ impl Hub {
         self.send(Event::AskOver { ask: id.to_owned(), over: how });
         drop(state);
         self.update(&open.ask.session, |_| {});
+    }
+
+    /// Returns once this ask is known, or won't be any more.
+    pub async fn asked_again(&self, id: &str) {
+        let mut changes = self.changes.subscribe();
+        let known = async {
+            while !self.state().asks.knows(id) {
+                // Too many changes to read them all are changes too.
+                if let Err(broadcast::error::RecvError::Closed) = changes.recv().await {
+                    return;
+                }
+            }
+        };
+        let _ = timeout_at(self.since + AGAIN, known).await;
     }
 
     pub(super) async fn answer(&self, who: &Who, id: &str, answer: Answer) -> Got {
