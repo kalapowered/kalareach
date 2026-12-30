@@ -9,10 +9,9 @@ use crate::hold::{Client, Closed};
 use kr_wire::{SessionState, TermSize};
 use serde::{Deserialize, Serialize};
 
-const NAME: &str = "session";
-/// Where a version before plugins keeps the same. It stays as it is, for the way back to that one.
-// Remove this once no such version is updated any more.
-const BEFORE: &str = "kr";
+/// A version from before plugins reads and writes the same. It skips what it doesn't know, so an
+/// update that is taken back goes on from here and not from what was before it.
+const NAME: &str = "kr";
 /// The messages that were on their way to an agent. By itself, because it is kept before each one
 /// is sent, and because it is never left out for want of room.
 const SENT: &str = "sent";
@@ -46,27 +45,12 @@ pub async fn keep_sent(cx: &Cx) -> bool {
 
 /// Keeps the state of the session. False if the holder has no room for it.
 pub async fn keep(hold: &Client, blob: Vec<u8>) -> bool {
-    let kept = hold.stash(NAME, blob.clone()).await;
-    if !matches!(kept, Ok(false)) {
-        return kept.is_ok();
-    }
-    // What an earlier version left there is worth less than this.
-    let _ = hold.stash(BEFORE, Vec::new()).await;
     hold.stash(NAME, blob).await.is_ok_and(|kept| kept)
 }
 
-/// The newest state of the session that a main process left.
+/// The state of the session that the last main process left.
 pub async fn kept(hold: &Client) -> Result<Option<Unpacked>, Closed> {
-    let mut newest: Option<Unpacked> = None;
-    for name in [NAME, BEFORE] {
-        let blob = hold.stashed(name).await?;
-        if let Some(found) = blob.and_then(|blob| unpack(&blob))
-            && newest.as_ref().is_none_or(|newest| newest.offset < found.offset)
-        {
-            newest = Some(found);
-        }
-    }
-    Ok(newest)
+    Ok(hold.stashed(NAME).await?.and_then(|blob| unpack(&blob)))
 }
 
 pub async fn sent(hold: &Client) -> Vec<String> {
