@@ -215,8 +215,8 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
         }.collect { if (it) read = true }
     }
 
-    // The file of a change that is inside the session's folder: its path from there says it all.
-    val inside = diff?.let { insideFolder(what.detail, open.ask.folder, open.machine.os == Os.WINDOWS) }
+    // The file of a change that is inside the session's folder is named from that folder on.
+    val inside = diff?.let { fromFolder(what.detail, open.ask.folder, open.machine.home, open.machine.os == Os.WINDOWS) }
     if (inside != null) {
         Box(Modifier.padding(vertical = Space.xs).heightIn(max = if (compact) 128.dp else 200.dp).verticalScroll(detail)) {
             Text(inside, style = Type.mono, color = p.ink)
@@ -300,7 +300,7 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
     val done = answering?.state == Answering.State.Done
     // A screen reader says what each answer is for: it reads a button without what stands above it.
     // Only what can be said in full is said, so that nobody allows the start of something.
-    val said = what.detail.trim()
+    val said = (inside ?: what.detail).trim()
         .takeIf { it.isNotEmpty() && it.length <= 120 && '\n' !in it && what.title != PLAN }
     // The words alone don't tell an edit from a write over, or what runs outside the sandbox.
     val subject = if (said == null) what.title else "${what.title}: $said"
@@ -353,15 +353,20 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
 /** What the computer calls a request to start on a plan. */
 internal const val PLAN = "Start on this plan"
 
-/** [path] as seen from [folder], or null when it is not inside it. */
-internal fun insideFolder(path: String, folder: String, windows: Boolean): String? {
+/**
+ * A file inside [folder] as the notification names it: from that folder's name on, or from "~" where
+ * the folder is the home folder. Null for anything else, which stays as it came.
+ */
+internal fun fromFolder(path: String, folder: String, home: String, windows: Boolean): String? {
     // On Linux and macOS a "\" is part of a name: "shop\config" is beside "shop", not inside it.
     val separators = if (windows) charArrayOf('/', '\\') else charArrayOf('/')
     val top = folder.trimEnd(*separators)
     // More than one line says more than a path, so it stays as it came.
     if ('\n' in path) return null
     if (top.isEmpty() || !path.startsWith(top) || path.getOrNull(top.length)?.let { it in separators } != true) return null
-    return path.substring(top.length + 1).ifEmpty { null }
+    val rest = path.substring(top.length + 1).ifEmpty { return null }
+    val name = if (top == home.trimEnd(*separators)) "~" else top.substring(top.lastIndexOfAny(separators) + 1)
+    return name + path[top.length] + rest
 }
 
 /** Whether the end of what scrolls has been laid out in view. */
