@@ -1575,6 +1575,40 @@ fn an_answer_stands_below_its_message_however_quick_it_is() {
     assert_eq!(texts(), all);
 }
 
+/// The transcript can have a short reply before its hook has told of it. The next one with the same
+/// words is another.
+#[test]
+fn a_reply_with_the_words_of_the_one_before_shows_once() {
+    let (claude, _main) = StandIn::start("same-words", &[]);
+    let texts = || {
+        let texts = claude.shown().into_iter().filter_map(|item| {
+            Some(item["what"]["text"].as_str().filter(|text| text.len() < 3)?.to_owned())
+        });
+        texts.collect::<Vec<_>>()
+    };
+    let told = |id: &str| {
+        claude.hook(json!({ "hook_event_name": "MessageDisplay", "message_id": id, "index": 0,
+                            "delta": "OK", "final": true }));
+        // This hook doesn't wait until kr has it.
+        std::thread::sleep(Duration::from_millis(300));
+    };
+    let ends = || {
+        claude.hook(json!({ "hook_event_name": "Stop", "last_assistant_message": "OK" }));
+    };
+    claude.hook(json!({ "hook_event_name": "UserPromptSubmit", "prompt": "Q1" }));
+    claude.write(&[asked("u1", "Q1"), wrote("a1", "OK")]);
+    until("the first is there", || texts() == ["Q1", "OK"]);
+    told("m1");
+    ends();
+    claude.hook(json!({ "hook_event_name": "UserPromptSubmit", "prompt": "Q2" }));
+    told("m2");
+    claude.write(&[asked("u2", "Q2"), wrote("a2", "OK")]);
+    ends();
+    until("the second is there", || texts().len() > 3);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(texts(), ["Q1", "OK", "Q2", "OK"]);
+}
+
 /// Where Claude Code was started and by which words can both differ from what the shell says.
 #[test]
 fn what_opens_a_conversation_again_is_noted_as_it_was_started() {

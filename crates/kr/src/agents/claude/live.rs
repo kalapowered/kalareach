@@ -65,6 +65,9 @@ impl Live {
         message.writing &= !message.whole;
         let text = message.text();
         let told = self.told.iter().any(|told| told.starts_with(&text));
+        // Its item is there under another id. Left open, it would be taken for a later message with
+        // the same words, and that one would show twice.
+        message.done |= told && message.whole;
         (!message.done && !told && !text.is_empty()).then(|| message.item())
     }
 
@@ -114,6 +117,10 @@ impl Live {
 
     /// The turn is over, so nothing is being written any more.
     pub fn stop(&mut self) -> Vec<(String, What)> {
+        for message in self.messages.iter_mut().filter(|message| !message.done) {
+            let text = message.text();
+            message.done = !text.is_empty() && self.told.iter().any(|told| told.starts_with(&text));
+        }
         let writing = self.messages.iter_mut().filter(|message| message.writing && !message.done);
         writing
             .map(|message| {
@@ -140,5 +147,22 @@ mod tests {
         live.piece(&json!({ "message_id": "m", "index": 0, "delta": "Done.", "final": false }));
         live.stop();
         assert_eq!(live.taken("Done. All is well."), Some("live:m".to_owned()));
+    }
+
+    #[test]
+    fn a_reply_with_the_words_of_an_earlier_one_shows_once() {
+        // Whether the last piece of the earlier one came or not.
+        for last in [true, false] {
+            let mut live = Live::default();
+            let piece = |id: &str, last: bool| json!({ "message_id": id, "index": 0, "delta": "It is there.", "final": last });
+            live.new_turn();
+            assert_eq!(live.taken("It is there."), None);
+            assert!(live.piece(&piece("m1", last)).is_none());
+            assert!(live.stop().is_empty());
+            live.new_turn();
+            let shown = live.piece(&piece("m2", true)).map(|(id, _)| id);
+            assert_eq!(shown.as_deref(), Some("live:m2"));
+            assert_eq!(live.taken("It is there."), shown);
+        }
     }
 }
