@@ -590,13 +590,39 @@ fn a_plugin_that_says_nothing_gives_way_to_the_plain_program() {
             assert!(stalled.get());
             tokio::time::resume();
         }
-        // Once it works, it may be as quiet as the person.
-        let test = Test::new("quiet");
+    });
+}
+
+#[test]
+fn a_plugin_that_never_shows_a_screen_gives_way_too() {
+    local(async {
+        let waits = async |seconds| {
+            tokio::time::pause();
+            tokio::time::sleep(Duration::from_secs(seconds)).await;
+            tokio::time::resume();
+        };
+        // What it tells the person is no progress, but a program that it starts is.
+        let test = Test::new("no-screen");
         test.act(Act::Go).await.unwrap();
         test.act(Act::Listen { frames: Frames::Lines }).await.unwrap();
+        waits(170).await;
+        test.serve("serve").await;
+        waits(170).await;
+        test.act(Act::Say { text: "Starting ...".to_owned() }).await.unwrap();
+        let stalled = test.stalled.clone();
+        assert!(!stalled.get());
         tokio::time::pause();
-        tokio::time::sleep(Duration::from_secs(600)).await;
+        let over = timeout(Duration::from_secs(20), test.over()).await.expect("it gives way");
         tokio::time::resume();
+        assert!(over.is_err_and(|plain| plain.why.contains("180 seconds")));
+        assert!(stalled.get());
+
+        // Once its screen runs, it may be as quiet as the person.
+        let test = Test::new("quiet");
+        test.act(Act::Go).await.unwrap();
+        test.serve("serve").await;
+        test.draw("draw").await;
+        waits(600).await;
         test.act(Act::Leave { code: 0, text: None }).await.unwrap();
         let stalled = test.stalled.clone();
         assert_eq!(test.over().await, Ok(0));

@@ -7,7 +7,7 @@
 use super::json::{self, shortened};
 use super::kept::Kept;
 use super::links::{self, Came, Main, Out, Shown, Task};
-use super::{Ended, Head, LEAVE, Piped, Place, Plainly, Proxy, Screen, Stops, Target};
+use super::{Ended, Head, LEAVE, Piped, Place, Plainly, Proxy, Screen, Stop, Stops, Target};
 use futures_util::FutureExt;
 use kr_plugin_api::Error;
 use kr_plugin_api::stand_in::{Act, Frames, Happened, Side};
@@ -25,6 +25,9 @@ use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, tim
 const GO: u32 = 10;
 /// And from then on, until it asks for something. It may have to read a file first.
 const WORKS: u32 = 30;
+/// And while no screen runs, from one start of a program to the next, or to the end. An agent's
+/// first start can move its data for two minutes. What it says to the person buys it no more time.
+const SHOWS: u32 = 180;
 /// How long it may take to leave when we are asked to go.
 const LAST: Duration = Duration::from_secs(3);
 /// A side that has ended may have said something just before. If nothing more has come for this long,
@@ -119,7 +122,8 @@ struct Drive<'a> {
     goes: bool,
     /// It has asked for something else.
     works: bool,
-    /// How many seconds it has been silent for since the start, or since it said that it goes.
+    /// How many seconds it has been silent for since the start, since it said that it goes, or since
+    /// it started a program.
     quiet: u32,
     /// How to go on by hand, and the words with which the program does by itself. Something here says
     /// that the person's own may have been said, so the plain program can't have them any more.
@@ -294,11 +298,12 @@ async fn at(when: Option<Instant>) {
 }
 
 impl Drive<'_> {
-    /// How many seconds it may be silent for now. One that works may be for ever.
+    /// How many seconds it may be silent for now. Once its screen runs, as long as the person is.
     fn patience(&self) -> Option<u32> {
         match (self.goes, self.works) {
             (false, _) => Some(GO),
             (true, false) => Some(WORKS),
+            (true, true) if !self.screen.runs() => Some(SHOWS),
             (true, true) => None,
         }
     }
@@ -459,6 +464,9 @@ impl Drive<'_> {
     ) -> Option<Over> {
         let refused = |error: Error, words: &str| Err((error, words.to_owned()));
         self.works |= !matches!(act, Act::Go);
+        if matches!(act, Act::Serve { .. } | Act::Draw { .. }) {
+            self.quiet = 0;
+        }
         let done = match act {
             Act::Plain | Act::Serve { .. } | Act::Draw { .. } if self.going.is_some() => {
                 answer(refused(Error::NotAllowed, "we were asked to go"));
