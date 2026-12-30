@@ -326,6 +326,54 @@ async fn a_module_fails_with_an_answer_in_its_hands() {
     assert_eq!(shell.wrote_count("ran it"), 1);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_module_that_fails_too_often_is_left_alone() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    small(&machine.home);
+    machine.restart();
+    let (shell, talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.run(&format!("export KR={}", env!("CARGO_BIN_EXE_kr"))).await;
+    shell.start_program("./small").await;
+    shell.kind(SessionKind::Agent).await;
+    let breaks = || async {
+        *shell.phone.refused.lock().unwrap() = Some(Vec::new());
+        shell.say("break", Vec::new());
+        let refused = || shell.phone.refused.lock().unwrap().as_ref()?.first().cloned();
+        let (said, why) = wait("the end of the module", refused).await;
+        talk.cancel(said);
+        why
+    };
+    for times in 0..5 {
+        // It is started again later each time, at last after half a minute.
+        let note = format!("Small's plugin has started {times} times before.");
+        let since = Instant::now();
+        let is = |item: &Item| matches!(&item.what, What::Note { text, .. } if *text == note);
+        while !shell.items().iter().any(is) {
+            assert!(since.elapsed() < Duration::from_secs(60), "{note}");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        breaks().await;
+    }
+    let why = breaks().await;
+    assert!(why.contains("can't follow this Small"), "{why}");
+
+    // An Enter could allow what its screen asks, so only the terminal has one.
+    let (id, session, phone) = (shell.machine.clone(), shell.session.clone(), shell.phone.clone());
+    let terminal = shell.core.terminal(id, session, TermSize { cols: 80, rows: 24 }, phone);
+    terminal.type_in(b"run make".to_vec());
+    let book = machine.home.join(".small/book.jsonl");
+    let written = || std::fs::read_to_string(&book).unwrap_or_default();
+    shell.press("enter");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!written().contains("nobody said"), "the phone's Enter went in");
+
+    // Its hook finds nobody, and it goes on by itself at once.
+    terminal.type_in(b"\r".to_vec());
+    wait("the hook without an answer", || written().contains("nobody said").then_some(())).await;
+}
+
 /// The folder of the kit that plugins are written with, as cargo has it for this `kr`.
 fn kit() -> PathBuf {
     let asked = Command::new(env!("CARGO"))
