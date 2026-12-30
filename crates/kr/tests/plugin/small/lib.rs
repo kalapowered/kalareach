@@ -4,7 +4,9 @@
 //! the program writes, types where that takes words, and puts its questions on the phone.
 
 use kr_plugin::api::stand_in::Act;
-use kr_plugin::api::talk::{Answer, Ask, AskWhat, Edit, Files, Said, SessionState, What, Why};
+use kr_plugin::api::talk::{
+    Answer, Ask, AskWhat, Choice, DetailIs, Edit, Files, Question, Said, SessionState, What, Why,
+};
 use kr_plugin::api::{AtPrompt, Card, Did, Message, On, Only, Role, Type, Typed, Wish, call};
 use kr_plugin::fs::{Batch, Follow};
 use kr_plugin::sync::mpsc;
@@ -94,6 +96,17 @@ fn read(cx: &Cx, batch: &Batch) {
 fn person(cx: &Cx, id: u64, wish: Wish, done: Done) {
     match wish {
         Wish::Say { text, .. } if text == "break" => panic!("as the test wants it"),
+        Wish::Say { text, .. } if text == "open late" => {
+            // The person has had an answer, so nothing may start for them.
+            let _ = done.send(Did::Done);
+            let cx = cx.clone();
+            spawn(async move {
+                let with = AtPrompt { file: None, parcel: String::new(), person: id };
+                let started = cx.at_prompt(with).await;
+                cx.stays();
+                cx.put("late", What::Wrote { text: format!("late: {started}"), writing: false });
+            });
+        }
         Wish::Say { text, .. } => match text.strip_prefix("open ") {
             Some(rest) => drop(spawn(open(cx.clone(), id, rest.to_owned(), done))),
             None => {

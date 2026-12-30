@@ -274,7 +274,10 @@ async fn a_module_asks_about_files_and_starts_its_program_again() {
     })
     .await;
 
-    // It can't open a file while it runs, so it is started again with it.
+    // It can't open a file while it runs, so it is started again with it, but only for somebody who
+    // waits for that.
+    shell.say("open late", Vec::new());
+    shell.wrote("late: false").await;
     let before = shell.now().front;
     shell.say("open tea.txt good morning", Vec::new());
     shell.wrote("opened tea.txt").await;

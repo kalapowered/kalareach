@@ -281,7 +281,9 @@ impl Cx {
     }
 
     fn take_reopen(&self) -> Option<plugin::Reopen> {
-        self.reopens().take().filter(|reopen| !reopen.late())
+        // By itself, because the next look may need a lock of its own.
+        let reopen = self.reopens().take();
+        reopen.filter(plugin::Reopen::is_due)
     }
 
     fn reopens(&self) -> MutexGuard<'_, Option<plugin::Reopen>> {
@@ -1940,6 +1942,7 @@ impl Task {
         if moved || kept == Some(0) {
             self.cx.agent_left();
         }
+        let covered = std::mem::take(&mut self.covered);
         if same && (full_screen == self.full_screen || self.is_agent()) {
             self.full_screen = full_screen;
             if covered && let Some(over) = &mut self.over {
@@ -1961,10 +1964,9 @@ impl Task {
         plugins.brings(&self.cx.session, parcel);
         // The same program may get a new module, as when it takes the whole screen.
         self.over = None;
-        self.over = program.as_ref().and_then(|program| match program.pid == self.unconnected {
-            true => agents::from_screen(program, full_screen),
-            false => agents::for_program(&self.cx, program, full_screen, info.shell),
-        });
+        self.over = program
+            .as_ref()
+            .and_then(|program| agents::for_program(&self.cx, program, full_screen, info.shell));
         // Nobody took it as long as nothing shows.
         if let (Some(ours), Some(parcel)) = (ours, plugins.brings(&self.cx.session, None)) {
             self.arriving = Some((ours, parcel));
@@ -1980,19 +1982,6 @@ impl Task {
             self.due = None;
         }
         self.waits.restless = self.over.as_ref().is_some_and(Front::unfollowed);
-        // It says nothing of this itself, and a phone would take its silence for idleness.
-        if !same
-            && let Some(Front::Screen(screen)) = &self.over
-            && screen.is_codex()
-            && let Some(program) = &program
-            && let Some(option) = agents::codex::alone_for(&program.args)
-        {
-            let text = format!(
-                "With {option}, Codex runs without KalaReach's view. When it asks something, its \
-                 screen comes up here."
-            );
-            self.cx.put(format!("codex-alone-{}", program.pid), What::Note { text, bad: false });
-        }
         if !same {
             // A list that the line editor opens is in front before any command is. What the line
             // then runs is not the list's.

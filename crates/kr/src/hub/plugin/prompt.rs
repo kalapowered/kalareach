@@ -26,9 +26,9 @@ pub struct Reopen {
 }
 
 impl Reopen {
-    /// The prompt that comes now is another one than the one that was waited for.
-    pub fn late(&self) -> bool {
-        self.since.elapsed() > LEAVES
+    /// The prompt that comes now is the one that was waited for, and so is what starts there.
+    pub fn is_due(&self) -> bool {
+        self.since.elapsed() <= LEAVES && self.parcel.from.has_waiting(self.parcel.person)
     }
 }
 
@@ -75,10 +75,19 @@ impl Follower {
         let Some(command) = self.alone_as() else {
             return asked.failed(Error::Failed, "it wasn't started by a command of its own");
         };
+        if !self.has_waiting(person) {
+            return asked.failed(Error::Failed, "nobody waits for that any more");
+        }
         let parcel = Parcel { text: parcel, person, from: Arc::clone(self) };
         self.cx.reopen_at_prompt(Reopen { command, file, parcel, since: Instant::now() });
         self.state().leaves = Some(person);
         asked.done();
+    }
+
+    /// This person still waits, and nobody has pressed Stop since they asked.
+    fn has_waiting(&self, person: u64) -> bool {
+        let asked = self.state().people.get(&person).map(|person| (person.read, person.by));
+        asked.is_some_and(|(read, by)| Instant::now() < by && !self.cx.stopped_since(read))
     }
 
     /// The word that the person typed for this program. None if more was in that line, which would
@@ -92,7 +101,8 @@ impl Follower {
             .then_some(word)
     }
 
-    /// Takes what the last instance left, with the person who waits for it.
+    /// Takes what the last instance left, with the person who waits for it. If they have given up
+    /// meanwhile, it is nobody's.
     pub(super) fn gets_parcel(self: &Arc<Self>) {
         let parcel = lock(&self.cx.hub.plugins.parcels).remove(&self.cx.session);
         let Some(parcel) = parcel.filter(|parcel| parcel.from.module.id == self.module.id) else {
@@ -104,13 +114,12 @@ impl Follower {
             from.leaves = None;
             from.people.remove(&id)
         };
+        let Some(person) = person else { return };
+        let by = person.by;
         let mut state = self.state();
         state.parcel = Some(api::Parcel { text: parcel.text.clone(), person: id });
-        let by = person.as_ref().map(|person| person.by);
-        state.people.extend(person.map(|person| (id, person)));
+        state.people.insert(id, person);
         drop(state);
-        if let Some(by) = by {
-            self.waits_until(id, by);
-        }
+        self.waits_until(id, by);
     }
 }
