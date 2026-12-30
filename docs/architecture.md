@@ -95,7 +95,7 @@ A `kr` plugin file describes a program to `kr`: the names that it can be called,
 
 ## Updates
 
-The main process checks for an update on startup and periodically every few hours. If the main process cannot launch, a fresh window checks for an update. Updates are only accepted if their manifest is signed by one of two release keys (the latter being an offline backup) and are more recent. Public keys are compiled in; private keys never touch a server.
+The main process checks for an update on startup and periodically every few hours. If the main process cannot launch, a fresh window checks for an update. Updates are only accepted if their manifest is signed by one of two release keys (the second is a spare) and are more recent. Public keys are compiled in; private keys never touch a server.
 
 When initially installing, there is no key to verify against, so we rely on our website: both the script that is executed and the list that the binary is verified against are fetched from our website. All subsequent updates require a release key. Whether a computer receives test releases is set when it is installed and changed with `kr update`. One that got them only because there was no stable release yet moves to the stable releases by itself once a signed stable list has a program for it; one whose user asked for test releases stays on them. A list that is missing or can't be trusted changes nothing.
 
