@@ -85,7 +85,8 @@ impl Default for Limits {
             memory: 64 << 20,
             work: 3_000_000_000,
             work_per_byte: 500,
-            steady: 800_000_000,
+            // About half of what one core does.
+            steady: 300_000_000,
             open: 1024,
             answer: Duration::from_secs(30),
             waiting: 64 << 20,
