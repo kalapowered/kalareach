@@ -949,7 +949,10 @@ impl Follow {
             Some(why)
         } else if self.card.up() {
             Some("Claude Code asks in the terminal. Answer that first.")
-        } else if !self.asks.is_empty() || self.asks_yes_no() {
+        } else if !self.asks.is_empty()
+            // The desk may have answered since the last look.
+            || self.asks_yes_no() && screen::dialog(&self.screen.rows()).is_some()
+        {
             Some("Claude Code waits for your answer first.")
         } else {
             None
