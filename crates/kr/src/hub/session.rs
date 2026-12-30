@@ -2461,8 +2461,6 @@ impl Task {
                 self.cx.hub.live(&self.cx.session, |live| live.stopped = live.stopped.max(read));
             }
             if ctrl_c && waits {
-                // One of them may be on its way into the terminal, and no Ctrl-C goes there.
-                let _ = self.cx.hold.stop().await;
                 self.shell.hold_waiting(&self.cx);
                 why = "That command had already ended. The lines that still waited are not sent. \
                        Tap Send under one to run it.";

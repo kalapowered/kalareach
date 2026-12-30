@@ -545,7 +545,7 @@ fn what_is_cut_short_says_how_much_was_read() {
 #[test]
 fn a_stop_without_a_key_takes_back_what_waits() {
     let session = Session::start("stop");
-    let script = "sleep 3\nstty raw -echo\necho as''ks\ndd bs=1 count=1 2>/dev/null >got\n\
+    let script = "stty -echo\nsleep 3\nstty raw\necho as''ks\ndd bs=1 count=1 2>/dev/null >got\n\
                   stty sane\necho do''ne\n";
     std::fs::write(session.folder.join("late"), script).unwrap();
     let mut desk = session.attach_as("desk", true);
@@ -557,15 +557,16 @@ fn a_stop_without_a_key_takes_back_what_waits() {
     let only_if = If { program, ..If::default() };
     let older = |op: &str| Request { op: op.into(), program: Some(pid), ..Request::default() };
     let waiting = [
-        (Request::type_if(&only_if), "part stops"),
-        (Request::type_if(&only_if), "refused stops"),
-        (Request::type_if(&If::default()), "refused stops"),
-        (older("type"), "gone"),
-        (older("type_unshown"), "gone"),
+        (Request::type_if(&only_if), "no\r", "part stops"),
+        (Request::type_if(&only_if), "no\r", "refused stops"),
+        (Request::type_if(&If::default()), "no\r", "refused stops"),
+        // Without a line's end they would count as read once they are written.
+        (older("type"), "n", "gone"),
+        (older("type_unshown"), "n", "gone"),
     ];
-    let waiting = waiting.map(|(request, said)| {
+    let waiting = waiting.map(|(request, bytes, said)| {
         let mut conn = Conn::connect(&session.socket, "test", false).unwrap();
-        let asked = std::thread::spawn(move || conn.ask(request, b"no\r").unwrap().0);
+        let asked = std::thread::spawn(move || conn.ask(request, bytes.as_bytes()).unwrap().0);
         std::thread::sleep(Duration::from_millis(100));
         (asked, said)
     });

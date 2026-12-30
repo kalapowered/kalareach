@@ -601,7 +601,7 @@ impl Holder {
             if let Some(failed) = self.fails(only, when) {
                 return Err(refused(failed));
             }
-            if self.may_write() {
+            if self.may_write(only) {
                 break;
             }
             thread::sleep(Duration::from_millis(1));
@@ -642,12 +642,13 @@ impl Holder {
 
     /// Nothing goes in while the terminal is emptied. And from the first byte on, whoever typed last
     /// is not the last any more.
-    fn may_write(&self) -> bool {
+    fn may_write(&self, only: &Only) -> bool {
         let mut state = self.state();
-        if !state.flushing {
+        let may = !state.flushing && state.stops == only.stops;
+        if may {
             state.writing.clear();
         }
-        !state.flushing
+        may
     }
 
     /// These bytes would be half a line. To be asked before they go in: a program that takes keys
@@ -765,7 +766,7 @@ impl Holder {
                     break Some("half");
                 }
                 self.state().wrote(CLEAR, None);
-            } else if !self.may_write() {
+            } else if !self.may_write(only) {
                 thread::sleep(Duration::from_millis(1));
             } else {
                 let mut length = cut(rest);

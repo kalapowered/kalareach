@@ -226,6 +226,7 @@ impl Client {
     /// The same for a Stop that isn't Ctrl-C, at the holder too, and what a program hasn't read of
     /// what is being typed for it is taken back. A holder from before this still types what it has
     /// got. What is on its way there at this moment may come behind this: `If::stops` says so.
+    #[expect(dead_code, reason = "for the plugins, whose programs may have a Stop of their own")]
     pub async fn stop(&self) -> Result<(), Closed> {
         self.drop_waiting();
         self.call(Request::op(0, "stop"), Vec::new()).await.map(drop)
