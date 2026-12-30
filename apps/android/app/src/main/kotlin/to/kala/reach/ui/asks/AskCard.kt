@@ -13,6 +13,7 @@ import androidx.compose.ui.layout.positionInParent
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import to.kala.reach.design.fadeBottom
+import to.kala.reach.design.fadeTop
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -239,6 +240,7 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
         Box(
             Modifier.fillMaxWidth().padding(vertical = Space.xs).heightIn(max = room)
                 .clip(RoundedCornerShape(Radius.card)).background(p.surface)
+                .fadeTop(detail.canScrollBackward).fadeBottom(detail.canScrollForward)
                 .verticalScroll(detail).padding(Space.m),
         ) {
             if (set) Markdown(what.detail, whole = true, onLink = { openLink(model, open.ref, it) })
@@ -250,7 +252,7 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
             Modifier.fillMaxWidth().padding(vertical = Space.xs).heightIn(max = if (compact) 128.dp else 200.dp),
             scroll = false,
         ) {
-            Box(Modifier.verticalScroll(detail)) {
+            Box(Modifier.fadeTop(detail.canScrollBackward).fadeBottom(detail.canScrollForward).verticalScroll(detail)) {
                 Text(what.detail, style = Type.mono, color = p.blockText)
             }
         }
