@@ -10,7 +10,10 @@ use kr_hold::windows::sys;
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
-use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+use std::time::Duration;
+use windows_sys::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_SHARING_VIOLATION, ERROR_SUCCESS,
+};
 use windows_sys::Win32::System::Console::GetConsoleProcessList;
 use windows_sys::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_DWORD, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE, RRF_NOEXPAND,
@@ -228,6 +231,16 @@ fn remove_into(folder: &Path, aside: &Path) -> io::Result<()> {
             std::fs::create_dir_all(aside)?;
             let moved = MOVED.fetch_add(1, Ordering::Relaxed);
             std::fs::rename(&path, aside.join(moved.to_string()))?;
+        }
+    }
+    // A folder that a process has as its own stays. The one that watched the main process is still
+    // leaving, so this waits a moment for it.
+    for _ in 0..50 {
+        match std::fs::remove_dir(folder) {
+            Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            done => return done,
         }
     }
     std::fs::remove_dir(folder)
