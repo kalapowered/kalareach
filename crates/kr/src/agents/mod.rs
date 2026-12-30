@@ -131,6 +131,10 @@ impl Front {
             Front::Claude(claude) => return claude.say(text, files, when, done),
             Front::Codex(codex) => return codex.say(text, files, when, done),
             Front::Shell(shell) => shell.say(cx, text, files, when).await,
+            // A Codex that runs without us: its Enter waits for another look at its screen.
+            Front::Screen(screen) if screen.is_codex() => {
+                return screen.say_to_codex(cx, text, files, done).await;
+            }
             Front::Screen(screen) => screen.say(cx, text, files, when).await,
             Front::OpenCode(opencode) => opencode.say(cx, text, files, when).await,
         };

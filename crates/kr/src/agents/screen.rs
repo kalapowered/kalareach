@@ -26,6 +26,29 @@ const BEFORE_ENTER: Duration = Duration::from_millis(200);
 /// How long "Save and open" has to get there: the phone gives up after five seconds.
 const OPENS: Duration = Duration::from_secs(4);
 
+/// What a Codex that runs without us does, as far as words from a phone go.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CodexNow {
+    /// Starting, or something other than its box for a message is up.
+    Asks,
+    Works,
+    Rests,
+}
+
+impl CodexNow {
+    /// Why words can't be typed into it.
+    fn why_not(self) -> Option<&'static str> {
+        match self {
+            CodexNow::Asks => Some(
+                "Codex is starting or asks something on its screen. Look there, then send this \
+                 again.",
+            ),
+            CodexNow::Works => Some("Codex is working. Send this when it is done."),
+            CodexNow::Rests => None,
+        }
+    }
+}
+
 pub struct Screen {
     /// The program in front, and its name.
     pid: u32,
@@ -46,10 +69,11 @@ pub struct Screen {
     paste: bool,
     /// A shell with our marks runs inside it, so the commands show and not the screen.
     shell: bool,
-    /// For a Codex that runs without us: its start is over, and whether what it shows now takes
-    /// words.
+    /// For a Codex that runs without us: its start is over, what it did when last looked at, and
+    /// whether words wait for their Enter.
     codex_up: bool,
-    holds_words: bool,
+    codex: CodexNow,
+    entering: bool,
 }
 
 impl Screen {
@@ -68,7 +92,8 @@ impl Screen {
             paste: false,
             shell: false,
             codex_up: false,
-            holds_words: false,
+            codex: CodexNow::Asks,
+            entering: false,
         }
     }
 
@@ -128,12 +153,9 @@ impl Screen {
     fn look(&mut self, cx: &Cx, view: &View) {
         self.app_cursor = view.app_cursor();
         self.paste = view.bracketed_paste();
-        // A Codex that we couldn't stand in for. Words are typed only into one that is past its
-        // start and shows its box: Enter anywhere else may answer what a person has to.
         if self.is_codex() {
-            let (rows, cursor) = (view.text_rows(), view.cursor_shown());
-            self.codex_up |= codex::menus::is_up(&rows, cursor);
-            self.holds_words = !self.codex_up || !codex::menus::takes_words(&rows, cursor);
+            self.codex_up |= codex::menus::is_up(&view.text_rows(), view.cursor_shown());
+            self.codex = self.codex_at(view);
         }
         let screen = match nano::read(view) {
             Some(read) => {
@@ -241,11 +263,6 @@ impl Screen {
         if self.busy() {
             return still_opening();
         }
-        if self.holds_words {
-            let why = "Codex is starting or asks something on its screen. Look there, then send \
-                       this again.";
-            return agents::no(Why::NotNow, why);
-        }
         let plugin = self.plugin();
         let agent = plugin.as_ref().is_some_and(|plugin| plugin.agent);
         let mut bytes = Vec::new();
@@ -285,25 +302,10 @@ impl Screen {
                 bytes.push(b'\r');
             }
             None => {
-                let write = login_quoter();
                 if !agent && unnamed(text, files) {
                     return agents::no(Why::Unsupported, NAME_THE_FILE);
                 }
-                let mut words = agents::with_files(text, files, write);
-                // An agent reads the paths it is given, so it gets those that aren't named too.
-                if agent {
-                    for path in files {
-                        if words.contains(&write(path)) {
-                            continue;
-                        }
-                        if !words.is_empty() {
-                            // Without pastes a new line would send each on its own.
-                            words.push(if self.paste { '\n' } else { ' ' });
-                        }
-                        let path = if plain(path) { path.clone() } else { write(path) };
-                        words.push_str(&path);
-                    }
-                }
+                let words = self.words(text, files, agent);
                 bytes.extend(typed(&words, self.paste));
                 if plugin.is_none_or(|plugin| plugin.submit == Submit::Line) {
                     // Enter goes by itself a moment later, as from a person: Codex and others
@@ -325,6 +327,74 @@ impl Screen {
             }
         }
         agents::type_in(cx, &bytes).await
+    }
+
+    /// The words with the files that they name written for what reads them. An agent reads the
+    /// paths it is given, so it gets those that aren't named too.
+    fn words(&self, text: &str, files: &[String], agent: bool) -> String {
+        let write = login_quoter();
+        let mut words = agents::with_files(text, files, write);
+        if agent {
+            for path in files {
+                if words.contains(&write(path)) {
+                    continue;
+                }
+                if !words.is_empty() {
+                    // Without pastes a new line would send each on its own.
+                    words.push(if self.paste { '\n' } else { ' ' });
+                }
+                let path = if plain(path) { path.clone() } else { write(path) };
+                words.push_str(&path);
+            }
+        }
+        words
+    }
+
+    /// Words for a Codex that runs without us. They are typed only while it rests, so that no
+    /// approval can come before their Enter, and Enter follows once its box still holds just them.
+    pub async fn say_to_codex(&mut self, cx: &Cx, text: &str, files: &[String], done: Done) {
+        let why = if self.entering {
+            Some("Your last message is on its way. Send this in a moment.")
+        } else {
+            self.codex.why_not()
+        };
+        if let Some(why) = why {
+            cx.say_on_screen(why);
+            let _ = done.send(agents::no(Why::NotNow, why));
+            return;
+        }
+        let words = self.words(text, files, true);
+        let got = agents::type_in(cx, &typed(&words, self.paste)).await;
+        if got != Got::Done {
+            let _ = done.send(got);
+            return;
+        }
+        self.entering = true;
+        cx.enter_later(BEFORE_ENTER, self.pid, words, done);
+    }
+
+    /// The Enter after `say_to_codex`, if Codex still rests and shows just those words.
+    pub async fn enter(&mut self, cx: &Cx, view: &View, words: &str) -> Got {
+        self.entering = false;
+        let rows = view.text_rows();
+        if self.codex_at(view) != CodexNow::Rests || !codex::menus::box_holds(&rows, words) {
+            let why = "Not sent: Codex showed something else before Enter. Your words may be in \
+                       its box on the computer. Look there.";
+            return agents::no(Why::NotNow, why);
+        }
+        agents::type_in(cx, b"\r").await
+    }
+
+    /// Before its box is there, or while it works, Enter may answer what a person has to.
+    fn codex_at(&self, view: &View) -> CodexNow {
+        let rows = view.text_rows();
+        if !self.codex_up || !codex::menus::takes_words(&rows, view.cursor_shown()) {
+            CodexNow::Asks
+        } else if codex::menus::works(&rows, view.title()) {
+            CodexNow::Works
+        } else {
+            CodexNow::Rests
+        }
     }
 
     async fn open_instead(

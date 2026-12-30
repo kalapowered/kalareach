@@ -78,6 +78,12 @@ pub enum Mail {
     Hook(Hook),
     /// The list of installed programs changed.
     Apps,
+    /// The Enter of words that were typed into a program, once its screen has been looked at.
+    Enter {
+        program: u32,
+        words: String,
+        done: Done,
+    },
     /// The module of the program with this number can't reach it: a `kr codex` that runs plain
     /// Codex, which Windows can't put in its place.
     Unconnected {
@@ -188,6 +194,17 @@ impl Cx {
 
     pub fn session(&self) -> &str {
         &self.session
+    }
+
+    /// Comes back to the words that were typed into `program` after `after`, when what it has
+    /// drawn since has been seen.
+    pub fn enter_later(&self, after: Duration, program: u32, words: String, done: Done) {
+        if let Some(mail) = self.hub.mail_of(&self.session) {
+            tokio::spawn(async move {
+                tokio::time::sleep(after).await;
+                let _ = mail.send(Mail::Enter { program, words, done }).await;
+            });
+        }
     }
 
     /// The module of the program with this number can't reach it, though it runs.
@@ -1446,6 +1463,21 @@ impl Task {
         // Whoever asked may be gone, and that is fine.
         match mail {
             Mail::ToFront { front, by, act, done } => self.act(front, by, act, done).await,
+            Mail::Enter { program, words, done } => {
+                let in_front = self.program.as_ref().is_some_and(|front| front.pid == program);
+                let got = match &mut self.over {
+                    Some(Front::Screen(screen)) if in_front => {
+                        let mut cx = cx.clone();
+                        cx.to = Some(program);
+                        screen.enter(&cx, &self.view, &words).await
+                    }
+                    _ => agents::no(Why::NotNow, "Not sent: Codex isn't in front any more."),
+                };
+                if let Got::No { failure } = &got {
+                    cx.say_on_screen(&failure.text);
+                }
+                let _ = done.send(got);
+            }
             Mail::Unconnected { program } => {
                 if self.program.as_ref().is_some_and(|front| front.pid == program) {
                     self.unconnected = program;

@@ -151,7 +151,68 @@ const READING: [&str; 2] = ["T R A N S C R I P T", "D I F F"];
 /// Its update offer, whether to trust the folder, a sign-in and its lists hide the cursor, or
 /// have no box, and may answer to Enter.
 pub fn takes_words(rows: &[String], cursor_shown: bool) -> bool {
-    cursor_shown && the_box(rows).is_some() && !rows.iter().any(|row| row.contains(API_KEY))
+    // A box that asks for a name or a goal says how to leave it.
+    let dialog = |row: &String| row.contains("esc back") || row.contains("esc normal mode");
+    cursor_shown
+        && the_box(rows).is_some_and(|at| !rows[at + 1..].iter().any(dialog))
+        && !rows.iter().any(|row| row.contains(API_KEY))
+}
+
+/// Whether a turn runs: Codex then says how to stop it, offers to queue what is typed, or spins in
+/// the window's title. An approval can appear at any moment of it.
+pub fn works(rows: &[String], title: Option<&str>) -> bool {
+    let spins = |title: &str| {
+        let spinner = |c| ('\u{2801}'..='\u{28ff}').contains(&c);
+        title.contains("Action Required") || title.chars().any(spinner)
+    };
+    title.is_some_and(spins)
+        || rows.iter().any(|row| {
+            row.starts_with(['•', '◦']) && row.contains(" to interrupt)")
+                || row.contains("to queue message")
+        })
+}
+
+/// Whether Codex's box holds these words and nothing before them, so that Enter sends them and
+/// nothing else. A long paste shows as "[Pasted Content 1234 chars]", a picture as "[Image #1]".
+pub fn box_holds(rows: &[String], words: &str) -> bool {
+    // Codex wraps the words as it likes, and draws its sparkles in empty places.
+    let bare = |text: &str| -> String {
+        let drawn = |c: char| c.is_whitespace() || ('\u{2800}'..='\u{28ff}').contains(&c);
+        text.chars().filter(|&c| !drawn(c)).collect()
+    };
+    // After "!" the box is marked with that instead, which is then the first letter held.
+    let marks: &[char] = if words.starts_with('!') { &['!'] } else { &['›', '»'] };
+    let Some(at) = rows.iter().rposition(|row| row.starts_with(marks)) else { return false };
+    let words = bare(words);
+    let mut held = bare(rows[at].trim_start_matches(['›', '»']));
+    let mut under = rows[at + 1..].iter();
+    loop {
+        if reads(&held, &words) {
+            return true;
+        }
+        let Some(row) = under.next() else { return false };
+        held.push_str(&bare(row));
+    }
+}
+
+/// Whether the words read as what is held, where each of Codex's placeholders stands for any part
+/// of them.
+fn reads(held: &str, words: &str) -> bool {
+    let mut parts = Vec::new();
+    let mut rest = held;
+    while let Some(start) = ["[PastedContent", "[Image#"].iter().filter_map(|p| rest.find(p)).min()
+    {
+        let Some(end) = rest[start..].find(']') else { break };
+        parts.push(&rest[..start]);
+        rest = &rest[start + end + 1..];
+    }
+    let Some((first, middle)) = parts.split_first() else { return held == words };
+    let Some(mut left) = words.strip_prefix(first) else { return false };
+    for part in middle {
+        let Some(at) = left.find(part) else { return false };
+        left = &left[at + part.len()..];
+    }
+    left.ends_with(rest)
 }
 
 /// Whether Codex is past its start. Before that it already draws a box to write in, with only
@@ -245,6 +306,32 @@ mod tests {
     }
 
     #[test]
+    fn knows_when_a_turn_runs() {
+        assert!(works(&rows("• Working (3s • esc to interrupt)\n\n› "), None));
+        assert!(works(&rows("› and\n  tab to queue message"), None));
+        assert!(works(&rows("› "), Some("⠹ work")));
+        assert!(works(&rows("› "), Some("[ ! ] Action Required | work")));
+        assert!(!works(&rows("• Done. Press esc to leave.\n\n› "), Some("work")));
+    }
+
+    #[test]
+    fn presses_enter_only_on_its_own_words() {
+        let holds = |screen: &str, words: &str| box_holds(&rows(screen), words);
+        let words = "fix the test\nand say why";
+        assert!(holds("› fix the test\n  and say why\n\n  gpt-6 · ~/work", words));
+        assert!(holds("» fix the   ⠈ test\n  and say\n  why ⢀", words));
+        // Something was in the box before, or another box holds the cursor.
+        assert!(!holds("› oldfix the test\n  and say why", words));
+        assert!(!holds("› Ask Codex to do anything", words));
+        assert!(!holds("  Name thread\n› my work", words));
+        let long = "a".repeat(1200);
+        assert!(holds("› [Pasted Content 1200 chars]\n\n  gpt-6 · ~/work", &long));
+        assert!(holds("› see [Image #1] please", "see /tmp/shot.png please"));
+        assert!(!holds("› see [Image #1] please", "see /tmp/shot.png now"));
+        assert!(holds("! ls", "!ls"));
+    }
+
+    #[test]
     fn takes_words_only_at_its_box() {
         let composer = rows("• Done.\n\n› Ask Codex to do anything\n\n  gpt-6 · ~/work");
         assert!(takes_words(&composer, true));
@@ -254,6 +341,7 @@ mod tests {
             "  Update available · 1 → 2\n› 1. Update now (runs `npm install`)\n  2. Skip",
             "> You are in /tmp\n\n› 1. Yes, continue\n  2. No, quit",
             "  Paste or type your API key\n› sk-",
+            "  Name thread\n› Type a name\n  enter save · esc back",
             "ready> codex\n",
             "Starting Codex ...",
         ] {
