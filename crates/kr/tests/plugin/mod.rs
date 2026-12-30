@@ -465,6 +465,10 @@ async fn a_program_that_came_before_its_mark_is_not_waited_for() {
         "bash" => r#"bind -x '"\C-g": ./small'"#,
         _ => return,
     };
+    // bash 3.2 says of a program from a key too that it starts, so nothing is read late there.
+    if shell.run("echo ${BASH_VERSINFO-5}").await.output.trim() == "3" {
+        return;
+    }
     shell.run(bind).await;
     let size = TermSize { cols: 80, rows: 24 };
     let (id, session) = (shell.machine.clone(), shell.session.clone());
@@ -640,7 +644,9 @@ async fn a_module_asks_about_files_and_starts_its_program_again() {
 async fn a_program_does_not_start_again_for_somebody_who_gave_up() {
     let mut machine = Machine::start();
     let silent = "__kr_aside() { :; }";
-    start_with(&machine.home, silent, silent, "function __kr_aside; end");
+    // bash 3.2 has no function for the line, and says that it is empty with others.
+    let bash = format!("{silent}; __kr_flag() {{ :; }}; __kr_empty() {{ :; }}");
+    start_with(&machine.home, &bash, silent, "function __kr_aside; end");
     small(&machine.home);
     machine.restart();
     let (shell, _talk, _watch) = start(&mut machine).await;
