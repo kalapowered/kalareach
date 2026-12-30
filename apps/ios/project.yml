@@ -38,6 +38,7 @@ targets:
         embed: false
       - package: SwiftTerm
       - target: PushService
+      - target: PushCard
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: to.kala.reach
@@ -118,6 +119,53 @@ targets:
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
     entitlements:
       path: Generated/PushService.entitlements
+      properties:
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)to.kala.reach.shared
+  # Draws an ask whose words a notification cuts, all of it, and adds Allow once it has shown them.
+  PushCard:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Sources/Card
+      - Sources/Shared
+      - Sources/App/Design/Tokens.swift
+      - Sources/App/Design/Edges.swift
+      - Sources/App/Design/Signals.swift
+      - ../../brand/ios/Brand.swift
+      - Core/Swift
+      - Resources/PrivacyInfo.xcprivacy
+    dependencies:
+      - framework: Core/KrCore.xcframework
+        embed: false
+      - sdk: UserNotificationsUI.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: to.kala.reach.card
+        TARGETED_DEVICE_FAMILY: "1"
+        APPLICATION_EXTENSION_API_ONLY: YES
+      configs:
+        Release:
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: Apple Distribution
+          PROVISIONING_PROFILE_SPECIFIER: KalaReach Card App Store
+    info:
+      path: Generated/Card-Info.plist
+      properties:
+        CFBundleDisplayName: KalaReach
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        KRKeychainGroup: $(AppIdentifierPrefix)to.kala.reach.shared
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.content-extension
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).CardController
+          NSExtensionAttributes:
+            UNNotificationExtensionCategory: [card.permission, card.question, card.change]
+            UNNotificationExtensionInitialContentSizeRatio: 0.8
+            UNNotificationExtensionDefaultContentHidden: true
+            UNNotificationExtensionUserInteractionEnabled: true
+    entitlements:
+      path: Generated/PushCard.entitlements
       properties:
         keychain-access-groups:
           - $(AppIdentifierPrefix)to.kala.reach.shared

@@ -14,6 +14,7 @@ crate-type = ["lib", "staticlib", "cdylib"]
 
 [dependencies]
 data-encoding = "2"
+flate2 = "1"
 kr-brand.workspace = true
 kr-net.workspace = true
 kr-vt.workspace = true

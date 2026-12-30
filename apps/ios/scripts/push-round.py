@@ -20,6 +20,7 @@ import importlib.util
 import json
 import os
 import plistlib
+import random
 import shutil
 import socket
 import statistics
@@ -87,6 +88,17 @@ def pictures(events, device):
                 os.replace(path + ".part", path + ".png")
         taken = len(asked)
         time.sleep(0.2)
+
+
+def prose(length, seed):
+    """German words with an emoji now and then, so that a note of them packs like real words."""
+    words = ("Grüße Prüfung läuft über alle Dateien und Ordner damit nichts fehlt wenn die Änderung "
+             "später zurückkommt Straße Köln Wörter zählen schön 🎉 heute früh genügt für jeden Lauf").split()
+    pick = random.Random(seed)
+    text = ""
+    while len(text) < length:
+        text += pick.choice(words) + " "
+    return text[:length].rstrip()
 
 
 def long_turn(r, device):
@@ -300,7 +312,18 @@ def main():
             watch(f"locked phone for round {number}", lambda: seen("ready", number), 180)
             name = f"r{number}.txt"
             asked_at = time.time()
-            if number == 1:
+            # KR_NOTES: what the rounds ask in turn, a command of so many characters or "60" lines.
+            notes = [note for note in os.environ.get("KR_NOTES", "").split(",") if note]
+            note = notes[(number - 1) % len(notes)] if notes else ""
+            if note == "lines":
+                lines = "\n".join(f"Zeile {i}: {prose(40, number * 100 + i)}" for i in range(1, 61))
+                r.say(f"Use the Write tool once to create the file {name} with exactly these 60 lines. If "
+                      f"it is refused just say so.\n{lines}")
+            elif note:
+                # The name first, so that the start of the words still says which round it is.
+                r.say("Run exactly this with Bash, once, and if it is refused just say so: "
+                      f"F={name}; echo \"{prose(int(note), number)}\" > \"$F\"")
+            elif number == 1:
                 # A long one: iOS keeps only the start of its words, and the buttons must still work.
                 r.say(f"Use the Write tool once to create the file {name} with 30 lines, line N reading "
                       "'Grüße 🎉 für N'. If it is refused just say so.")

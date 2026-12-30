@@ -51,6 +51,7 @@ cat >"$OUT/export.plist" <<PLIST
   <key>provisioningProfiles</key><dict>
     <key>to.kala.reach</key><string>KalaReach App Store</string>
     <key>to.kala.reach.push</key><string>KalaReach Push App Store</string>
+    <key>to.kala.reach.card</key><string>KalaReach Card App Store</string>
   </dict>
   <key>manageAppVersionAndBuildNumber</key><false/>
   <key>uploadSymbols</key><true/>

@@ -15,14 +15,16 @@ use crate::shared::Shared;
 use crate::store::{Folder, KeptMachine, Secrets, random};
 use crate::trouble::{Trouble, done};
 use data_encoding::{BASE64, BASE64URL_NOPAD, HEXLOWER};
+use flate2::read::DeflateDecoder;
 use kr_net::hides;
 use kr_net::iroh::EndpointId;
-use kr_wire::push::{Note, NoteWhat, PushPass, SEAL_AAD, SEAL_VERSION};
+use kr_wire::push::{Note, NoteWhat, PushPass, SEAL_AAD, SEAL_VERSION, Whole};
 use kr_wire::{Answer, Call, Hello, Request};
 use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashSet;
+use std::io::Read as _;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -62,6 +64,8 @@ const ABOUT: usize = 40;
 /// Far longer than any pass, and far longer than any reply of our server.
 const MAX_PASS: usize = 4096;
 const MAX_REPLY: usize = 64 * 1024;
+/// The most that [`Note::whole`] unpacks to.
+const MOST_WHOLE: u64 = 64 * 1024;
 
 /// What has to survive a restart of the app.
 #[derive(Default, Serialize, Deserialize)]
@@ -404,6 +408,17 @@ fn unsealed(key: &str, sealed: &[u8]) -> Option<Note> {
     serde_json::from_slice(plain).ok()
 }
 
+/// What [`Note::whole`] holds: all of an ask whose words a notification cuts.
+#[uniffi::export]
+pub fn read_whole(packed: String) -> Option<Whole> {
+    let packed = BASE64.decode(packed.as_bytes()).ok()?;
+    let mut json = Vec::new();
+    // Only a machine of ours seals a note, and still nothing this long is one.
+    let unpacked = DeflateDecoder::new(packed.as_slice()).take(MOST_WHOLE).read_to_end(&mut json);
+    unpacked.ok()?;
+    serde_json::from_slice(&json).ok()
+}
+
 /// Opens the sealed text of a push (base64) with the keys in `keep`.
 #[uniffi::export]
 pub fn open_note(sealed: String, keep: Arc<dyn SecretStore>) -> Result<OpenedNote, Trouble> {
@@ -471,6 +486,8 @@ pub async fn answer_from_push(
 ) -> Result<(), Trouble> {
     let ask = match &note.what {
         NoteWhat::Permission { ask } | NoteWhat::Question { ask, .. } => ask.clone(),
+        // The card showed all of it, which the notification couldn't.
+        NoteWhat::NeedsYou { ask } if note.whole.is_some() => ask.clone(),
         _ => return Err(Trouble::here("There is nothing to answer here.")),
     };
     let limit = Duration::from_secs(seconds.into());

@@ -170,7 +170,15 @@ final class PushRound: XCTestCase {
         let view = board.buttons["View"].firstMatch
         if view.waitForExistence(timeout: 3) { view.tap() }
         let button = board.buttons[name].firstMatch
-        return button.waitForExistence(timeout: 5) ? button : nil
+        if button.waitForExistence(timeout: 5) { return button }
+        // The card of a long note offers Allow only once its end has been on the screen.
+        for _ in 1...20 where board.buttons["Deny"].exists {
+            board.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+                .press(forDuration: 0.05,
+                       thenDragTo: board.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)))
+            if button.waitForExistence(timeout: 1) { return button }
+        }
+        return nil
     }
 
     /// The buttons of the notification with these words, also when another one takes its place.

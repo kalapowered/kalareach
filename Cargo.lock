@@ -2019,6 +2019,7 @@ name = "kr-core"
 version = "0.1.0"
 dependencies = [
  "data-encoding",
+ "flate2",
  "jni 0.21.1",
  "kr-brand",
  "kr-net",

@@ -66,7 +66,17 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
             }
             await Delivered.keep(note)
             let what = Self.buttons(for: note)
-            let category = PushCategories.identifier(for: what)
+            var category = PushCategories.identifier(for: what)
+            // Words that the notification cuts: the card shows them all and adds what answers.
+            if let packed = note.whole, let whole = readWhole(packed: packed) {
+                if !whole.question.isEmpty {
+                    category = PushCategories.cardQuestion
+                } else if case .permission = what {
+                    category = PushCategories.cardChange
+                } else {
+                    category = PushCategories.cardPermission
+                }
+            }
             if !category.isEmpty {
                 await PushCategories.register(for: what)
                 ready.categoryIdentifier = category

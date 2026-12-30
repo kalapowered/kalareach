@@ -11,6 +11,12 @@ enum PushCategories {
     private static let paired = "paired"
     private static let needsYou = "needs-you"
     private static let questionPrefix = "question."
+    /// For an ask whose words the notification cuts: the card draws all of it and adds what answers.
+    static let cardPermission = "card.permission"
+    static let cardQuestion = "card.question"
+    /// A change inside the session's folder whose path and counts show: Allow from the start, and the
+    /// card only shows its lines better.
+    static let cardChange = "card.change"
 
     static let allow = "allow"
     static let deny = "deny"
@@ -35,16 +41,30 @@ enum PushCategories {
         }
     }
 
+    private static var allowAction: UNNotificationAction {
+        UNNotificationAction(identifier: allow, title: "Allow", options: [.authenticationRequired])
+    }
+
+    private static var denyAction: UNNotificationAction {
+        UNNotificationAction(identifier: deny, title: "Deny", options: [.destructive])
+    }
+
+    private static var openAction: UNNotificationAction {
+        UNNotificationAction(identifier: open, title: "Open", options: [.foreground])
+    }
+
     private static var fixed: [UNNotificationCategory] {
         [
-            UNNotificationCategory(identifier: permission, actions: [
-                UNNotificationAction(identifier: allow, title: "Allow", options: [.authenticationRequired]),
-                UNNotificationAction(identifier: deny, title: "Deny", options: [.destructive]),
-            ], intentIdentifiers: []),
+            UNNotificationCategory(identifier: permission, actions: [allowAction, denyAction],
+                                   intentIdentifiers: []),
+            // Never an Allow here: the card adds it once it has shown all of the words.
+            UNNotificationCategory(identifier: cardPermission, actions: [denyAction, openAction],
+                                   intentIdentifiers: []),
+            UNNotificationCategory(identifier: cardQuestion, actions: [openAction], intentIdentifiers: []),
+            UNNotificationCategory(identifier: cardChange, actions: [allowAction, denyAction],
+                                   intentIdentifiers: []),
             // Too much to answer from a notification: several questions, many choices, a dialog.
-            UNNotificationCategory(identifier: needsYou, actions: [
-                UNNotificationAction(identifier: open, title: "Open", options: [.foreground]),
-            ], intentIdentifiers: []),
+            UNNotificationCategory(identifier: needsYou, actions: [openAction], intentIdentifiers: []),
             // Removing needs the app's connections, which only an app in front has.
             UNNotificationCategory(identifier: paired, actions: [
                 UNNotificationAction(identifier: remove, title: "Remove phone",
@@ -53,8 +73,22 @@ enum PushCategories {
         ]
     }
 
+    /// The card's buttons once all of the ask has been on the screen.
+    static func shown(_ whole: Whole) -> [UNNotificationAction] {
+        guard !whole.question.isEmpty else {
+            return (whole.allow ? [allowAction] : []) + [denyAction, openAction]
+        }
+        let answers = choiceActions(whole.choices.map(\.name), free: whole.free)
+        return answers + (answers.count < mostButtons ? [openAction] : [])
+    }
+
     /// The buttons of one question: its choices, and a field if something else can be typed.
     private static func question(_ identifier: String, choices: [String], free: Bool) -> UNNotificationCategory {
+        UNNotificationCategory(identifier: identifier, actions: choiceActions(choices, free: free),
+                               intentIdentifiers: [])
+    }
+
+    private static func choiceActions(_ choices: [String], free: Bool) -> [UNNotificationAction] {
         var actions: [UNNotificationAction] = choices.enumerated().map { index, name in
             UNNotificationAction(identifier: choicePrefix + String(index), title: name,
                                  options: [.authenticationRequired])
@@ -64,7 +98,7 @@ enum PushCategories {
                 identifier: reply, title: "Reply", options: [.authenticationRequired],
                 textInputButtonTitle: "Send", textInputPlaceholder: "Your answer"))
         }
-        return UNNotificationCategory(identifier: identifier, actions: actions, intentIdentifiers: [])
+        return actions
     }
 
     /// Makes the buttons for a note known to the system, before its notification shows. Only the

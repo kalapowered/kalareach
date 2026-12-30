@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 """setup-apple.py <folder>: makes sure that the bundle ids, their capabilities and the App Store profiles
-exist, and writes the two profiles into the folder. Safe to run again.
+exist, and writes their profiles into the folder. Safe to run again.
 
 Keychain sharing needs no capability. Time Sensitive Notifications is not a capability that the App Store
 Connect API accepts: switch it on once for to.kala.reach (Certificates, Identifiers & Profiles), or let
@@ -19,6 +19,7 @@ import asc  # noqa: E402
 BUNDLES = [
     ("to.kala.reach", "KalaReach", ["PUSH_NOTIFICATIONS", "ASSOCIATED_DOMAINS"], "KalaReach App Store", "app"),
     ("to.kala.reach.push", "KalaReach push service", [], "KalaReach Push App Store", "push"),
+    ("to.kala.reach.card", "KalaReach notification card", [], "KalaReach Card App Store", "card"),
 ]
 
 

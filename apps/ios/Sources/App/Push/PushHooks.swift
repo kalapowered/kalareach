@@ -118,23 +118,42 @@ enum PushHooks {
 
     private static func answer(to response: UNNotificationResponse, note: Note) -> (Answer, String)? {
         let action = response.actionIdentifier
+        // The card's buttons answer what the card showed, which the notification couldn't.
+        let category = response.notification.request.content.categoryIdentifier
+        if [PushCategories.cardPermission, PushCategories.cardQuestion].contains(category),
+           let whole = note.whole.flatMap({ readWhole(packed: $0) }) {
+            guard !whole.question.isEmpty else {
+                if action == PushCategories.allow, whole.allow { return (.allow(always: nil), "Allowed") }
+                if action == PushCategories.deny { return (.deny(say: nil), "Denied") }
+                return nil
+            }
+            return reply(to: response, question: whole.question, choices: whole.choices, free: whole.free)
+        }
         switch note.what {
         case .permission:
             if action == PushCategories.allow { return (.allow(always: nil), "Allowed") }
             if action == PushCategories.deny { return (.deny(say: nil), "Denied") }
         case .question(_, let question, let choices, let free):
-            if action == PushCategories.reply, free,
-               let typed = (response as? UNTextInputNotificationResponse)?.userText, !typed.isEmpty {
-                return (.replies(replies: [QuestionReply(question: question, choices: [], text: typed)]), typed)
-            }
-            if action.hasPrefix(PushCategories.choicePrefix),
-               let index = Int(action.dropFirst(PushCategories.choicePrefix.count)), choices.indices.contains(index) {
-                let choice = choices[index]
-                return (.replies(replies: [QuestionReply(question: question, choices: [choice.id], text: nil)]),
-                        choice.name)
-            }
+            return reply(to: response, question: question, choices: choices, free: free)
         default:
             break
+        }
+        return nil
+    }
+
+    private static func reply(
+        to response: UNNotificationResponse, question: String, choices: [NoteChoice], free: Bool
+    ) -> (Answer, String)? {
+        let action = response.actionIdentifier
+        if action == PushCategories.reply, free,
+           let typed = (response as? UNTextInputNotificationResponse)?.userText, !typed.isEmpty {
+            return (.replies(replies: [QuestionReply(question: question, choices: [], text: typed)]), typed)
+        }
+        if action.hasPrefix(PushCategories.choicePrefix),
+           let index = Int(action.dropFirst(PushCategories.choicePrefix.count)), choices.indices.contains(index) {
+            let choice = choices[index]
+            return (.replies(replies: [QuestionReply(question: question, choices: [choice.id], text: nil)]),
+                    choice.name)
         }
         return nil
     }
