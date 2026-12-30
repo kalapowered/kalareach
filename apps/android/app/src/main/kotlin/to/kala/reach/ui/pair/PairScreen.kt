@@ -314,10 +314,10 @@ private fun CameraSide(another: Boolean, progress: Progress, onCode: (String) ->
                 }
                 Corners(Modifier.fillMaxSize())
             }
-            Status(progress, light = true, again)
             // The camera's side is dark in either theme.
-            if (another) KalaTheme(dark = true) {
-                Column(Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(top = Space.l, bottom = Space.s)) {
+            KalaTheme(dark = true) {
+                Status(progress, again)
+                if (another) Column(Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(top = Space.l, bottom = Space.s)) {
                     InstallStep(inset = 0.dp) { windows ->
                         Text(
                             stringResource(if (windows) R.string.new_computer_windows else R.string.new_computer),
@@ -403,7 +403,7 @@ private fun TypeSide(
             Modifier.fillMaxWidth().padding(top = Space.s), style = Type.footnote, color = p.inkThird,
             textAlign = TextAlign.Center,
         )
-        Status(progress, light = false) {
+        Status(progress) {
             again()
             focus.requestFocus()
         }
@@ -443,7 +443,7 @@ private fun Cells(code: String) {
 
 /** One line of progress, in place, or why it stopped. */
 @Composable
-private fun Status(progress: Progress, light: Boolean, again: () -> Unit) {
+private fun Status(progress: Progress, again: () -> Unit) {
     val p = kala
     val words = progress.problem ?: when (val step = progress.step) {
         PairStep.Looking -> stringResource(R.string.looking)
@@ -452,7 +452,7 @@ private fun Status(progress: Progress, light: Boolean, again: () -> Unit) {
         is PairStep.Done -> stringResource(R.string.paired_with, step.name)
         null -> return
     }
-    val ink = if (progress.problem != null) p.danger else if (light) Color.White else p.ink
+    val ink = if (progress.problem != null) p.danger else p.ink
     Row(
         Modifier.fillMaxWidth().padding(top = Space.m).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
         horizontalArrangement = Arrangement.Center,
@@ -464,6 +464,6 @@ private fun Status(progress: Progress, light: Boolean, again: () -> Unit) {
         Text(words, style = Type.secondaryStrong, color = ink, textAlign = TextAlign.Center)
     }
     if (progress.problem != null) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        TextAction(stringResource(R.string.try_again), again, color = if (light) Color(0xFF9DC4B7) else p.sageText)
+        TextAction(stringResource(R.string.try_again), again)
     }
 }
