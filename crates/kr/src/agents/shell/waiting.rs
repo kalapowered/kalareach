@@ -355,7 +355,7 @@ impl Shell {
                 } else if reader.asks {
                     keep(cx, &next);
                 }
-            } else if offered.reader.asks {
+            } else if offered.reader.asks || offered.reader.may_ask {
                 // The one that asked has gone.
                 let meant = |next: &&String| offered.last.as_ref().is_none_or(|last| *next <= last);
                 for next in waits.iter().filter(|next| next.as_str() > id).filter(meant) {
