@@ -1229,10 +1229,17 @@ impl Hub {
         });
     }
 
-    /// Whether a session is over, once that is known.
+    /// Whether a session is over, once that is known. Its holder tells each connection by itself, so
+    /// who asks may have heard of the end a moment before this did.
     pub async fn is_over(&self, session: &str) -> bool {
-        while self.state().going.contains(session) {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+        let asked = Instant::now();
+        let unsure = || {
+            let state = self.state();
+            let early = state.sessions.contains_key(session) && asked.elapsed() < list::SETTLE;
+            early || state.going.contains(session)
+        };
+        while unsure() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
         self.session(session).is_none() && !self.frozen()
     }

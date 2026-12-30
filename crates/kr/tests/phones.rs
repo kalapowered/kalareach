@@ -525,7 +525,8 @@ async fn a_computer_that_goes_down_ends_no_session_on_the_phone() {
     kill(shell(&machine, &session));
     let over = Event::Ended { session };
     while timeout(SOON, control.from.next::<Event>()).await.unwrap().unwrap().unwrap() != over {}
-    while !matches!(timeout(SOON, from.term()).await.unwrap().unwrap(), Some(Term::Ended)) {}
+    let mut frame = async || timeout(SOON, from.term()).await.unwrap().unwrap();
+    while !matches!(frame().await.expect("the terminal is told of the end"), Term::Ended) {}
 }
 
 #[cfg(unix)]
