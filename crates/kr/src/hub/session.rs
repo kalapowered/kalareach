@@ -20,7 +20,7 @@ use crate::term::{Mark, Marked, View, key_bytes};
 use kr_hold::holder::{WINDOW_DUE, stops};
 use kr_plugin_api::Wish;
 use kr_plugin_api::manifest::Where;
-use kr_vt::names_secret;
+use kr_vt::{asks_secret, names_secret};
 use kr_wire::{
     Ask, AskWhat, Got, InstalledApp, Item, PaletteCommand, ScreenText, Secret, Session,
     SessionKind, SessionState, Spot, TermSize, What, When, Why,
@@ -1513,6 +1513,16 @@ impl Task {
         asks.then(|| Asker { front, prompt: password::prompt(&self.view) })
     }
 
+    /// Whether a program asks for a secret in a terminal of its own, as `sudo psql -W` does. Only its
+    /// words say so here, because this terminal shows nothing of what is typed all the time.
+    fn asks_out_of_sight(&self) -> bool {
+        let name = self.program.as_ref().map_or("", |program| &program.name);
+        let row = usize::from(self.view.cursor().0);
+        plugins::terminal_of(name) == Some(Where::Here)
+            && !self.view.full_screen()
+            && self.view.text_rows().get(row).is_some_and(|row| asks_secret(row))
+    }
+
     /// Somebody has typed an answer by another way than the password line.
     fn answered_here(&mut self) {
         let asked = self.question.open().is_some();
@@ -2576,6 +2586,7 @@ impl Task {
         if matches!(act, Act::Say { .. } | Act::Run { .. })
             && !ctrl_c
             && (self.question.open().is_some()
+                || self.asks_out_of_sight()
                 || self.asker().await.is_some_and(|asker| asker.prompt.is_some()))
         {
             // To a phone, a message that was refused stays with its words, to be sent again. These
