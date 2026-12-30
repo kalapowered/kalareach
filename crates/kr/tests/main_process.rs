@@ -2622,6 +2622,49 @@ fn what_a_script_of_claudes_made_is_shown_and_nothing_of_others() {
     assert_eq!(files()[3], "report.pdf");
 }
 
+/// A message that waited goes in as soon as the turn is over. What that turn made still stands above
+/// it.
+#[test]
+fn the_cards_of_a_turn_stand_above_the_message_that_waited() {
+    let (claude, _main) = StandIn::start("waited", &[]);
+    let folder = claude.home.0.join("project");
+    std::fs::create_dir(&folder).unwrap();
+    let hook = |name: &str, tool: &str, input: Value| {
+        claude.hook(json!({ "hook_event_name": name, "tool_name": tool, "tool_input": input,
+                            "tool_use_id": "t", "cwd": folder }));
+    };
+    claude.write(&[asked("u0", "Draw chart 0")]);
+    hook("UserPromptSubmit", "", Value::Null);
+    let rounds = 6;
+    for n in 0..rounds {
+        // Long enough that a look at all that it names takes its time.
+        let names: Vec<_> = (0..4000).map(|other| format!("none-{n}-{other}.png")).collect();
+        let command = format!("python3 plot.py chart-{n}.png {}", names.join(" "));
+        let run = json!({ "command": command });
+        hook("PreToolUse", "Bash", run.clone());
+        std::fs::write(folder.join(format!("chart-{n}.png")), "x").unwrap();
+        hook("PostToolUse", "Bash", run);
+        claude.write(&[wrote(&format!("a{n}"), &format!("Chart {n} is ready."))]);
+        hook("Stop", "", Value::Null);
+        claude.write(&[asked(&format!("u{}", n + 1), &format!("Draw chart {}", n + 1))]);
+        hook("UserPromptSubmit", "", Value::Null);
+    }
+    claude.until_shown("the last message is shown", &format!("Draw chart {rounds}"));
+    let text = |item: &Value| {
+        let what = &item["what"];
+        what["text"].as_str().or(what["file"]["name"].as_str()).map(str::to_owned)
+    };
+    let shown = || claude.shown().iter().filter_map(text).collect::<Vec<_>>();
+    until("all cards are there", || {
+        shown().iter().filter(|text| text.ends_with(".png")).count() == rounds
+    });
+    let turn =
+        |n| [format!("Draw chart {n}"), format!("Chart {n} is ready."), format!("chart-{n}.png")];
+    let mut wanted: Vec<String> = (0..rounds).flat_map(turn).collect();
+    wanted.push(format!("Draw chart {rounds}"));
+    assert_eq!(shown(), wanted);
+}
+
 /// A conversation of weeks that is opened again has so many items that the plugin asks for more at
 /// once than for anything else.
 #[test]

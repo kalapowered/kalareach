@@ -124,8 +124,7 @@ pub fn want(follower: &Arc<Follower>, asked: Asked, want: Want, tail: Vec<u8>) {
         Want::Made(made) if made.until.is_some() => follower.finds(made, asked),
         Want::Made(made) => {
             let turn = format!("{}-{}", follower.module().id, made.since);
-            made::show(cx, &turn, move || turn_of(made));
-            asked.done();
+            made::show(cx, &turn, move || turn_of(made), move || asked.done());
         }
         Want::Process { pid } => follower.look_up(pid, asked),
         Want::Join => follower.joins(asked),

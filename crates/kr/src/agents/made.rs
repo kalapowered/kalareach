@@ -127,9 +127,14 @@ pub fn in_text(path: &Path, text: &str, folder: &Path, at: SystemTime) -> Vec<Na
     named
 }
 
-/// Puts the turn's files into the conversation, under ids that begin with `turn`. `made` may take its
-/// time.
-pub fn show(cx: &Cx, turn: &str, made: impl FnOnce() -> Turn + Send + 'static) {
+/// Puts the turn's files into the conversation, under ids that begin with `turn`, and says when they
+/// are there. `made` may take its time.
+pub fn show(
+    cx: &Cx,
+    turn: &str,
+    made: impl FnOnce() -> Turn + Send + 'static,
+    done: impl FnOnce() + Send + 'static,
+) {
     let (cx, turn) = (cx.clone(), turn.to_owned());
     tokio::spawn(async move {
         // A disk on a server may not answer, and macOS may ask the person first.
@@ -141,6 +146,7 @@ pub fn show(cx: &Cx, turn: &str, made: impl FnOnce() -> Turn + Send + 'static) {
         for (number, file) in files.into_iter().enumerate() {
             cx.put(format!("made-{turn}-{number}"), What::File { file });
         }
+        done();
     });
 }
 
