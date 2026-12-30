@@ -77,10 +77,11 @@ impl Talk {
         Talk { epoch, rev: 0, place: 0, items, gone: 0, queued }
     }
 
-    /// Goes on after the main process restarted. A phone may have revisions that were not saved, so
-    /// the next ones must be higher than any of them.
+    /// Goes on after the main process restarted. A phone may have revisions and places that were not
+    /// saved, so the next ones must be higher than any of them.
     pub fn resume(&mut self) {
         self.rev += 1 << 32;
+        self.place += 1 << 32;
     }
 
     /// The same items as a new conversation, after some that came in between were lost.
@@ -628,6 +629,23 @@ mod tests {
         let talk = talk.smaller(1).unwrap();
         let Event::Items { fresh, .. } = talk.after("s", "e", 300) else { panic!() };
         assert!(!fresh);
+    }
+
+    #[test]
+    fn what_comes_after_a_crash_comes_after_all_that_a_phone_has() {
+        let mut talk = Talk::new("e".to_owned());
+        let put = |talk: &mut Talk, id: u32| {
+            let what = What::Note { text: "note".into(), bad: false };
+            let item = Item { id: id.to_string(), place: 0, rev: 0, at: 0, what, from: None };
+            talk.put("s", item);
+            talk.items.last().map(|item| (item.rev, item.place)).unwrap()
+        };
+        put(&mut talk, 0);
+        let mut saved = talk.clone();
+        let (rev, place) = (1..400).map(|id| put(&mut talk, id)).last().unwrap();
+        saved.resume();
+        let next = put(&mut saved, 400);
+        assert!(next.0 > rev && next.1 > place, "{next:?}");
     }
 
     #[test]
