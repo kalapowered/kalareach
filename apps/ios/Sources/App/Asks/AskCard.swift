@@ -14,15 +14,20 @@ struct AskCard: View {
 
     @Environment(AppModel.self) private var model
     @Environment(\.verticalSizeClass) private var screenHeight
+    @Environment(\.dynamicTypeSize) private var type
+    @ScaledMetric(relativeTo: .subheadline) private var leaf: CGFloat = 1
     @State private var commandHeight: CGFloat = 52
     /// Not known before the change is laid out, and until then it counts as more than fits.
     @State private var changeHeight: CGFloat?
     @State private var whole = false
 
     private var answering: Answering? { model.answering[open.id] }
-    private var commandLimit: CGFloat { roomy ? 240 : 112 }
-    private var planLimit: CGFloat { screenHeight == .compact ? 112 : roomy ? 340 : 200 }
-    private var changeLimit: CGFloat { screenHeight == .compact ? 48 : roomy ? 220 : 112 }
+    /// With very large text the card is long and scrolls as one piece, past all that is asked and on to
+    /// the answers. A part that scrolled inside it would catch the finger.
+    private var inOnePiece: Bool { type.isAccessibilitySize }
+    private var commandLimit: CGFloat { inOnePiece ? .infinity : roomy ? 240 : 112 }
+    private var planLimit: CGFloat { inOnePiece ? .infinity : screenHeight == .compact ? 112 : roomy ? 340 : 200 }
+    private var changeLimit: CGFloat { screenHeight == .compact ? 48 : roomy || inOnePiece ? 220 : 112 }
     /// More lines than any card shows: the rest is not worth laying out.
     private static let changeLines = 40
 
@@ -38,7 +43,7 @@ struct AskCard: View {
                 } else {
                     command(detail, within: diff?.isEmpty == false ? fromFolder(detail) : nil)
                 }
-                if roomy, let why, !why.isEmpty {
+                if roomy || inOnePiece, let why, !why.isEmpty {
                     Text(why).font(Type.second).foregroundStyle(.inkSecond)
                 }
                 if !open.ask.changed.isEmpty {
@@ -87,14 +92,14 @@ struct AskCard: View {
                 headline("\(open.ask.appName) asks", font: large ? Type.noteStrong : nil)
                 QuestionAnswer(
                     open: open, questions: questions, answering: answering,
-                    limit: roomy ? .infinity : screenHeight == .compact ? 100 : 280, large: large)
+                    limit: roomy || inOnePiece ? .infinity : screenHeight == .compact ? 100 : 280, large: large)
             case .inTerminal(let text, let rows, let keys, let seen):
                 // A numbered menu is asked in its own words, with its choices on buttons.
                 if !text.isEmpty, !menuChoices(rows: rows, keys: keys).isEmpty {
                     headline(text)
                 } else {
                     headline("\(open.ask.appName) is waiting for you")
-                    if !text.isEmpty { Text(text).font(Type.name).lineLimit(2) }
+                    if !text.isEmpty { Text(text).font(Type.name).lineLimit(inOnePiece ? nil : 2) }
                 }
                 if keys.isEmpty {
                     Text("\(open.ask.appName) can only be answered in the terminal.")
@@ -147,12 +152,14 @@ struct AskCard: View {
         // The mark's middle goes on the middle of the title's capitals.
         let capital = UIFont.preferredFont(forTextStyle: roomy ? .body : .subheadline).capHeight
         return HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Leaf().fill(Color.amberLeaf).frame(width: 6, height: 16).accessibilityHidden(true)
+            Leaf().fill(Color.amberLeaf).frame(width: 6 * min(leaf, 1.6), height: 16 * min(leaf, 1.6))
+                .accessibilityHidden(true)
                 .alignmentGuide(.firstTextBaseline) { ($0.height + capital) / 2 }
             Text(text)
                 .font(font ?? (roomy ? Type.name : Type.secondStrong))
                 .foregroundStyle(.ink)
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
         }
     }
 
@@ -206,6 +213,7 @@ struct AskCard: View {
                 if let file {
                     Text(file)
                         .font(Type.mono)
+                        .codeSize()
                         .foregroundStyle(.ink)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -324,7 +332,9 @@ private struct PermissionAnswer: View {
     private var content: some View {
         VStack(spacing: Space.xs) {
             if telling {
-                TextField("What should \(open.ask.appName) do instead?", text: $say, axis: .vertical)
+                let asks = "What should \(open.ask.appName) do instead?"
+                if type.isAccessibilitySize { FieldName(asks) }
+                TextField(asks, text: $say, prompt: type.isAccessibilitySize ? Text("") : nil, axis: .vertical)
                     .lineLimit(1...4)
                     .focused($focused)
                     .padding(.horizontal, Space.s)
@@ -332,27 +342,39 @@ private struct PermissionAnswer: View {
                     .background(Color.fill, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
                     .accessibilityIdentifier("deny-say")
             }
-            let layout = type.isAccessibilitySize
-                ? AnyLayout(VStackLayout(spacing: Space.xs)) : AnyLayout(HStackLayout(spacing: Space.xs))
-            layout {
-                button("Deny", allows: false, kind: .strong) {
-                    model.answer(open, with: .deny(say: telling && !say.isEmpty ? say : nil))
-                }
-                if !telling, let instead {
-                    Button(instead.title, action: instead.action)
-                        .buttonStyle(CapsuleStyle(kind: .primary, height: 46))
-                        .disabled(busy)
-                        .accessibilityIdentifier(instead.id)
-                } else if telling || allows {
-                    button(telling ? "Deny and send" : "Allow", allows: !telling, kind: telling ? .strong : .primary) {
-                        model.answer(open, with: telling
-                            ? .deny(say: say.isEmpty ? nil : say) : .allow(always: nil))
-                    }
-                }
+            if type.isAccessibilitySize {
+                // Deny and Allow stay one beside the other, so that both are in view at once. Longer
+                // words need the whole width.
+                let layout = instead == nil
+                    ? AnyLayout(HStackLayout(spacing: Space.xs)) : AnyLayout(VStackLayout(spacing: Space.xs))
+                layout { answers }
                 more
+            } else {
+                HStack(spacing: Space.xs) {
+                    answers
+                    more
+                }
             }
         }
         .animation(Motion.quick, value: telling)
+    }
+
+    @ViewBuilder
+    private var answers: some View {
+        button("Deny", allows: false, kind: .strong) {
+            model.answer(open, with: .deny(say: telling && !say.isEmpty ? say : nil))
+        }
+        if !telling, let instead {
+            Button(instead.title, action: instead.action)
+                .buttonStyle(CapsuleStyle(kind: .primary, height: 46))
+                .disabled(busy)
+                .accessibilityIdentifier(instead.id)
+        } else if telling || allows {
+            button(telling ? "Deny and send" : "Allow", allows: !telling, kind: telling ? .strong : .primary) {
+                model.answer(open, with: telling
+                    ? .deny(say: say.isEmpty ? nil : say) : .allow(always: nil))
+            }
+        }
     }
 
     /// The button that was pressed shows a tick and the word once the machine has it.
@@ -365,6 +387,8 @@ private struct PermissionAnswer: View {
             Button(action: action) {
                 if mine, answering?.state == .done {
                     Label(answering?.word ?? "", systemImage: "checkmark")
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
                 } else if mine, answering?.state == .sending {
                     ProgressView().tint(kind == .primary ? Color.onSage : Color.ink)
                 } else {
@@ -402,7 +426,8 @@ private struct PermissionAnswer: View {
         } label: {
             Group {
                 if type.isAccessibilitySize {
-                    Text("More").font(Type.button).frame(maxWidth: .infinity)
+                    Text("More").font(Type.button).dynamicTypeSize(...DynamicTypeSize.accessibility3)
+                        .frame(maxWidth: .infinity)
                 } else {
                     Image(systemName: "ellipsis").font(.system(size: 17, weight: .semibold))
                 }
@@ -418,6 +443,22 @@ private struct PermissionAnswer: View {
     }
 }
 
+/// What a field is for, above it: with very large text its own line has no room for the words.
+private struct FieldName: View {
+    let words: String
+    init(_ words: String) { self.words = words }
+
+    var body: some View {
+        Text(words)
+            .font(Type.second)
+            .foregroundStyle(.inkSecond)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // The field says it.
+            .accessibilityHidden(true)
+    }
+}
+
 private struct QuestionAnswer: View {
     let open: OpenAsk
     let questions: [Question]
@@ -428,6 +469,7 @@ private struct QuestionAnswer: View {
     let large: Bool
 
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var type
     @State private var height: CGFloat = 0
     @State private var picked: [String: Set<String>] = [:]
     @State private var typed: [String: String] = [:]
@@ -534,8 +576,9 @@ private struct QuestionAnswer: View {
             if !new.isEmpty, !question.many { picked[question.id] = [] }
         }
         let placeholder = question.choices.isEmpty ? "Your answer" : "Or write your own"
-        let prompt = Text(placeholder).foregroundStyle(Color.inkThird)
+        let prompt = Text(type.isAccessibilitySize ? "" : placeholder).foregroundStyle(Color.inkThird)
         let shape = RoundedRectangle(cornerRadius: Radius.small, style: .continuous)
+        if type.isAccessibilitySize { FieldName(placeholder) }
         Group {
             if question.secret {
                 SecureField(placeholder, text: text, prompt: prompt)

@@ -118,7 +118,9 @@ private struct NeedsYouView: View {
     let measured: (CGFloat) -> Void
 
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var type
     @State private var shown: OpenAsk?
+    @State private var position = ScrollPosition(edge: .top)
     /// The sheet goes because the person went somewhere from it, which isn't "Not now".
     @State private var leaving = false
     /// Somebody else answered what was on screen.
@@ -155,6 +157,12 @@ private struct NeedsYouView: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured($0 + Space.m) }
         }
         .scrollBounceBehavior(.basedOnSize)
+        // Very large text goes on below the screen, with the answers at its end. The next ask begins at
+        // its start, wherever the last one was left.
+        .fadingEdges()
+        .scrollPosition($position)
+        .scrollIndicatorsFlash(trigger: shown?.id)
+        .onChange(of: shown?.id) { _, _ in position.scrollTo(edge: .top) }
         .onAppear { advance() }
         .onChange(of: model.standingAsks.map(\.id)) { _, _ in check() }
         .onChange(of: model.answering) { _, _ in check() }
@@ -168,18 +176,21 @@ private struct NeedsYouView: View {
 
     private func header(_ open: OpenAsk) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            // A question is its own headline.
-            if case .question = open.ask.what {
+            // A question is its own headline, and with very large text the first screen is for what is asked.
+            if type.isAccessibilitySize {
+                count
+                place(open)
+            } else if case .question = open.ask.what {
                 HStack(alignment: .firstTextBaseline) {
                     place(open)
                     Spacer()
-                    position
+                    count
                 }
             } else {
                 HStack(alignment: .firstTextBaseline) {
                     Text("Needs you").font(Type.askTitle).accessibilityAddTraits(.isHeader)
                     Spacer()
-                    position
+                    count
                 }
                 place(open)
             }
@@ -188,7 +199,7 @@ private struct NeedsYouView: View {
 
     /// The one shown is the first of those still waiting.
     @ViewBuilder
-    private var position: some View {
+    private var count: some View {
         if queue.count > 1 {
             Text("1 of \(queue.count)").font(Type.note).foregroundStyle(.inkThird)
         }
@@ -199,11 +210,22 @@ private struct NeedsYouView: View {
         Button {
             openSession(open)
         } label: {
-            Text("\(open.machine.name) · \(Words.folder(open.ask.folder, home: open.machine.home))")
-                .font(Type.second)
-                .foregroundStyle(.inkSecond)
-                .lineLimit(2)
-                .frame(minHeight: 44, alignment: .leading)
+            let folder = Words.folder(open.ask.folder, home: open.machine.home)
+            Group {
+                if type.isAccessibilitySize {
+                    // Below each other, so that the folder has a line of its own to stand on.
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(open.machine.name)
+                        if !folder.isEmpty { Text(folder).asWritten() }
+                    }
+                    .multilineTextAlignment(.leading)
+                } else {
+                    Text("\(open.machine.name) · \(folder)").lineLimit(2)
+                }
+            }
+            .font(Type.second)
+            .foregroundStyle(.inkSecond)
+            .frame(minHeight: 44, alignment: .leading)
         }
         .buttonStyle(PressStyle())
         .accessibilityHint("Opens the session")

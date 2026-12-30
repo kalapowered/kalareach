@@ -17,6 +17,8 @@ struct DialogAnswer: View {
     /// Presses one key on the computer. It fails when the screen is no longer the one shown here.
     let press: (String) async throws -> Void
 
+    @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.verticalSizeClass) private var tall
     @State private var height: CGFloat = 0
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var sending: String?
@@ -36,9 +38,9 @@ struct DialogAnswer: View {
         let choices = menuChoices(rows: rows, keys: keys)
         let numbered = !choices.isEmpty
         let others = keys.filter { key in !choices.contains { $0.key == key } }
-        let words = numbered ? menuRow.map { self.words(above: $0) } ?? "" : ""
+        let words = numbered ? self.words(above: menuRow ?? rows.count) : ""
         // A choice is taken by somebody who had all of the question before them.
-        let read = words.isEmpty || wordsHeight > 0 && wordsHeight <= Self.window || readAll
+        let read = words.isEmpty || wordsHeight > 0 && wordsHeight <= window || readAll
         VStack(alignment: .leading, spacing: Space.s) {
             if numbered {
                 if !words.isEmpty { question(words) }
@@ -56,15 +58,15 @@ struct DialogAnswer: View {
             // Each picture of the screen has buttons of its own: a finger that went down on the one
             // before doesn't answer this one.
             VStack(spacing: Space.xs) {
-                ForEach(choices, id: \.key) { button($0).disabled(!read) }
-                if !numbered { keypad(others, menu: false) }
+                ForEach(choices, id: \.key) { button($0).disabled(!read).opacity(read ? 1 : Self.unread) }
+                if !numbered { keypad(others, menu: false, read: true) }
             }
             .id(seen)
             .allowsHitTesting(still)
             if numbered {
                 if more {
                     screen(menu: menuRow.map { ($0, $0) }, thirds: 2, id: "ask-screen")
-                    keypad(others, menu: true).id(seen).allowsHitTesting(still)
+                    keypad(others, menu: true, read: read).id(seen).allowsHitTesting(still)
                 } else {
                     Button("More") { more = true }
                         .buttonStyle(.plainLink)
@@ -103,7 +105,12 @@ struct DialogAnswer: View {
         }
     }
 
-    private static let window: CGFloat = 200
+    /// On its side a phone shows less of the card than that, and then the end of what is in here could
+    /// stay below its edge.
+    private var window: CGFloat { tall == .compact ? 120 : type.isAccessibilitySize ? 240 : 200 }
+
+    /// How pale a choice or a key is that waits until the question is read.
+    private static let unread = 0.5
 
     /// One-time codes that stand alone on their rows, as in "ABCD-12345": they are typed elsewhere.
     private var codes: [String] {
@@ -116,12 +123,15 @@ struct DialogAnswer: View {
             UIPasteboard.general.string = code
             copied = code
         } label: {
-            HStack(spacing: Space.s) {
+            Beside(alignment: .center) {
+                // Smaller before it breaks: it is typed letter by letter.
                 Text(code).font(.system(.title3, design: .monospaced).weight(.semibold)).foregroundStyle(.ink)
-                Spacer(minLength: 0)
+                    .lineLimit(1).minimumScaleFactor(0.5).barSize()
+            } second: {
                 Text(copied == code ? "Copied" : "Copy").font(Type.secondStrong).foregroundStyle(.sageText)
             }
             .padding(.horizontal, Space.s)
+            .padding(.vertical, Space.xxs)
             .frame(minHeight: 46)
             .background(Color.fill, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
         }
@@ -132,8 +142,8 @@ struct DialogAnswer: View {
     /// The row that the menu's first choice stands on.
     private var menuRow: Int? {
         rows.lastIndex { row in
-            let words = row.drop { " │┃║❯›▶".contains($0) }
-            return words.hasPrefix("1. ") || words.hasPrefix("1) ")
+            let words = row.drop { $0.isWhitespace || "│┃║❯›▶".contains($0) }
+            return words.prefixMatch(of: /1[.)]\s/) != nil
         }
     }
 
@@ -169,6 +179,7 @@ struct DialogAnswer: View {
             Text(Links.linked(AttributedString(words)))
                 .textSelection(.enabled)
                 .font(Type.second)
+                .codeSize()
                 .foregroundStyle(.inkSecond)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
@@ -185,7 +196,9 @@ struct DialogAnswer: View {
         .onScrollGeometryChange(for: Bool.self) { $0.visibleRect.minY < 1 } action: { _, atStart in
             if scrolled, atStart { readAll = true }
         }
-        .frame(height: min(wordsHeight == 0 ? 80 : wordsHeight, Self.window))
+        .frame(height: min(wordsHeight == 0 ? 80 : wordsHeight, window))
+        // Other words stand at their own end, wherever the ones before were left.
+        .id(words)
         .accessibilityIdentifier("ask-rows")
     }
 
@@ -197,6 +210,7 @@ struct DialogAnswer: View {
             Text(Links.linked(Ansi.attributed(rows.joined(separator: "\n"))))
                 .textSelection(.enabled)
                 .font(Type.monoNote)
+                .barSize()
                 .foregroundStyle(Color.blockText)
                 .tint(Color.blockText)
                 .fixedSize()
@@ -211,7 +225,7 @@ struct DialogAnswer: View {
         }
         .scrollBounceBehavior(.basedOnSize, axes: [.horizontal, .vertical])
         .fadingEdges()
-        .frame(height: min(height == 0 ? 80 : height, Self.window))
+        .frame(height: min(height == 0 ? 80 : height, window))
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.block, in: RoundedRectangle(cornerRadius: Radius.block, style: .continuous))
         .accessibilityIdentifier(id)
@@ -220,11 +234,11 @@ struct DialogAnswer: View {
     /// What is asked stands above its menu, so the menu's start goes no higher than that, however
     /// much follows it.
     private func reveal(_ menu: (start: Int, cursor: Int)?, thirds: CGFloat) {
-        guard let menu, height > Self.window else { return }
+        guard let menu, height > window else { return }
         let row = (height - 2 * Space.s) / CGFloat(rows.count)
-        let placed = CGFloat(menu.start) * row + Space.s - Self.window * thirds / 3
-        let cursorInView = CGFloat(menu.cursor + 1) * row + Space.s - Self.window
-        position.scrollTo(y: min(max(0, placed, cursorInView), height - Self.window))
+        let placed = CGFloat(menu.start) * row + Space.s - window * thirds / 3
+        let cursorInView = CGFloat(menu.cursor + 1) * row + Space.s - window
+        position.scrollTo(y: min(max(0, placed, cursorInView), height - window))
     }
 
     /// A choice of the menu, by its words; it presses the digit that stands before it on the screen.
@@ -238,6 +252,9 @@ struct DialogAnswer: View {
             }
             .multilineTextAlignment(.leading)
             .foregroundStyle(.ink)
+            .asWritten()
+            // As large as the words of any other button: larger, "(recommended)" breaks in two.
+            .dynamicTypeSize(...DynamicTypeSize.accessibility3)
             .padding(.horizontal, Space.s)
             .padding(.vertical, Space.xs)
             .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
@@ -250,44 +267,57 @@ struct DialogAnswer: View {
 
     /// In one row when they fit, else in rows by what they do, the keys that answer last. In the same
     /// order whatever the computer names first, so that a key is where it was. Under a menu's choices
-    /// they are smaller and none stands out.
-    private func keypad(_ keys: [String], menu: Bool) -> some View {
+    /// they are smaller and none stands out, and only those that move or leave work before the question
+    /// is read: any other can take a choice.
+    private func keypad(_ keys: [String], menu: Bool, read: Bool) -> some View {
         let sorted = keys.sorted { Self.place($0) < Self.place($1) }
         let groups = [0..<102, 102..<108, 108..<200]
             .map { places in sorted.filter { places.contains(Self.place($0)) } }
             .filter { !$0.isEmpty }
         return ViewThatFits(in: .horizontal) {
             // More than five crowd each other, even where they would just fit.
-            if sorted.count <= 5 { row(sorted, menu: menu) }
+            if sorted.count <= 5 { HStack(spacing: Space.xs) { row(sorted, menu: menu, read: read) } }
             VStack(spacing: Space.xs) {
-                ForEach(groups, id: \.self) { row($0, menu: menu) }
+                ForEach(groups, id: \.self) { keys in HStack(spacing: Space.xs) { row(keys, menu: menu, read: read) } }
+            }
+            // A dozen letters, as git asks for each part of a change.
+            FlowLayout(spacing: Space.xs) {
+                ForEach(groups, id: \.self) { row($0, menu: menu, read: read).fixedSize() }
             }
         }
+        .barSize()
     }
 
-    private func row(_ keys: [String], menu: Bool) -> some View {
-        HStack(spacing: Space.xs) {
-            ForEach(keys, id: \.self) { name in
-                let (label, spoken) = Self.words(name)
-                let enter = name == "enter" && !menu
-                pressable(name, shape: Capsule()) {
-                    Group {
-                        if sending == name {
-                            ProgressView().tint(enter ? Color.onSage : Color.ink)
-                        } else {
-                            // Never cut: a key that says "Sp..." says nothing.
-                            Text(label).lineLimit(1).fixedSize()
-                        }
+    private static let harmless: Set = ["up", "down", "left", "right", "tab", "esc", "ctrl+c"]
+
+    private func row(_ keys: [String], menu: Bool, read: Bool) -> some View {
+        ForEach(keys, id: \.self) { name in
+            let (label, spoken) = Self.words(name)
+            let enter = name == "enter" && !menu
+            let waits = !read && !Self.harmless.contains(name)
+            let side = type.isAccessibilitySize ? Space.xs : Space.xxs
+            pressable(name, shape: Capsule()) {
+                ZStack {
+                    // Wide enough for a finger where the word is short. A minimum on the frame below
+                    // would let a full row squeeze "Space" out of its shape.
+                    Color.clear.frame(width: 48 - 2 * side, height: 0)
+                    if sending == name {
+                        ProgressView().tint(enter ? Color.onSage : Color.ink)
+                    } else {
+                        // Never cut: a key that says "Sp..." says nothing.
+                        Text(label).lineLimit(1).fixedSize()
                     }
-                    .font(Type.button)
-                    .foregroundStyle(enter ? Color.onSage : Color.ink)
-                    .padding(.horizontal, Space.xxs)
-                    .frame(minWidth: 48, maxWidth: .infinity, minHeight: menu ? 44 : 48)
-                    .background(enter ? Color.sageFill : Color.fillStrong, in: Capsule())
                 }
-                .accessibilityLabel(spoken)
-                .accessibilityIdentifier("key-\(name)")
+                .font(Type.button)
+                .foregroundStyle(enter ? Color.onSage : Color.ink)
+                .padding(.horizontal, side)
+                .frame(maxWidth: .infinity, minHeight: menu ? 44 : 48)
+                .background(enter ? Color.sageFill : Color.fillStrong, in: Capsule())
             }
+            .disabled(waits)
+            .opacity(waits ? Self.unread : 1)
+            .accessibilityLabel(spoken)
+            .accessibilityIdentifier("key-\(name)")
         }
     }
 
