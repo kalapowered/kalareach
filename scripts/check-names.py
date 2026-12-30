@@ -7,13 +7,14 @@ session. What depends on one of them belongs in its plugin.
     scripts/check-names.py --shorten   # look, and take out of the list what isn't needed any more
 
 It reads the code and the texts in crates/*/src and in the apps, and the names of the files there, but
-no comments and no tests. It takes the names from the plugins, and those that no plugin has from the
-list below.
+no comments and no tests. It takes the names from the plugins, which cargo knows where to find, and
+those that no plugin has from the list below.
 
 scripts/names.txt says where a name may stand, and why. A line there that isn't needed fails as well,
 so the list only ever gets shorter.
 """
 
+import json
 import re
 import subprocess
 import sys
@@ -43,8 +44,6 @@ OURS = ["more", "most", "r", "env", "time", "screen"]
 # How the names of a shell's scripts end.
 SCRIPTS = {".sh": "sh", ".ps1": "powershell"}
 
-# `plugins/codex/codex.toml` is one with code, and `plugins/programs/htop.toml` one without.
-MANIFEST = re.compile(r"plugins/(programs/[^/]+|([^/]+)/\2)\.toml")
 TESTS = re.compile(r"/(tests?|testdata|androidTest|debug|Fake|UITests)/|/tests\.rs$")
 # Of Rust, Swift, Kotlin and Java.
 CODE = re.compile(
@@ -67,13 +66,24 @@ def tracked(*where):
     return [name for name in files.stdout.decode().split("\0") if name and (ROOT / name).is_file()]
 
 
+def manifests():
+    """The file of each plugin: `programs/htop.toml` for one without code, `codex/codex.toml` for others."""
+    told = subprocess.run(
+        ["cargo", "metadata", "--format-version", "1", "--locked"], cwd=ROOT, stdout=subprocess.PIPE
+    )
+    if told.returncode:
+        sys.exit("cargo can't say where the plugins are")
+    packages = json.loads(told.stdout)["packages"]
+    all_of_them = next(package for package in packages if package["name"] == "kr-plugins")
+    folder = Path(all_of_them["manifest_path"]).parent.parent
+    files = [*folder.glob("programs/*.toml"), *folder.glob("*/*.toml")]
+    return [file for file in files if file.parent.name in ("programs", file.stem)]
+
+
 def names():
-    files = [file for file in tracked("plugins") if MANIFEST.fullmatch(file)]
-    if not files:
-        sys.exit("there are no plugins where this looks for them")
     known = set(OTHERS)
-    for file in files:
-        manifest = tomllib.loads((ROOT / file).read_text())
+    for file in manifests():
+        manifest = tomllib.loads(file.read_text())
         program = manifest.get("program", manifest)
         shells = [kind["name"] for kind in manifest.get("shell", {}).get("kinds", [])]
         for name in program.get("commands", []) + program.get("called", []) + shells:

@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
-# Plays the rounds with this kr and with agents that need no account: plugins/test-agents.
+# Plays the rounds with this kr and with agents that need no account: `test-agents` of the plugins.
 # usage: ci-rounds.sh <kr>
 set -eu
 kr=$(realpath "$1")
@@ -8,10 +8,11 @@ cd "$(dirname "$0")/.."
 
 work=$(mktemp -d)
 trap 'rm -rf "${work:?}"' EXIT
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/plugins/target}"
-cargo build --locked --manifest-path plugins/Cargo.toml -p kr-test-agents
+all=$(cargo metadata --format-version 1 --locked | jq -r '.packages[] | select(.name == "kr-plugins").manifest_path')
+target=${CARGO_TARGET_DIR:-$PWD/target}/agents
+cargo build --locked --manifest-path "${all%/all/*}/Cargo.toml" --target-dir "$target" -p kr-test-agents
 mkdir "$work/bin"
-cp "$CARGO_TARGET_DIR/debug/codex" "$work/bin/"
+cp "$target/debug/codex" "$work/bin/"
 # The round then copies no account. The agent doesn't read what stands here.
 echo 'model_provider = "none"' >"$work/provider.toml"
 
