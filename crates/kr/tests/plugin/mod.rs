@@ -739,7 +739,7 @@ async fn nothing_is_typed_into_a_dialog_that_nobody_has_seen() {
     desk.sender().unwrap().input(1, b"\r").unwrap();
     tokio::time::sleep(Duration::from_millis(2300)).await;
     let answered = press_again(&id, seen, 3).await;
-    assert!(answered.starts_with("Something was typed in the terminal"), "{answered}");
+    assert!(answered.starts_with("Something was typed already"), "{answered}");
     drop(desk);
 
     // And where a phone gives it in the terminal itself.
@@ -749,7 +749,7 @@ async fn nothing_is_typed_into_a_dialog_that_nobody_has_seen() {
     shell.press("enter");
     tokio::time::sleep(Duration::from_millis(500)).await;
     let answered = press_again(&id, seen, 4).await;
-    assert!(answered.starts_with("Something was typed in the terminal"), "{answered}");
+    assert!(answered.starts_with("Something was typed already"), "{answered}");
 
     // Nobody has the session open, as with an answer from a notification, so it is drawn rarely.
     drop(talk);

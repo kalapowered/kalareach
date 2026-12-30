@@ -451,7 +451,7 @@ impl TerminalCard {
 
 /// What a phone hears where a key beside the card may have answered it.
 pub fn typed_there() -> Got {
-    no(Why::NotNow, "Something was typed in the terminal. If it still asks, use Terminal.")
+    no(Why::NotNow, "Something was typed already. If it still asks, answer it in Terminal.")
 }
 
 /// Every drawn row. A key is pressed on what a person has read, so nothing is left out.
