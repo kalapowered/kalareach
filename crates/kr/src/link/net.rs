@@ -170,6 +170,9 @@ pub async fn keep(link: Link) {
         if reachable {
             let closing = tokio::spawn(async move { endpoint.close().await });
             let _ = timeout(Duration::from_secs(1), closing).await;
+        } else {
+            // A connection that still works says why it ends, so that the phone comes back at once.
+            sleep(Duration::from_millis(100)).await;
         }
     }
 }
