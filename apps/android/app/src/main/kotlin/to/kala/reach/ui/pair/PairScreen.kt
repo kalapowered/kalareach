@@ -70,9 +70,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -118,6 +120,15 @@ private fun clean(text: String): String {
             if (length == LENGTH) break
         }
     }
+}
+
+/**
+ * What stands in the places once [now] is in the field, where [code] was. One character more than fits
+ * begins a new code, as the first one after a failure does, and so does a whole code put in behind it.
+ */
+internal fun typedInto(code: String, now: String): String {
+    val added = if (now.startsWith(code)) clean(now.substring(code.length)) else ""
+    return if (added.length == LENGTH || code.length == LENGTH && added.isNotEmpty()) added else clean(now)
 }
 
 /**
@@ -217,8 +228,7 @@ fun PairScreen(model: AppModel, scan: Boolean, link: String?) {
                 TypeSide(
                     code = code,
                     progress = progress,
-                    onCode = { typed ->
-                        val next = clean(typed)
+                    onCode = { next ->
                         if (next != code && job?.isActive != true) {
                             code = next
                             progress = Progress()
@@ -366,9 +376,12 @@ private fun TypeSide(
     val p = kala
     val focus = remember { FocusRequester() }
     val context = LocalContext.current
-    val network = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { focus.requestFocus() }
+    val network = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        if (!progress.busy) focus.requestFocus()
+    }
+    // Also after a failure, for a code that came by a link: what is wrong with it is put right here.
+    LaunchedEffect(progress.busy) { if (!progress.busy) focus.requestFocus() }
     LaunchedEffect(Unit) {
-        focus.requestFocus()
         missing(context, camera = false).takeIf { it.isNotEmpty() }?.let(network::launch)
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -379,14 +392,15 @@ private fun TypeSide(
         )
         val say = stringResource(R.string.code_field, code.length)
         BasicTextField(
-            value = code,
-            onValueChange = onCode,
+            // The places show no cursor but the next free one, so it is always behind the last character.
+            value = TextFieldValue(code, TextRange(code.length)),
+            onValueChange = { onCode(typedInto(code, it.text)) },
             modifier = Modifier
                 .fillMaxWidth()
                 .focusRequester(focus)
                 .testTag("code")
                 .semantics { contentDescription = say },
-            enabled = !progress.busy,
+            // Never switched off, or it would lose the keyboard; while it pairs, what is typed counts for nothing.
             singleLine = true,
             // A password field gives a number row and no suggestions on most keyboards.
             keyboardOptions = KeyboardOptions(
@@ -410,7 +424,7 @@ private fun TypeSide(
         Row(Modifier.fillMaxWidth().padding(top = Space.s), horizontalArrangement = Arrangement.Center) {
             TextAction(stringResource(R.string.paste), {
                 val clip = context.getSystemService(ClipboardManager::class.java).primaryClip
-                clip?.getItemAt(0)?.text?.let { onCode(it.toString()) }
+                clip?.getItemAt(0)?.text?.let { onCode(clean(it.toString())) }
             }, icon = Icons.Rounded.ContentPaste)
             Spacer(Modifier.width(Space.l))
             TextAction(stringResource(R.string.scan_instead), scanInstead)
