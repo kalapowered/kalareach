@@ -271,7 +271,7 @@ impl Fake {
 
     /// What was said of the first item before, which comes late.
     pub fn late(&self, what: What) {
-        let item = Item { what, ..self.state.lock().unwrap().items[0].clone() };
+        let item = Item { what, rev: 1, ..self.item(1) };
         let _ = self.events.send(Event::Items {
             session: SESSION.into(),
             epoch: "e1".into(),
@@ -281,10 +281,17 @@ impl Fake {
         });
     }
 
-    /// The newest item is an agent's text and gets longer.
+    /// The newest item is an agent's text and gets longer. A phone that connects anew gets all of it.
     pub fn more(&self, rev: u64, after: u64, text: &str) {
-        let state = self.state.lock().unwrap();
-        let item = state.items.last().expect("an item");
+        let mut state = self.state.lock().unwrap();
+        let item = state.items.last_mut().expect("an item");
+        if let What::Wrote { text: here, .. } = &mut item.what
+            && rev > item.rev
+            && here.len() as u64 == after
+        {
+            here.push_str(text);
+            item.rev = rev;
+        }
         let _ = self.events.send(Event::More {
             session: SESSION.into(),
             epoch: "e1".into(),
