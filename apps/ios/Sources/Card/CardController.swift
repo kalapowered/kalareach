@@ -16,12 +16,16 @@ final class CardController: UIViewController, @preconcurrency UNNotificationCont
     private var whole: Whole?
     private var offered = false
     private var fromTheStart = false
+    /// What arrived while the card was open.
+    private var later: [UNNotificationRequest] = []
 
     func didReceive(_ notification: UNNotification) {
-        // Called again for another notification that arrives while the card is open. The buttons go on
-        // answering the one that was opened, so the card goes on showing that one. The other waits
-        // below it.
-        guard shown == nil || shown == notification.request.identifier else { return }
+        // Called again for another notification of the session that arrives while the card is open. The
+        // buttons go on answering the one that was opened, so the card goes on showing that one.
+        guard shown == nil || shown == notification.request.identifier else {
+            later.append(notification.request)
+            return
+        }
         show(notification)
     }
 
@@ -29,6 +33,30 @@ final class CardController: UIViewController, @preconcurrency UNNotificationCont
         super.viewDidDisappear(animated)
         // Should the system open this one again, it is for another notification.
         shown = nil
+        giveBack()
+    }
+
+    /// The system leaves off the lock screen what it gave to an open card. So it is posted again once the
+    /// card is closed, unless somebody has answered it by then.
+    private func giveBack() {
+        guard !later.isEmpty else { return }
+        nonisolated(unsafe) let requests = later
+        later = []
+        ProcessInfo.processInfo.performExpiringActivity(withReason: "Show what arrived") { expired in
+            guard !expired else { return }
+            let done = DispatchSemaphore(value: 0)
+            Task.detached {
+                let center = UNUserNotificationCenter.current()
+                let waiting = Set(await center.deliveredNotifications().map(\.request.identifier))
+                for request in requests where waiting.contains(request.identifier) {
+                    center.removeDeliveredNotifications(withIdentifiers: [request.identifier])
+                    try? await center.add(UNNotificationRequest(
+                        identifier: request.identifier, content: request.content, trigger: nil))
+                }
+                done.signal()
+            }
+            done.wait()
+        }
     }
 
     private func show(_ notification: UNNotification) {
