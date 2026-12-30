@@ -158,7 +158,7 @@ struct Composer: View {
                 ForEach(store.coming, id: \.self) { id in
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.mini)
-                        Text("Getting the photo").font(Type.noteStrong)
+                        Text("Getting the file").font(Type.noteStrong)
                         Button { store.coming.removeAll { $0 == id } } label: {
                             Image(systemName: "xmark")
                                 .font(.caption.weight(.bold))
@@ -166,7 +166,7 @@ struct Composer: View {
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
-                        .accessibilityLabel("Don't attach the photo")
+                        .accessibilityLabel("Don't attach the file")
                     }
                     .padding(.leading, Space.s)
                     .background(Color.fill, in: Capsule())

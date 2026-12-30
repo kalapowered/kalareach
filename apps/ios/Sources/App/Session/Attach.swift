@@ -65,16 +65,31 @@ enum Attach {
         return CGImageDestinationFinalize(jpeg) ? out as Data : nil
     }
 
+    /// What was pasted may take a moment to read. Until it is in the bar, nothing is sent without it.
     @MainActor
     static func take(
         _ providers: [NSItemProvider], into store: ConversationStore, failed: @escaping @MainActor (String) -> Void
     ) {
         for provider in providers {
+            let id = UUID()
+            store.coming.append(id)
+            let arrived: @Sendable (URL?) -> Void = { copy in
+                onMain {
+                    // Taken out of the bar while it came.
+                    guard store.coming.contains(id) else {
+                        if let copy { discard(copy) }
+                        return
+                    }
+                    store.coming.removeAll { $0 == id }
+                    guard let copy else { return failed(unread) }
+                    store.attach(copy, name: copy.lastPathComponent)
+                }
+            }
             let types = provider.registeredContentTypes
             let type = types.first { $0.conforms(to: .image) } ?? types.first { $0.conforms(to: .data) } ?? .data
             let suggested = provider.suggestedName
             provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { source, _ in
-                guard let source else { return onMain { failed(unread) } }
+                guard let source else { return arrived(nil) }
                 let name: String
                 if let suggested, !suggested.isEmpty {
                     name = (suggested as NSString).pathExtension.isEmpty
@@ -85,16 +100,10 @@ enum Attach {
                 // The file is only there until this closure returns. A pasted photo is still a photo.
                 if isPhoto(type) {
                     let plain = (name as NSString).deletingPathExtension
-                    guard let data = try? Data(contentsOf: source),
-                          let copy = picture(data, type: type, name: plain) else { return onMain { failed(unread) } }
-                    onMain { store.attach(copy, name: copy.lastPathComponent) }
-                    return
+                    return arrived((try? Data(contentsOf: source)).flatMap { picture($0, type: type, name: plain) })
                 }
                 let copy = Attach.place(name)
-                guard (try? FileManager.default.copyItem(at: source, to: copy)) != nil else {
-                    return onMain { failed(unread) }
-                }
-                onMain { store.attach(copy, name: name) }
+                arrived((try? FileManager.default.copyItem(at: source, to: copy)) != nil ? copy : nil)
             }
         }
     }

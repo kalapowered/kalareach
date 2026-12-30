@@ -41,7 +41,7 @@ final class ConversationStore {
     /// Some of the draft was typed where it may be a password, so none of it goes to disk.
     @ObservationIgnored private var secret = false
     var files: [PendingFile] = []
-    /// Photos that were picked and aren't in the bar yet.
+    /// Photos that were picked and files that were pasted, which aren't in the bar yet.
     var coming: [UUID] = []
     /// Held messages that the person has answered and the computer hasn't yet: here, so that a row
     /// drawn again stays deaf.
