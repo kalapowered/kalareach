@@ -347,8 +347,9 @@ impl Shell {
     /// Since when a line that a phone typed at the prompt has neither started a command nor brought
     /// a new prompt: the shell waits for the rest of it, as after an open quote or a "\" at its end,
     /// or shows what it made of a "!!" before it runs that.
-    pub fn unrun(&self) -> Option<Instant> {
-        self.unrun.as_ref().filter(|line| !line.early).map(|line| line.since)
+    pub fn unrun(&self) -> Option<(Instant, Option<String>)> {
+        let line = self.unrun.as_ref().filter(|line| !line.early)?;
+        Some((line.since, refusal(&line.said.text(), &self.name)))
     }
 
     /// Somebody else types at the prompt now, and what stands there is theirs.

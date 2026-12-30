@@ -60,8 +60,9 @@ pub struct Front<'a> {
     /// A Codex that nothing of ours follows: only its menus are cards, as its screen holds lines
     /// that read like questions while it asks nothing.
     pub codex: bool,
-    /// Since when a line typed at the shell's prompt hasn't run.
-    pub unrun: Option<Instant>,
+    /// Since when a line typed at the shell's prompt hasn't run, and the shell's words if it has
+    /// refused it.
+    pub unrun: Option<(Instant, Option<String>)>,
 }
 
 impl Waits {
@@ -131,8 +132,8 @@ impl Waits {
             return;
         }
         let (row, column) = view.cursor();
-        let unrun = front.as_ref().and_then(|front| front.unrun);
-        if let Some(since) = unrun
+        let unrun = front.as_ref().and_then(|front| front.unrun.clone());
+        if let Some((since, _)) = unrun
             && since.elapsed() < UNRUN
         {
             self.look = Some(since + UNRUN);
@@ -150,7 +151,7 @@ impl Waits {
                 modes: system::modes(front.tty),
             })
         });
-        let found = unrun.map(|_| waits_for_more(row.into())).or(found);
+        let found = unrun.map(|(_, why)| not_run(row.into(), why)).or(found);
         // A line above the cursor that a key was typed at, with nothing printed since, is a line
         // that somebody has answered.
         let found = found
@@ -192,9 +193,11 @@ impl Waits {
     }
 }
 
-/// The card for a line that the shell hasn't run.
-fn waits_for_more(from: usize) -> Asked {
-    let text = "Not run yet: the shell waits for more".to_owned();
+/// The card for a line that the shell hasn't run. fish keeps a line that it refuses in its editor,
+/// so no prompt comes and the card says why.
+fn not_run(from: usize, why: Option<String>) -> Asked {
+    let more = || "Not run yet: the shell waits for more".to_owned();
+    let text = why.map_or_else(more, |why| format!("Not run: {why}"));
     let keys = vec!["enter".to_owned(), "ctrl+c".to_owned()];
     Asked { text, keys, from, ..Asked::default() }
 }

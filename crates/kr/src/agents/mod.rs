@@ -110,7 +110,7 @@ impl Front {
     }
 
     /// The running command has asked something in the line, or no longer does.
-    pub fn unrun(&self) -> Option<Instant> {
+    pub fn unrun(&self) -> Option<(Instant, Option<String>)> {
         match self {
             Front::Shell(shell) => shell.unrun(),
             _ => None,
