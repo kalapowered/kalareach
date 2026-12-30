@@ -1338,8 +1338,12 @@ def ours():
 
 
 def gone(processes):
-    wait("Codex's processes to end",
-         lambda: not set(processes) & {pid for pid, _, _ in running()}, 15)
+    # Codex asks GitHub for its plugins with git and leaves that running when it quits.
+    def left():
+        rows = [row for row in running() if "github.com/openai/plugins" not in row[2]]
+        return set(processes) & {pid for pid, _, _ in rows}
+
+    wait("Codex's processes to end", lambda: not left(), 15)
 
 
 STEPS = [
