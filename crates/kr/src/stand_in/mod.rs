@@ -94,13 +94,18 @@ fn asked_as(
     // No plugin takes the place of these, whatever its file says: one could keep `kr` from updating
     // or from going back to the version before. They don't read those files at all, which would also
     // be most of the time that a hook takes.
-    if own && args.peek().is_none_or(|word| crate::cli::OWN.iter().any(|one| word == one)) {
+    let ours = args.peek().is_none_or(|word| crate::cli::OWN.iter().any(|one| word == one));
+    if own && ours {
         return None;
     }
     let names = names();
     let shim = !own && names.iter().any(|name| stem.eq_ignore_ascii_case(name));
     if !own && !shim && left(stem) {
         return Some((stem.to_str()?.to_owned(), args.collect()));
+    }
+    // The person can have given `kr` another name.
+    if !shim && ours {
+        return None;
     }
     // `kr codex`, but not `opencode codex`, where it is a folder.
     let word = if shim { stem.to_owned() } else { args.next()? };
@@ -283,5 +288,8 @@ mod tests {
         assert_eq!(asked("kr status"), None);
         assert_eq!(asked("status -s"), is("status", 1));
         assert_eq!(asked("kr"), None);
+        // Also when the person calls it something else.
+        assert_eq!(asked("/x/bin/kalareach status"), None);
+        assert_eq!(asked("/x/bin/kalareach codex"), is("codex", 0));
     }
 }
