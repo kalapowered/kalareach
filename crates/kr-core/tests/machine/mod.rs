@@ -78,8 +78,8 @@ pub struct Fake {
     pub slow: AtomicU64,
     /// How many items a phone gets at first, the newest ones.
     pub first: AtomicUsize,
-    /// Start the conversation again while the next page of older items is on its way.
-    pub anew: AtomicBool,
+    /// What the phone hears while the next page of older items is on its way.
+    pub before_page: Mutex<Option<Event>>,
 }
 
 impl Fake {
@@ -113,7 +113,7 @@ impl Fake {
             deaf: Mutex::default(),
             slow: AtomicU64::new(0),
             first: AtomicUsize::new(usize::MAX),
-            anew: AtomicBool::new(false),
+            before_page: Mutex::default(),
         });
         tokio::spawn(fake.clone().accept());
         fake
@@ -244,11 +244,19 @@ impl Fake {
         });
     }
 
-    fn start_anew(&self) -> Event {
-        let last = self.state.lock().unwrap().items.last().expect("an item").clone();
+    pub fn say_event(&self, event: Event) {
+        let _ = self.events.send(event);
+    }
+
+    pub fn start_anew(&self) -> Event {
+        let last = self.item(9);
         let items = vec![Item { id: "new".into(), place: last.place + 10, ..last }];
         let (session, epoch) = (SESSION.into(), "e2".into());
         Event::Items { session, epoch, fresh: true, older: true, items }
+    }
+
+    pub fn item(&self, place: usize) -> Item {
+        self.state.lock().unwrap().items[place - 1].clone()
     }
 
     /// What was said of the first item before, which comes late.
@@ -428,9 +436,12 @@ impl Fake {
                         connection.close(0u32.into(), b"");
                         return;
                     }
-                    if matches!(request.call, Call::Older { .. })
-                        && self.anew.swap(false, Ordering::SeqCst)
-                        && send(&mut to, &self.start_anew()).await.is_err()
+                    let mut before = None;
+                    if matches!(request.call, Call::Older { .. }) {
+                        before = self.before_page.lock().unwrap().take();
+                    }
+                    if let Some(event) = before
+                        && send(&mut to, &event).await.is_err()
                     {
                         return;
                     }

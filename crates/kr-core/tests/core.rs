@@ -974,10 +974,31 @@ async fn older_items_that_come_after_a_new_start_are_left_out() {
     let talk = phone.core.watch_conversation(fake.id.clone(), SESSION.into(), phone.screen.clone());
     let places = || phone.screen.items.lock().unwrap().iter().map(|i| i.place).collect::<Vec<_>>();
     wait("the newest", || places() == [7, 8, 9]).await;
-    fake.anew.store(true, Ordering::SeqCst);
+    *fake.before_page.lock().unwrap() = Some(fake.start_anew());
     talk.older().await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(places(), [19]);
+}
+
+/// A row that changes while a page with its old text is on its way has the new text at once, so that
+/// one that changes all the time can't keep a page away.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_from_before_a_change_has_what_changed() {
+    let fake = Fake::start().await;
+    let line = |text: &str| What::Wrote { text: text.into(), writing: false };
+    (1..=9).for_each(|_| fake.put(line("as it was")));
+    fake.first.store(3, Ordering::SeqCst);
+    let phone = paired("changes", &fake).await;
+    let talk = phone.core.watch_conversation(fake.id.clone(), SESSION.into(), phone.screen.clone());
+    let places = || phone.screen.items.lock().unwrap().iter().map(|i| i.place).collect::<Vec<_>>();
+    wait("the newest", || places() == [7, 8, 9]).await;
+    let items = vec![Item { rev: 10, what: line("changed"), ..fake.item(2) }];
+    let (session, epoch) = (SESSION.into(), "e1".into());
+    *fake.before_page.lock().unwrap() =
+        Some(kr_wire::Event::Items { session, epoch, fresh: false, older: false, items });
+    talk.older().await;
+    wait("all of them", || places() == (1..=9).collect::<Vec<_>>()).await;
+    assert_eq!(phone.screen.items.lock().unwrap()[1].what, line("changed"));
 }
 
 /// A text that an agent is writing comes piece by piece. One that doesn't fit, or is older than what
@@ -1600,4 +1621,42 @@ async fn a_file_whose_reply_got_lost_is_saved_once() {
     let file = phone.upload(&fake, path).await.expect("uploaded");
     assert_eq!(file.file.size, bytes.len() as u64);
     assert_eq!(fake.done(|d| d.uploads.len()), 1);
+}
+
+/// A row that grows before the start of what is here, while the page with it is on its way.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_that_grew_before_its_page_came_goes_on_growing() {
+    let fake = Fake::start().await;
+    let line = |text: &str| What::Wrote { text: text.into(), writing: true };
+    (1..=9).for_each(|_| fake.put(line("One")));
+    fake.first.store(3, Ordering::SeqCst);
+    let phone = paired("grew", &fake).await;
+    let talk = phone.core.watch_conversation(fake.id.clone(), SESSION.into(), phone.screen.clone());
+    let places = || phone.screen.items.lock().unwrap().iter().map(|i| i.place).collect::<Vec<_>>();
+    wait("the newest", || places() == [7, 8, 9]).await;
+    let more = |rev: u64, after: u64, text: &str| kr_wire::Event::More {
+        session: SESSION.into(),
+        epoch: "e1".into(),
+        item: fake.item(2).id,
+        rev,
+        after,
+        text: text.into(),
+    };
+    // It was sent whole once, and then only what came behind it.
+    let whole = kr_wire::Event::Items {
+        session: SESSION.into(),
+        epoch: "e1".into(),
+        fresh: false,
+        older: false,
+        items: vec![Item { rev: 10, ..fake.item(2) }],
+    };
+    fake.say_event(whole);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    *fake.before_page.lock().unwrap() = Some(more(11, 3, ", two"));
+    talk.older().await;
+    wait("all of them", || places().len() == 9).await;
+    fake.say_event(more(12, 8, ", three"));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let second = phone.screen.items.lock().unwrap()[1].what.clone();
+    assert_eq!(second, line("One, two, three"));
 }

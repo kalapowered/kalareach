@@ -7,7 +7,7 @@ use crate::mailbox::{Mailbox, News};
 use crate::session::Sending;
 use kr_wire::{Item, ScreenText, Session, What};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Weak;
 
 /// How many items are written down, so that opening a session shows something at once.
@@ -65,6 +65,8 @@ pub(crate) struct Talk {
     pub items: Vec<Item>,
     /// There are items before the first one.
     pub older: bool,
+    /// Those of them that changed, by id: a page that was on its way then has their old texts.
+    before: HashMap<String, Item>,
     pub screen: Option<ScreenText>,
     /// Everything up to now is here, and what is new comes as it happens.
     current: bool,
@@ -132,6 +134,7 @@ impl Talk {
         fresh |= epoch != self.epoch;
         if fresh {
             self.items.clear();
+            self.before.clear();
             self.rev = 0;
             self.epoch = epoch;
             self.older = older;
@@ -140,10 +143,10 @@ impl Talk {
         // One from before what is here would pass for its start, and what lies between would never be
         // asked for. It comes when the person reads back to it.
         let start = self.items.first().filter(|_| self.older).map_or(0, |first| first.place);
-        let items: Vec<Item> = items
-            .into_iter()
-            .filter(|item| item.place >= start && self.put(item.clone()))
-            .collect();
+        let (items, before): (Vec<Item>, Vec<Item>) =
+            items.into_iter().partition(|item| item.place >= start);
+        self.before.extend(before.into_iter().map(|item| (item.id.clone(), item)));
+        let items: Vec<Item> = items.into_iter().filter(|item| self.put(item.clone())).collect();
         let mut said = Vec::new();
         for item in &items {
             if let What::Said { text, .. } | What::Ran { title: text, .. } = &item.what
@@ -164,7 +167,9 @@ impl Talk {
     /// What was written since, behind the text that is here. Where it doesn't fit it is left out:
     /// the whole text comes when it is finished.
     pub(crate) fn take_more(&mut self, id: &str, rev: u64, after: u64, more: &str) {
-        let Some(item) = self.items.iter_mut().rfind(|item| item.id == id) else { return };
+        let here = self.items.iter_mut().rfind(|item| item.id == id);
+        let shown = here.is_some();
+        let Some(item) = here.or_else(|| self.before.get_mut(id)) else { return };
         let What::Wrote { text, .. } = &mut item.what else { return };
         if item.rev >= rev || text.len() as u64 != after {
             return;
@@ -172,6 +177,9 @@ impl Talk {
         text.push_str(more);
         item.rev = rev;
         self.rev = self.rev.max(rev);
+        if !shown {
+            return;
+        }
         let (items, older) = (vec![item.clone()], self.older);
         self.tell(|| TalkNews::Items { items: items.clone(), fresh: false, older });
     }
@@ -183,6 +191,11 @@ impl Talk {
 
     /// Items from before the first one, which the person asked for.
     pub(crate) fn take_older(&mut self, items: Vec<Item>, older: bool) {
+        let newest = |item: Item| match self.before.remove(&item.id) {
+            Some(newer) if newer.rev > item.rev => newer,
+            _ => item,
+        };
+        let items: Vec<Item> = items.into_iter().map(newest).collect();
         let items: Vec<Item> = items.into_iter().filter(|item| self.put(item.clone())).collect();
         self.older = older;
         self.tell(|| TalkNews::Items { items: items.clone(), fresh: false, older });
