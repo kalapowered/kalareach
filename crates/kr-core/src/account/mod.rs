@@ -154,6 +154,9 @@ pub(crate) struct Account {
     watchers: Mutex<Vec<Weak<Mailbox<AccountNews>>>>,
     /// The computers that couldn't be reached at the last try.
     off: Mutex<BTreeSet<String>>,
+    /// Removals that a computer didn't take, because the phone was paired there again. Said until
+    /// the app closes.
+    again: Mutex<BTreeSet<Waiting>>,
     /// The disk didn't take the last write of the file.
     unkept: AtomicBool,
 }
@@ -170,6 +173,7 @@ impl Account {
             one: tokio::sync::Mutex::new(()),
             watchers: Mutex::default(),
             off: Mutex::default(),
+            again: Mutex::default(),
             unkept: AtomicBool::new(false),
         }
     }

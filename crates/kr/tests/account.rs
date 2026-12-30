@@ -855,6 +855,35 @@ async fn lost_and_new(machine: &Machine, owner: &str) -> (Phone, Phone) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_phone_that_was_paired_again_is_said_to_the_one_that_removed_it() {
+    const OWNER: &str = "uma@example.com";
+    let mut machine = Machine::start();
+    sign_in_machine(&machine, OWNER);
+    let (lost, new) = lost_and_new(&machine, OWNER).await;
+    // The removal is to name the pairing, and our server is down, so that only the phone brings it.
+    let devices = new.account().devices;
+    let computer = devices.iter().find(|d| d.computer).expect("the computer").name.clone();
+    gets_into("the pairing to be known", &new, &lost.id(), &[computer.as_str()]).await;
+    machine.turn_off();
+    testing::book().account(OWNER).down = true;
+    new.core.remove_device(lost.id()).await.expect("removed");
+    let is = |how| new.account().waiting.iter().any(|left| left.how == how);
+    wait("the computer to be off", || is(HowCut::Off)).await;
+
+    // The phone is paired again before the one that removed it gets through.
+    new.core.active(false);
+    machine.turn_on();
+    let (_pair, code) = machine.show_code();
+    lost.core.pair(code.link(), lost.seen.clone()).await.expect("paired again");
+    new.core.active(true);
+
+    wait("to be told", || is(HowCut::Again)).await;
+    let waiting = new.account().waiting;
+    assert!(matches!(&waiting[..], [left] if left.phone == "Lost iPhone"), "{waiting:?}");
+    assert_eq!(phones(&machine), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_calls_a_removed_phone_a_computer_does_not_hide_it() {
     const OWNER: &str = "pat@example.com";
     let machine = Machine::start();

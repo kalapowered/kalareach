@@ -354,6 +354,7 @@
     <string name="still_in">%2$s can still get into %1$s.</string>
     <string name="still_in_off">%2$s can still get into %1$s. That stops when %1$s is online.</string>
     <string name="cut_off_by_hand">To remove %2$s from %1$s, type kr remove there.</string>
+    <string name="paired_again">%2$s was paired with %1$s again. Type kr remove there if it should go.</string>
     <string name="can_get_into">Can get into %1$s</string>
     <string name="type_this_on">Type this on your computer</string>
     <string name="asks_for_digits">It asks for these two digits now.</string>

@@ -62,6 +62,8 @@ pub enum HowCut {
     Off,
     /// Nothing that this phone can do reaches it: kr remove has to be typed there.
     ByHand,
+    /// It was paired with that computer again, so it stays there until kr remove is typed.
+    Again,
 }
 
 pub(super) fn card(shared: &Shared) -> AccountCard {
@@ -185,6 +187,7 @@ fn waiting(shared: &Shared, written: &Written) -> Vec<Waiting> {
             waiting.push(Waiting { phone: phone.to_owned(), computer: name, how });
         }
     }
+    waiting.extend(lock(&shared.account.again).iter().cloned());
     waiting.sort();
     waiting.dedup();
     waiting

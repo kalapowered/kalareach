@@ -4,8 +4,8 @@
 //! the computers that another phone signed it into.
 
 use super::{
-    OwnPhone, Sent, Signed, Written, change, forget_sign_in, keep, lock, put_removed, server, tell,
-    trouble,
+    HowCut, OwnPhone, Sent, Signed, Waiting, Written, change, forget_sign_in, keep, lock,
+    put_removed, server, tell, trouble,
 };
 use crate::model::{Record, now};
 use crate::push;
@@ -16,7 +16,7 @@ use kr_net::{
     AccountError, Accounts, CLOCKS, CanGetIn, Listed, address, ask_to_look, grant_is_sound,
     plain_name, removal_is_signed, show_grant, sign_grant, sign_removal,
 };
-use kr_wire::{Call, Door, Got, Grant, JOIN_ALPN, Millis, Removal};
+use kr_wire::{Call, Door, Got, Grant, JOIN_ALPN, Millis, Removal, Why};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -397,6 +397,21 @@ pub(crate) async fn deliver(shared: &Arc<Shared>) -> bool {
                     });
                     return true;
                 }
+                // Its person decides there now: this phone says so and stops asking.
+                Reach::Again => {
+                    lock(&shared.account.off).remove(&computer);
+                    let name = shared.model().name_of(&computer);
+                    change(&shared, |written| {
+                        let sent = written.removals.iter_mut().filter(|s| s.removal == removal);
+                        for sent in sent {
+                            sent.waiting.retain(|waits| *waits != computer);
+                            let phone = sent.phone.clone().unwrap_or_else(|| "A phone".to_owned());
+                            let line =
+                                Waiting { phone, computer: name.clone(), how: HowCut::Again };
+                            lock(&shared.account.again).insert(line);
+                        }
+                    });
+                }
                 Reach::Off => {
                     if lock(&shared.account.off).insert(computer) {
                         tell(&shared);
@@ -412,6 +427,8 @@ pub(crate) async fn deliver(shared: &Arc<Shared>) -> bool {
 
 enum Reach {
     Heard,
+    /// It keeps the phone, which was paired there again.
+    Again,
     /// It couldn't be connected to.
     Off,
     /// This phone has no way to tell it.
@@ -443,6 +460,7 @@ async fn reach(shared: &Arc<Shared>, computer: &str, removal: &Removal) -> Reach
         let call = Call::Forget { removal: Box::new(sent) };
         return match shared.call(computer, call, STEP).await {
             Ok(Got::Done) => Reach::Heard,
+            Ok(Got::No { failure }) if failure.why == Why::AddedAgain => Reach::Again,
             Ok(_) => Reach::No,
             Err(_) => Reach::Off,
         };

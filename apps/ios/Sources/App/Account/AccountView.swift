@@ -175,6 +175,8 @@ struct AccountView: View {
                         Label(
                             "To remove \(left.phone) from \(left.computer), type kr remove there.",
                             systemImage: "exclamationmark.triangle")
+                    case .again:
+                        Text("\(left.phone) was paired with \(left.computer) again. Type kr remove there if it should go.")
                     }
                 }
             }

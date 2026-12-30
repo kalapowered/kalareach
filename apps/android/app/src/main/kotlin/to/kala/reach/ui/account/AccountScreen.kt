@@ -124,6 +124,7 @@ fun AccountScreen(model: AppModel) {
                     HowCut.COMING -> R.string.still_in
                     HowCut.OFF -> R.string.still_in_off
                     HowCut.BY_HAND -> R.string.cut_off_by_hand
+                    HowCut.AGAIN -> R.string.paired_again
                 }
                 Text(
                     stringResource(line, left.computer, left.phone),
