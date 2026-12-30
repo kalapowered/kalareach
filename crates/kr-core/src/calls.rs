@@ -11,7 +11,7 @@ use crate::model::now;
 use crate::store::random_name;
 use crate::trouble::Trouble;
 use kr_wire::{Call, Got, Request};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -45,12 +45,14 @@ pub(crate) struct Waiting {
     pub done: Done,
     /// The key it has from before. Nothing: it gets a new one.
     pub key: Option<String>,
+    /// The session, for a line that may count on the one before it, as `rm` does on a `cd`.
+    pub line: Option<String>,
 }
 
 impl Waiting {
     /// Waited for until `until`, and begun by then too.
     pub(crate) fn new(call: Call, until: Option<u64>, done: Done) -> Waiting {
-        Waiting { call, begin: until, until, done, key: None }
+        Waiting { call, begin: until, until, done, key: None, line: None }
     }
 
     /// To be begun within `limit`, and then given the time it takes.
@@ -65,7 +67,7 @@ impl Waiting {
     pub(crate) fn by(call: Call, begin: Duration, until: Duration, done: Done) -> Waiting {
         let now = now();
         let at = |limit: Duration| Some(now + limit.as_millis() as u64);
-        Waiting { call, begin: at(begin), until: at(until), done, key: None }
+        Waiting { call, begin: at(begin), until: at(until), done, key: None, line: None }
     }
 }
 
@@ -80,6 +82,8 @@ struct Pending {
     /// On the connection that there is now.
     sent: Option<Instant>,
     ever_sent: bool,
+    /// It went out on an earlier connection, so nobody knows whether it arrived.
+    doubted: bool,
 }
 
 impl Pending {
@@ -113,7 +117,9 @@ impl Calls {
         }
         self.last += 1;
         let key = waiting.key.clone().unwrap_or_else(random_name);
-        let pending = Pending { waiting, key, sent: None, ever_sent: false };
+        // Something said has a limit from when it first went out, maybe before the app was ended.
+        let doubted = matches!(waiting.done, Done::Say(_)) && waiting.until.is_some();
+        let pending = Pending { waiting, key, sent: None, ever_sent: false, doubted };
         self.list.insert(self.last, pending);
         self.last
     }
@@ -145,10 +151,11 @@ impl Calls {
         Some(Request { id, key, within, call: pending.waiting.call.clone() })
     }
 
-    /// The outbox id, if this is something the person said.
-    pub(crate) fn said(&self, id: u64) -> Option<String> {
-        match &self.list.get(&id)?.waiting.done {
-            Done::Say(said) => Some(said.clone()),
+    /// The outbox id and the key, if this is something the person said.
+    pub(crate) fn said(&self, id: u64) -> Option<(String, String)> {
+        let pending = self.list.get(&id)?;
+        match &pending.waiting.done {
+            Done::Say(said) => Some((said.clone(), pending.key.clone())),
             _ => None,
         }
     }
@@ -164,8 +171,16 @@ impl Calls {
         self.list.remove(&id);
     }
 
+    /// What is to go out now. A line waits while one before it is in doubt.
     pub(crate) fn unsent(&self) -> Vec<u64> {
-        self.list.iter().filter(|(_, p)| p.sent.is_none()).map(|(id, _)| *id).collect()
+        let mut doubted = HashSet::new();
+        let mut goes = |pending: &Pending| {
+            let line = pending.waiting.line.as_ref();
+            let waits = line.is_some_and(|line| doubted.contains(line));
+            doubted.extend(line.filter(|_| pending.doubted).cloned());
+            pending.sent.is_none() && !waits
+        };
+        self.list.iter().filter(|(_, pending)| goes(pending)).map(|(id, _)| *id).collect()
     }
 
     pub(crate) fn answered(&mut self, id: u64) -> Option<Waiting> {
@@ -183,6 +198,7 @@ impl Calls {
         });
         for pending in self.list.values_mut() {
             pending.sent = None;
+            pending.doubted |= pending.ever_sent;
         }
     }
 

@@ -545,6 +545,8 @@ impl Shared {
                 model.tell_unsent(machine, id);
             }
             for ((_, id), talk) in model.talks.iter_mut().filter(|(key, _)| key.0 == machine) {
+                // Also where one connection took the place of another without a gap.
+                talk.behind();
                 match sessions.iter().find(|s| &s.id == id) {
                     Some(session) => {
                         talk.tell(|| TalkNews::Session(Box::new(session.clone())));
@@ -740,7 +742,7 @@ impl Shared {
             },
             Done::Say(said) => match got {
                 Got::Done => self.taken(&said),
-                Got::No { failure } => self.failed(&said, failure),
+                Got::No { failure } if failure.why != Why::Unsure => self.failed(&said, failure),
                 _ => self.gave_up(&said),
             },
             Done::Nothing => {}
@@ -806,22 +808,24 @@ impl Shared {
                 }
             }
         }
-        self.change_said(said, |out| {
-            out.failed = Some(failure);
-            out.shown = false;
+        self.change_said(said, |outbox| {
+            if let Some(out) = outbox.get(said) {
+                out.failed = Some(failure);
+                out.shown = false;
+            }
         });
     }
 
     /// Gives up on something that went out and got no reply.
     pub(crate) fn gave_up(&self, said: &str) {
-        self.change_said(said, Outgoing::unsure);
+        self.change_said(said, |outbox| outbox.doubt(said));
     }
 
-    fn change_said(&self, said: &str, change: impl FnOnce(&mut Outgoing)) {
+    fn change_said(&self, said: &str, change: impl FnOnce(&mut Outbox)) {
         let mut model = self.model();
         let Some(out) = model.outbox.get(said) else { return };
-        change(out);
         let (machine, session) = (out.machine.clone(), out.session.clone());
+        change(&mut model.outbox);
         model.settle(&machine, &session);
         model.tell_sending(&machine, &session);
         drop(model);
@@ -829,10 +833,11 @@ impl Shared {
     }
 
     /// Something said is about to go out. Gives until when it may be sent again, or nothing if the
-    /// person has taken it back.
-    pub(crate) fn going(&self, said: &str) -> Option<u64> {
+    /// person has taken it back, or sent it again with another key.
+    pub(crate) fn going(&self, said: &str, key: &str) -> Option<u64> {
         let mut model = self.model();
-        let out = model.outbox.get(said).filter(|out| out.failed.is_none() && !out.taken)?;
+        let goes = |out: &&mut Outgoing| out.key == key && out.failed.is_none() && !out.taken;
+        let out = model.outbox.get(said).filter(goes)?;
         let first = out.sent.is_none();
         let sent = *out.sent.get_or_insert_with(now);
         drop(model);
@@ -870,7 +875,8 @@ impl Shared {
         };
         let until = out.sent.map(|sent| sent + AGAIN.as_millis() as u64);
         let done = Done::Say(said.to_owned());
-        let waiting = Waiting { key: Some(out.key.clone()), ..Waiting::new(call, until, done) };
+        let (key, line) = (Some(out.key.clone()), (!out.agent).then(|| out.session.clone()));
+        let waiting = Waiting { key, line, ..Waiting::new(call, until, done) };
         self.tell(&out.machine, Tell::Call(waiting));
     }
 

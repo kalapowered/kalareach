@@ -372,6 +372,8 @@ pub enum Why {
     Held,
     /// The phone that was to be removed was paired here again, so it stays.
     AddedAgain,
+    /// It may have been done or not: the machine was stopped before it could say so.
+    Unsure,
     #[serde(other)]
     Other,
 }

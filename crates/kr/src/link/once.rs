@@ -166,7 +166,7 @@ pub fn too_late() -> Got {
 }
 
 fn unsure() -> Got {
-    crate::agents::no(Why::Other, "That may not have gone through. Look before you try again.")
+    crate::agents::no(Why::Unsure, "That may not have gone through. Look before you try again.")
 }
 
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {

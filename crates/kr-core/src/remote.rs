@@ -413,11 +413,8 @@ impl Actor {
                 end = Some(End::Lost);
             }
         }
-        for id in self.calls.unsent() {
-            if !self.write(&mut to, id).await {
-                end = Some(End::Lost);
-                break;
-            }
+        if !self.write_unsent(&mut to).await {
+            end = Some(End::Lost);
         }
         while end.is_none() {
             let deadline = self.calls.next_deadline();
@@ -456,7 +453,12 @@ impl Actor {
                                 meanwhile.drain(..).for_each(|event| self.hear(event));
                             }
                         }
+                        let reply = matches!(event, Event::Reply { .. });
                         self.hear(event);
+                        // A line may have waited for that one.
+                        if reply && !self.write_unsent(&mut to).await {
+                            end = Some(End::Lost);
+                        }
                     }
                     // A message that can't be read is skipped, as one of a later kind is.
                     Err(FrameError::Bad) => (heard, arrived) = (Instant::now(), 0),
@@ -495,8 +497,8 @@ impl Actor {
                         }
                     };
                     if let Some(waiting) = waiting {
-                        let id = self.calls.add(waiting);
-                        if !self.write(&mut to, id).await {
+                        self.calls.add(waiting);
+                        if !self.write_unsent(&mut to).await {
                             end = Some(End::Lost);
                         }
                     }
@@ -664,9 +666,18 @@ impl Actor {
         (id, self.write(to, id).await)
     }
 
+    async fn write_unsent(&mut self, to: &mut SendStream) -> bool {
+        for id in self.calls.unsent() {
+            if !self.write(to, id).await {
+                return false;
+            }
+        }
+        true
+    }
+
     async fn write(&mut self, to: &mut SendStream, id: u64) -> bool {
-        if let Some(said) = self.calls.said(id) {
-            match self.shared.going(&said) {
+        if let Some((said, key)) = self.calls.said(id) {
+            match self.shared.going(&said, &key) {
                 Some(until) => self.calls.until(id, until),
                 None => self.calls.drop_call(id),
             }

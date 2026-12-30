@@ -19,7 +19,7 @@ pub trait ConversationListener: Send + Sync {
     /// `fresh`: these are all of them, so forget the rest. `older`: there are more before these.
     fn items(&self, items: Vec<Item>, fresh: bool, older: bool);
 
-    /// What was said on this phone and isn't an item yet. Shown after the items.
+    /// What was said on this phone and isn't an item yet. Shown below the item that it names, or after all.
     fn sending(&self, sending: Vec<Sending>);
 
     /// The session itself changed: its state, its commands, the program in front.

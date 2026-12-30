@@ -59,6 +59,8 @@ pub struct Fake {
     pub trickle: AtomicU64,
     /// Drop the connection once the next message or answer has been done, before the reply.
     pub drop_before_reply: AtomicBool,
+    /// End as the next message comes in: that it came is known afterwards, and not what became of it.
+    pub killed: AtomicBool,
     /// A port the phone asks for, and the one that is served for it: both ends of a test are one
     /// computer, so a port that the phone can have is never the server's own.
     pub served_at: Mutex<Option<(u16, u16)>>,
@@ -102,6 +104,7 @@ impl Fake {
             events: broadcast::channel(256).0,
             output: broadcast::channel(256).0,
             drop_before_reply: AtomicBool::new(false),
+            killed: AtomicBool::new(false),
             trickle: AtomicU64::new(0),
             drop_upload_at: AtomicUsize::new(0),
             drop_upload_reply: AtomicBool::new(false),
@@ -277,7 +280,7 @@ impl Fake {
             folder: "/home/me".into(),
             state: SessionState::Idle,
             line: String::new(),
-            kind: SessionKind::Agent,
+            kind: if front % 2 == 1 { SessionKind::Agent } else { SessionKind::Shell },
             window: true,
             size: TermSize { cols: 80, rows: 24 },
             started: 1,
@@ -382,6 +385,15 @@ impl Fake {
                     let Ok(Some(request)) = request else { return };
                     if deaf || self.deaf.lock().unwrap().contains(&connection.stable_id()) {
                         continue;
+                    }
+                    if matches!(request.call, Call::Say { .. })
+                        && self.killed.swap(false, Ordering::SeqCst)
+                    {
+                        let text = "That may not have gone through.".into();
+                        let got = Got::No { failure: Failure { why: Why::Unsure, text } };
+                        self.state.lock().unwrap().keys.extend(request.key.map(|key| (key, got)));
+                        connection.close(0u32.into(), b"");
+                        return;
                     }
                     let (got, then) = self.answer(&request);
                     if matches!(request.call, Call::Say { .. } | Call::Answer { .. })

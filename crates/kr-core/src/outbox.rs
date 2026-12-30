@@ -27,6 +27,9 @@ pub(crate) struct Outgoing {
     /// It was written at the shell's prompt, which gets a new number with every command.
     #[serde(default)]
     pub prompt: bool,
+    /// An agent reads each message for itself. A line for a shell may count on the one before it.
+    #[serde(default)]
+    pub agent: bool,
     pub text: String,
     pub files: Vec<Attachment>,
     pub when: When,
@@ -110,12 +113,31 @@ impl Outbox {
     pub(crate) fn restored(mut self) -> Outbox {
         self.0.retain(|out| !out.taken);
         let too_old = now().saturating_sub(AGAIN.as_millis() as u64);
-        for out in self.0.iter_mut().filter(|out| out.failed.is_none()) {
-            if out.sent.is_some_and(|sent| sent < too_old) {
-                out.unsure();
+        let late = |out: &&Outgoing| out.sent.is_some_and(|sent| sent < too_old);
+        let waiting = self.0.iter().filter(|out| out.failed.is_none());
+        let late: Vec<String> = waiting.filter(late).map(|out| out.id.clone()).collect();
+        late.iter().for_each(|id| self.doubt(id));
+        self
+    }
+
+    /// Nobody knows whether this one arrived. What was said to the same shell after it stays here
+    /// too, until the person has looked: `rm` may count on the `cd` before it.
+    pub(crate) fn doubt(&mut self, id: &str) {
+        let Some(at) = self.0.iter().position(|out| out.id == id) else { return };
+        let (before, behind) = self.0.split_at_mut(at + 1);
+        let first = &mut before[at];
+        first.unsure();
+        let to = |out: &Outgoing| (out.machine.clone(), out.session.clone(), out.agent);
+        let counts = |out: &&mut Outgoing| {
+            !first.agent && to(out) == to(first) && out.failed.is_none() && !out.taken
+        };
+        for out in behind.iter_mut().filter(counts) {
+            out.unsure();
+            if out.sent.is_none() {
+                let text = "Not sent, because the message before it may not have arrived.".into();
+                out.failed = Some(Failure { why: Why::NotNow, text });
             }
         }
-        self
     }
 
     pub(crate) fn get(&mut self, id: &str) -> Option<&mut Outgoing> {
@@ -229,6 +251,7 @@ mod tests {
             key: "k".into(),
             front: 1,
             prompt: false,
+            agent: false,
             text: "cat [a.txt] [a-2.txt] [b] [".into(),
             files: vec![file("a.txt", "a-2.txt"), file("a-2.txt", "a-2-2.txt")],
             when: When::Queue,

@@ -20,7 +20,9 @@ use crate::talk::TalkNews;
 use crate::terminal::{self, RemoteTerminal, TerminalScreen};
 use crate::trouble::{Trouble, done, surprise};
 use crate::web::{self, WebApp};
-use kr_wire::{Answer, Call, Failure, Got, MachineSettings, Phone, Secret, TermSize, When, Why};
+use kr_wire::{
+    Answer, Call, Failure, Got, MachineSettings, Phone, Secret, SessionKind, TermSize, When, Why,
+};
 use std::future::Future;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -398,6 +400,8 @@ impl Core {
             .then(|| Failure { why: Why::TooBig, text: "That is too long to send.".into() });
         let mut model = self.shared.model();
         let prompt = model.was_prompt(&machine, &session, front);
+        let now = model.machine(&machine).and_then(|record| record.session(&session));
+        let agent = now.is_some_and(|now| now.front == front && now.kind == SessionKind::Agent);
         let out = Outgoing {
             id: random_name(),
             key: random_name(),
@@ -405,6 +409,7 @@ impl Core {
             session,
             front,
             prompt,
+            agent,
             text,
             files,
             when,

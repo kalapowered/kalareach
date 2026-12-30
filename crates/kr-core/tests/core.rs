@@ -658,6 +658,49 @@ async fn a_message_that_failed_stays_where_it_failed() {
 }
 
 /// Ends the app as the system does, and starts it again with what it kept.
+/// Nobody knows whether `cd` arrived, so what the phone still has for that shell isn't run without it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_behind_one_in_doubt_is_not_sent() {
+    let fake = Fake::start().await;
+    let phone = paired("doubt", &fake).await;
+    let talk = phone.core.watch_conversation(fake.id.clone(), SESSION.into(), phone.screen.clone());
+    let say = |front: u64, text: &str| {
+        let (machine, text) = (fake.id.clone(), text.to_owned());
+        phone.core.say(machine, SESSION.into(), front, text, Vec::new(), When::Queue);
+    };
+    let sending = || phone.screen.sending.lock().unwrap().clone();
+    let failed = |texts: &[&str]| {
+        let sending = sending();
+        sending.iter().all(|s| s.failed.is_some()) && sending.iter().map(|s| &s.text).eq(texts)
+    };
+    fake.another_program();
+    wait("the shell", || phone.core.machines()[0].sessions[0].front == 2).await;
+    fake.killed.store(true, Ordering::SeqCst);
+    for text in ["cd old", "rm -r *", "ls"] {
+        say(2, text);
+    }
+    wait("all three stay", || failed(&["cd old", "rm -r *", "ls"])).await;
+    assert!(fake.done(|d| d.said.is_empty()));
+    // The person decides, one at a time, and what is said now goes out.
+    talk.retry(sending()[0].id.clone(), 2);
+    wait("the first", || said(&phone.screen) == ["cd old"] && failed(&["rm -r *", "ls"])).await;
+    say(2, "pwd");
+    wait("a new one", || said(&phone.screen) == ["cd old", "pwd"]).await;
+    // One that arrived holds nothing up when only its reply got lost.
+    fake.drop_before_reply.store(true, Ordering::SeqCst);
+    say(2, "one");
+    say(2, "two");
+    wait("both", || said(&phone.screen)[2..] == ["one", "two"]).await;
+    // An agent reads each message for itself.
+    fake.another_program();
+    wait("the agent", || phone.core.machines()[0].sessions[0].front == 3).await;
+    fake.killed.store(true, Ordering::SeqCst);
+    say(3, "first");
+    say(3, "second");
+    wait("the second", || said(&phone.screen)[4..] == ["second"]).await;
+    wait("the first stays", || failed(&["rm -r *", "ls", "first"])).await;
+}
+
 async fn restart(phone: Phone) -> Phone {
     let Phone { core, keep, folder, _watch, .. } = phone;
     drop((core, _watch));
