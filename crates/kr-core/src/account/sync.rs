@@ -34,7 +34,10 @@ const STEP: Duration = Duration::from_secs(10);
 /// Removals by other people's phones that are remembered as taken into account.
 const MOST_DROPPED: usize = 200;
 /// The most lines about computers that keep a phone. Removals are rare.
-const MOST_KEPT: usize = 40;
+const MOST_KEPT: usize = 200;
+/// A computer reports its latest phones only, up to this many: one that isn't among as many may
+/// still be in.
+const MOST_REPORTED: usize = 100;
 
 /// Goes on for as long as the core does.
 pub(crate) async fn keep_fresh(shared: Arc<Shared>) {
@@ -314,7 +317,9 @@ fn forget_kept(written: &mut Written) {
     written.kept.retain(|kept| {
         let listed = devices.iter().find(|device| device.key == kept.computer);
         let told = listed.and_then(|listed| listed.phones.as_ref());
-        told.is_none_or(|told| told.iter().any(|listed| listed.phone == kept.removed))
+        told.is_none_or(|told| {
+            told.len() >= MOST_REPORTED || told.iter().any(|listed| listed.phone == kept.removed)
+        })
     });
 }
 
