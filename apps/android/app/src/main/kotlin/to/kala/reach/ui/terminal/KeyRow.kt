@@ -30,6 +30,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -191,6 +192,8 @@ fun KeyRow(
                     "⋯", { functions = false; more = true }, label = stringResource(R.string.more_keys),
                     modifier = Modifier.wholeIn(row), enabled = live,
                 )
+                // Or it would open by itself, over what is typed, once the computer is back.
+                LaunchedEffect(live) { if (!live) more = false }
                 // A key from it would wait for the computer, and reach whatever runs by then.
                 DropdownMenu(more && live, { more = false }) {
                     if (functions) {
