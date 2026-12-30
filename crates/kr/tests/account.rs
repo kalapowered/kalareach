@@ -1477,6 +1477,63 @@ async fn a_computer_that_is_added_again_stays_on_a_new_phone() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_computer_that_is_added_again_stays_while_our_server_is_down() {
+    const OWNER: &str = "ria@example.com";
+    let (machine, mut other) = (Machine::start(), Machine::start());
+    let old = Phone::new(&machine, "old", "Ria's iPhone", Arc::default());
+    sign_in_machine(&machine, OWNER);
+    old.sign_in_as(OWNER).await;
+    let computers = || old.account().devices.into_iter().filter(|d| d.computer);
+    let computer = computers().next().expect("it").id;
+    add(&old, &machine, &computer).await;
+    sign_in_machine(&other, OWNER);
+    looked("the other computer", &old, |_| computers().any(|d| d.id != computer)).await;
+    let second = computers().find(|d| d.id != computer).expect("the other").id;
+    add(&old, &other, &second).await;
+    // The other computer looks as it starts, and passes the removal on to each phone from now on.
+    old.core.remove_device(computer.clone()).await.expect("removed");
+    other.restart();
+    barred(&other, &computer).await;
+    wait("the computer to be signed out", || {
+        ask(&machine, json!({"to": "status"}))["status"]["account"].is_null()
+    })
+    .await;
+    sign_in_machine(&machine, OWNER);
+    looked("the computer again", &old, |_| computers().any(|d| d.id == computer)).await;
+    add(&old, &machine, &computer).await;
+
+    // A new phone that has yet to hear of the removal first does so from there, with nobody to
+    // say that the computer signed in again since.
+    other.turn_off();
+    let removals = std::mem::take(&mut testing::book().account(OWNER).removals);
+    let new = Phone::new(&machine, "new", "Ria's Pixel", Arc::default());
+    new.sign_in_as(OWNER).await;
+    let (_waiting, joining, number, _) = asks(&new, &old).await;
+    joining.pick(number);
+    assert!(matches!(old.ended().await, JoinStep::Done { .. }), "{:?}", old.step());
+    new.core.confirm_let_in();
+    let connected = |id: &str| {
+        let cards = new.seen.cards.lock().unwrap();
+        cards.iter().any(|card| card.machine.id == id && card.link == MachineLink::Connected)
+    };
+    wait("the computer on the new phone", || connected(&computer)).await;
+    {
+        let mut book = testing::book();
+        let account = book.account(OWNER);
+        (account.removals, account.down) = (removals, true);
+    }
+    other.turn_on();
+    let (_shown, code) = other.show_code();
+    new.core.pair(code.link(), new.seen.clone()).await.expect("paired");
+    wait("the other computer on the new phone", || connected(&second)).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert!(connected(&computer), "the computer was dropped");
+    testing::book().account(OWNER).down = false;
+    new.core.refresh_account().await.expect("looked");
+    assert!(connected(&computer), "the computer was dropped later");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_lost_phone_s_removal_passed_on_by_another_counts_for_nothing_where_it_was_removed() {
     const OWNER: &str = "cy@example.com";
     let machine = Machine::start();
