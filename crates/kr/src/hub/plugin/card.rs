@@ -5,7 +5,7 @@
 //! and that a key goes in on the very screen that the person has read, is looked after here.
 
 use super::Follower;
-use crate::agents::terminal_card::{self, Given, TerminalCard};
+use crate::agents::terminal_card::{self, TerminalCard};
 use kr_plugin_api::Card;
 use std::future::pending;
 use std::sync::Weak;
@@ -53,16 +53,14 @@ impl Follower {
             let state = self.state();
             (state.picture.rows(asks.picture, &asks.rows), state.picture.now().app_cursor)
         };
-        let rows = rows.filter(|(then, now)| {
-            terminal_card::picture(then) == terminal_card::picture(now)
-        });
+        let rows =
+            rows.filter(|(then, now)| terminal_card::picture(then) == terminal_card::picture(now));
         // The screen has gone on, and the plugin's next word about it is on its way.
         let Some((_, rows)) = rows else { return card.turn_away() };
         let only_back = asks.only_back || terminal_card::buys(&rows, false);
-        let shown = if asks.says.is_empty() { &rows } else { &asks.says };
-        card.given = Some(Given { keys: asks.keys, types: asks.types });
+        card.given = Some(asks.keys);
         let program = (app_cursor, self.process.pid);
-        card.look(&self.cx, shown, program, self.module.name(), Some(&asks.text), only_back);
+        card.look(&self.cx, &rows, program, self.module.name(), Some(&asks.text), only_back);
         self.state().card = card.kept();
     }
 }

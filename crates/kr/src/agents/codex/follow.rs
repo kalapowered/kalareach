@@ -10,7 +10,7 @@ use super::sandbox::{self, Missing};
 use super::shared::{Seen, Shared};
 use super::waiting::{self, Answered, For, Waiting};
 use super::{asks, items, menus};
-use crate::agents::claude::links::{self, Links};
+use crate::agents::claude::links::Links;
 use crate::agents::looks::Looks;
 use crate::agents::made;
 use crate::agents::terminal_card::TerminalCard;
@@ -661,7 +661,7 @@ impl Follow {
     fn look_at_ports(&self, news: fn(BTreeSet<u16>) -> News) {
         let (send, group) = (self.news.clone(), self.group);
         tokio::task::spawn_blocking(move || {
-            let _ = send.send(news(links::listening(group)));
+            let _ = send.send(news(system::ports_of_all(group)));
         });
     }
 

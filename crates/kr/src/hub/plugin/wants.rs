@@ -143,7 +143,8 @@ impl Follower {
 
     fn reopens(&self, with: Option<Reopens>) {
         let Some(with) = with else { return self.cx.nothing_to_open() };
-        let quote = agents::quoter(&self.cx.shell_name());
+        let shell = system::process(self.shell).map(|shell| shell.name).unwrap_or_default();
+        let quote = agents::quoter(&shell);
         let word = |word: &String| if agents::plain(word) { word.clone() } else { quote(word) };
         let words: Vec<String> = with.args.iter().map(word).collect();
         let folder = Some(with.folder.as_str()).filter(|folder| !folder.is_empty());

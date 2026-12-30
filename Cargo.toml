@@ -14,6 +14,7 @@ homepage = "https://reach.kala.to"
 
 [workspace.dependencies]
 kr-brand = { path = "brand" }
+kr-engine = { path = "crates/kr-engine" }
 kr-hold = { path = "crates/kr-hold" }
 kr-net = { path = "crates/kr-net" }
 kr-plugin-api = { path = "plugins/api" }

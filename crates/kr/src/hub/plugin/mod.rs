@@ -27,7 +27,8 @@ pub use front::InFront;
 pub use hooks::arrives;
 
 use super::{Cx, stash};
-use crate::plugins::Module;
+use crate::hold;
+use crate::plugins::{Module, module};
 use crate::system;
 use kr_engine::Instance;
 use kr_plugin_api::{self as api, Event, Show};
@@ -49,6 +50,8 @@ pub struct Follower {
     cx: Cx,
     module: Arc<Module>,
     pub process: api::Process,
+    /// The process of the session's own shell.
+    shell: u32,
     runtime: Handle,
     state: Mutex<State>,
     instance: Mutex<Option<Instance>>,
@@ -89,6 +92,8 @@ struct State {
     people: HashMap<u64, people::Person>,
     /// The number of the last wish.
     wished: u64,
+    /// The last Stop: its number, and how much had been typed by hand then.
+    stopped: Option<(u64, u64)>,
     /// The messages that are on their way to the program, and since when.
     sending: HashMap<String, tokio::time::Instant>,
     /// The instance has the keyboard.
@@ -132,8 +137,22 @@ impl Plugins {
     }
 
     /// What the last main process left, for when these processes are heard of again.
-    pub fn restore(&self, session: &str, left: Vec<stash::Left>) {
+    pub fn restore(&self, session: &str, resumed: &mut stash::Resumed) {
+        let mut left = std::mem::take(&mut resumed.plugins);
+        // One from before this program had a plugin of code: its module knows that form by the 0.
+        // Remove this once no such version is updated any more.
+        if let Some((plugin, blob)) =
+            resumed.over.take_if(|(name, _)| module::with_id(name).is_some())
+        {
+            let (pid, started) = (resumed.program, 0);
+            left.push(stash::Left { plugin, pid, started, card: None, format: 0, blob });
+        }
         lock(&self.left).extend(left.into_iter().map(|left| (session.to_owned(), left)));
+    }
+
+    /// Whether something is left there for a process that wasn't heard of since.
+    pub fn has_left(&self, session: &str) -> bool {
+        lock(&self.left).iter().any(|(of, _)| of == session)
     }
 
     fn take_left(
@@ -187,6 +206,7 @@ impl Cx {
         module: &Arc<Module>,
         process: api::Process,
         front: Option<u64>,
+        shell: u32,
     ) -> Arc<Follower> {
         let plugins = &self.hub.plugins;
         let mut all = lock(&plugins.all);
@@ -206,13 +226,14 @@ impl Cx {
             was_front: front.is_some(),
             card: left.as_ref().and_then(|left| left.card.clone()),
             saved: left.map(|left| (left.format, left.blob)),
-            desk: desk(self),
+            desk: desk(&self.desk()),
             ..State::default()
         };
         let follower = Arc::new(Follower {
             cx: self.for_nobody(),
             module: Arc::clone(module),
             process,
+            shell,
             runtime: Handle::current(),
             state: Mutex::new(state),
             instance: Mutex::default(),
@@ -236,12 +257,21 @@ impl Cx {
     }
 }
 
+/// How the terminal reads now.
+pub fn reads(tty: &str) -> Option<api::Reads> {
+    system::reads(tty).map(|how| match how {
+        hold::Reads::Lines => api::Reads::Lines,
+        hold::Reads::Keys => api::Reads::Keys,
+        hold::Reads::Unshown => api::Reads::Unshown,
+    })
+}
+
 /// A process, as a plugin is told of it.
 fn process(program: &system::Program) -> api::Process {
     let folder = system::folder_of(program.pid);
     api::Process {
         pid: program.pid,
-        started: system::started(program.pid).unwrap_or_default(),
+        started: kr_hold::started(program.pid).unwrap_or_default(),
         group: system::group(program.pid).unwrap_or(program.pid),
         name: program.name.clone(),
         path: program.path.to_string_lossy().into_owned(),
@@ -252,11 +282,9 @@ fn process(program: &system::Program) -> api::Process {
     }
 }
 
-pub fn desk(cx: &Cx) -> api::Desk {
-    let desk = cx.desk();
-    // When it was is another number each time, which is all that is asked of a count.
+pub fn desk(desk: &kr_hold::Desk) -> api::Desk {
     let last = Some(desk.typed).filter(|typed| *typed != 0);
-    api::Desk { window: desk.window, keys: desk.typed, last }
+    api::Desk { window: desk.window, keys: desk.keys, last }
 }
 
 impl Follower {
@@ -295,7 +323,7 @@ impl Follower {
     async fn watch(self: Arc<Self>) {
         loop {
             let there = system::alive(self.process.pid)
-                && system::started(self.process.pid).unwrap_or_default() == self.process.started
+                && kr_hold::started(self.process.pid).unwrap_or_default() == self.process.started
                 && self.cx.info().is_some();
             if !there {
                 break;

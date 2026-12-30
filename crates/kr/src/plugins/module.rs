@@ -2,8 +2,7 @@
 
 //! Plugins that are code: one WebAssembly module each, with its manifest inside.
 
-use super::own_folder;
-use crate::system::Program;
+use super::{Plugin, own_folder};
 use kr_engine::Code;
 use kr_plugin_api::manifest::{Manifest, SECTION};
 use std::path::Path;
@@ -40,6 +39,13 @@ impl Module {
     pub fn is_agent(&self) -> bool {
         self.manifest.program.agent
     }
+
+    /// The same program as a file without code says it: what the rest of `kr` knows of it.
+    pub fn plugin(&self) -> Plugin {
+        // What it has to offer it says while it runs.
+        let manifest = Manifest { buttons: Vec::new(), ..self.manifest.clone() };
+        Plugin { id: self.id.clone(), manifest }
+    }
 }
 
 pub fn all() -> &'static [Arc<Module>] {
@@ -66,15 +72,7 @@ fn in_folder(folder: &Path) -> Vec<Arc<Module>> {
     modules.filter_map(read).collect()
 }
 
-/// The module that follows this program.
-pub fn for_program(program: &Program) -> Option<&'static Arc<Module>> {
-    let named = |module: &&Arc<Module>| {
-        module.manifest.program.commands.iter().any(|command| super::same(command, &program.name))
-    };
-    all().iter().find(named)
-}
-
-/// The module of `kr hook <id>`.
-pub fn with_id(id: &str) -> Option<&'static Arc<Module>> {
-    all().iter().find(|module| module.id == id)
+/// The module of the plugin with this id, if it has one.
+pub fn with_id(id: &str) -> Option<Arc<Module>> {
+    all().iter().find(|module| module.id == id).cloned()
 }

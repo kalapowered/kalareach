@@ -4,11 +4,11 @@
 //! process gets it. One that no instance follows may still be about the program in front, as when a
 //! conversation goes on in a service in the background, so the instance there gets it first.
 
-use super::wants::yes;
 use super::front::in_another_terminal;
+use super::wants::yes;
 use super::{Follower, process};
-use crate::hub::session::{Hook, HookReply, now};
 use crate::hub::Cx;
+use crate::hub::session::{Hook, HookReply, now};
 use crate::plugins::Module;
 use crate::system;
 use kr_engine::Asked;
@@ -77,12 +77,12 @@ fn to_its_own(cx: &Cx, module: &Arc<Module>, pid: u32, shell: u32, hook: Hook) {
     let Some(program) = system::process(pid) else { return };
     let mut process = process(&program);
     process.elsewhere = in_another_terminal(pid, shell);
-    cx.follower(module, process, None).hook(pid, shell, hook);
+    cx.follower(module, process, None, shell).hook(pid, shell, hook);
 }
 
 impl Follower {
     fn hook(self: &Arc<Self>, pid: u32, shell: u32, hook: Hook) {
-        let Hook { id, event, reply } = hook;
+        let Hook { id, event, reply, .. } = hook;
         let (order, orders) = oneshot::channel();
         self.state().hooks.insert(id.clone(), Waiting { pid, order });
         let told = api::Hook {
@@ -126,7 +126,7 @@ impl Follower {
                 Some(true)
             }
             Some(Order::PassOn) => {
-                let hook = Hook { id, event, reply };
+                let hook = Hook { of: self.module.id.clone(), id, event, reply };
                 return to_its_own(&self.cx, &self.module, pid, shell, hook);
             }
             None => Some(false),

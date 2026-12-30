@@ -11,6 +11,7 @@ use super::snapshot;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::{Cell, Flags};
+use kr_plugin_api::Row;
 use kr_wire::TermSize;
 use std::collections::BTreeSet;
 
@@ -571,6 +572,16 @@ impl View {
         let grid = self.emulator.term.grid();
         let rows =
             || (0..i32::from(self.size.rows)).map(|line| show(draw::row(grid, line))).collect();
+        contained(rows).unwrap_or_default()
+    }
+
+    /// The rows on the screen as a plugin gets them.
+    pub fn plugin_rows(&self) -> Vec<Row> {
+        let grid = self.emulator.term.grid();
+        let rows = || {
+            let rows = 0..i32::from(self.size.rows);
+            rows.map(|line| draw::for_plugins(draw::row(grid, line))).collect()
+        };
         contained(rows).unwrap_or_default()
     }
 

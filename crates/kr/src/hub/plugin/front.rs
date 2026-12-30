@@ -10,7 +10,7 @@ use crate::hub::{Cx, Done, Mail};
 use crate::plugins::Module;
 use crate::system::{self, Program};
 use crate::term::{Marked, View};
-use kr_plugin_api::{Event, Show, Shown, Wish, talk as api};
+use kr_plugin_api::{Event, Reads, Show, Shown, Wish, talk as api};
 use kr_wire::{Got, PaletteCommand, ScreenText, SessionKind, Spot, When, Why};
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,6 +28,8 @@ pub struct InFront {
     /// When the module last saw the screen, and when it is to see it next.
     sent: Option<Instant>,
     due: Option<Instant>,
+    /// How the terminal read at the last look.
+    reads: Option<Reads>,
 }
 
 impl Drop for InFront {
@@ -38,13 +40,14 @@ impl Drop for InFront {
 
 impl Cx {
     /// The instance for the program that is in front now.
-    pub fn in_front(&self, module: &Arc<Module>, program: &Program) -> InFront {
+    pub fn in_front(&self, module: &Arc<Module>, program: &Program, shell: u32) -> InFront {
         let front = self.info().map(|info| info.front).unwrap_or_default();
         InFront {
-            follower: self.follower(module, process(program), Some(front)),
+            follower: self.follower(module, process(program), Some(front), shell),
             plain: Box::new(Screen::new(program.pid, &program.name)),
             sent: None,
             due: None,
+            reads: None,
         }
     }
 }
@@ -73,9 +76,11 @@ impl InFront {
     /// How Conversation shows the session.
     pub fn kind(&self) -> SessionKind {
         let rows = matches!(self.follower.state().show.screen, Some(Shown::Rows { .. }));
-        match self.is_plain() || rows {
-            true => SessionKind::Screen,
-            false => SessionKind::Agent,
+        match (self.is_plain(), rows) {
+            // A shell with our lines inside it shows its commands.
+            (true, _) if !self.plain.shows() => SessionKind::Shell,
+            (true, _) | (_, true) => SessionKind::Screen,
+            _ => SessionKind::Agent,
         }
     }
 
@@ -99,7 +104,7 @@ impl InFront {
         if news {
             self.follower.tell(Event::Front { number });
         }
-        self.look(view);
+        self.look(view, self.reads);
         let plain = self.is_plain();
         if plain {
             self.plain.shown(cx, view);
@@ -129,7 +134,7 @@ impl InFront {
         };
         match self.sent.map(|sent| sent + every) {
             Some(next) if next > Instant::now() => self.due = Some(next),
-            _ => self.look(view),
+            _ => self.look(view, self.reads),
         }
     }
 
@@ -138,10 +143,11 @@ impl InFront {
         self.due
     }
 
-    pub fn look(&mut self, view: &View) {
-        (self.sent, self.due) = (Some(Instant::now()), None);
+    /// `reads`: how the terminal reads now, or did when that was last looked at.
+    pub fn look(&mut self, view: &View, reads: Option<Reads>) {
+        (self.sent, self.due, self.reads) = (Some(Instant::now()), None, reads);
         let mut state = self.follower.state();
-        let news = state.picture.of(view, None);
+        let news = state.picture.of(view, reads);
         if matches!(state.show.screen, Some(Shown::Rows { .. })) {
             let picture = state.picture.now().picture;
             state.drawn = Some((picture, text::of(view)));
@@ -169,7 +175,7 @@ impl InFront {
     }
 
     /// A button of the palette, by its whole id.
-    pub fn run(&self, cx: &Cx, command: &str, value: Option<&str>, done: Done) {
+    pub async fn run(&self, cx: &Cx, command: &str, value: Option<&str>, done: Done) {
         let read = read(cx);
         if command == "held/send" {
             return self.follower.send_held(value.unwrap_or_default(), read, done);
@@ -177,7 +183,7 @@ impl InFront {
         let value = value.map(str::to_owned);
         let own = command.strip_prefix(&self.follower.module.id);
         match own.and_then(|rest| rest.strip_prefix('/')) {
-            Some("stop") => self.follower.stops(read, done),
+            Some("stop") => self.follower.stops(read, done).await,
             Some(button) => {
                 let button = button.to_owned();
                 self.follower.wish(Wish::Run { button, value }, read, done);
@@ -225,7 +231,9 @@ impl InFront {
         };
         let got = match wish {
             Wish::Stop => typing::stop(&self.follower).await,
-            Wish::Run { button, .. } if agent && !self.ways_out().iter().any(|way| way.id == button) => {
+            Wish::Run { button, .. }
+                if agent && !self.ways_out().iter().any(|way| way.id == button) =>
+            {
                 agents::not_now()
             }
             Wish::Run { button, value } => {
@@ -291,7 +299,7 @@ impl Follower {
     /// It is shown in another way from now on, which the session's task has the screen for.
     pub(super) fn shows_another_way(&self) {
         let program = self.process.pid;
-        self.cx.mail_later(self.runtime.clone(), Mail::Shows { program });
+        self.cx.mail_later(&self.runtime, Mail::Shows { program });
     }
 
     /// Something new that the module wants to be shown.

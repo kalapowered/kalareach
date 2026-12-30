@@ -78,7 +78,7 @@ pub struct Shell {
     waiting: waiting::Waiting,
     /// The program reads what the person types by itself, or the shell has no marks, so the screen
     /// shows.
-    live: Option<screen::text::Sender>,
+    live: bool,
     /// Output before this offset has been taken. A restarted main process reads some of it again.
     seen: u64,
     /// One of the agents is in front.
@@ -330,11 +330,11 @@ impl Shell {
             && let Some(run) = &self.run
         {
             run.command().agent = true;
-            self.live = None;
+            self.live = false;
         }
         self.add(cx, &bytes[next..], cols);
         // The first mark says that this shell has them after all.
-        if self.marked && self.run.is_none() && self.live.take().is_some() {
+        if self.marked && self.run.is_none() && std::mem::take(&mut self.live) {
             cx.kind(SessionKind::Shell);
             cx.commands(self.palette(cx));
         }
@@ -386,8 +386,7 @@ impl Shell {
     /// A shell that has printed no mark says nothing about commands, so its screen shows.
     pub fn unmarked(&mut self, cx: &Cx, view: &View) {
         if !self.marked {
-            if self.live.is_none() {
-                self.live = Some(screen::text::Sender::default());
+            if !std::mem::replace(&mut self.live, true) {
                 cx.commands(self.palette(cx));
             }
             self.show_typing(cx, view);
@@ -458,7 +457,7 @@ impl Shell {
     }
 
     pub fn shows_screen(&self) -> bool {
-        self.live.is_some()
+        self.live
     }
 
     /// What the person is told about a shell that has printed no mark at all.
@@ -541,7 +540,7 @@ impl Shell {
         {
             self.kept.pop_front();
         }
-        if self.live.take().is_some() {
+        if std::mem::take(&mut self.live) {
             cx.kind(SessionKind::Shell);
         }
         cx.commands(self.palette(cx));
@@ -562,27 +561,27 @@ impl Shell {
         if self.covered || view.full_screen() {
             return;
         }
-        if self.live.is_none()
+        if !self.live
             && self.run.is_some()
             && view.reads_lines()
             && cx.info().is_some_and(|info| info.kind == SessionKind::Shell)
         {
-            self.live = Some(screen::text::Sender::default());
+            self.live = true;
             cx.commands(self.palette(cx));
         }
-        if let Some(live) = &self.live {
+        if self.live {
             // Said again each time, because what is in front is described anew now and then.
             cx.kind(SessionKind::Screen);
             let mut screen = screen::text::of(view);
             if self.overdue && !self.marked {
                 screen.status = self.silent();
             }
-            live.send(cx, screen);
+            cx.show_screen(0, screen);
         }
     }
 
     fn palette(&self, cx: &Cx) -> Vec<PaletteCommand> {
-        if self.live.is_some() {
+        if self.live {
             agents::numbered(screen::keys_palette())
         } else if let Some(run) = &self.run {
             match (run.asking(), run.waiting()) {
@@ -599,7 +598,7 @@ impl Shell {
 
     pub fn shown(&mut self, cx: &Cx, view: &View) {
         self.paste = view.bracketed_paste();
-        if self.live.is_some() {
+        if self.live {
             cx.kind(SessionKind::Screen);
         }
         cx.commands(self.palette(cx));
@@ -740,7 +739,7 @@ impl Shell {
             "shell/stop" => agents::type_in(cx, b"\x03").await,
             "shell/clear" if self.run.is_none() => agents::type_in(cx, b"\x0c").await,
             _ => match screen::screen_keys(command, "", self.app_cursor) {
-                Some(parts) if self.live.is_some() => screen::type_parts(cx, &parts).await,
+                Some(parts) if self.live => screen::type_parts(cx, &parts).await,
                 _ => agents::not_now(),
             },
         }

@@ -107,6 +107,13 @@ pub fn same_terminal(one: u32, other: u32) -> bool {
     of(one) > 0 && of(one) == of(other)
 }
 
+/// The group that a process is in.
+pub fn group(pid: u32) -> Option<u32> {
+    // SAFETY: no pointers.
+    let group = unsafe { libc::getpgid(pid as libc::pid_t) };
+    u32::try_from(group).ok()
+}
+
 /// True while the process runs or is suspended.
 pub fn alive(pid: u32) -> bool {
     // Another person's program hides its file, but not its command line.

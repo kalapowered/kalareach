@@ -16,6 +16,7 @@ data-encoding = "2"
 flate2 = "1"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 kr-brand.workspace = true
+kr-engine.workspace = true
 kr-hold.workspace = true
 kr-net = { workspace = true, features = ["portmapper"] }
 kr-plugin-api.workspace = true

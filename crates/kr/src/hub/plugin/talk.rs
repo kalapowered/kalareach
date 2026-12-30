@@ -3,9 +3,9 @@
 //! What a plugin says, as phones know it, and back. A plugin has types of its own, so that it
 //! depends on nothing of KalaReach and neither side has to change with the other.
 
-use crate::hub::Queued;
 use crate::change;
-use crate::link::files;
+use crate::hub::Queued;
+use crate::link;
 use kr_plugin_api::talk as api;
 use kr_plugin_api::{Did, Message};
 use kr_wire::{
@@ -54,9 +54,7 @@ pub fn what(what: api::What) -> What {
                 })
                 .collect(),
         },
-        api::What::Asked { ask, title, detail, reply } => {
-            What::Asked { ask, title, detail, reply }
-        }
+        api::What::Asked { ask, title, detail, reply } => What::Asked { ask, title, detail, reply },
         api::What::Note { text, bad } => What::Note { text, bad },
     }
 }
@@ -71,7 +69,7 @@ fn file(api::FileRef { path, name, size, mime }: api::FileRef) -> FileRef {
     match path.is_empty() || size > 0 {
         true => FileRef { path, name, size, mime },
         false => {
-            let known = files::file_ref(&path);
+            let known = link::file_ref(&path);
             FileRef { name: if name.is_empty() { known.name } else { name }, ..known }
         }
     }
@@ -99,10 +97,9 @@ pub fn commands(plugin: &str, commands: &[api::PaletteCommand]) -> Vec<PaletteCo
         icon: command.icon.clone(),
         does: match &command.does {
             api::Does::Run => Does::Run,
-            api::Does::Pick { choices, now } => Does::Pick {
-                choices: choices.iter().map(pick).collect(),
-                now: now.clone(),
-            },
+            api::Does::Pick { choices, now } => {
+                Does::Pick { choices: choices.iter().map(pick).collect(), now: now.clone() }
+            }
             api::Does::Fill { hint } => Does::Fill { hint: hint.clone() },
         },
         order: command.order,

@@ -16,7 +16,7 @@ mod transport;
 pub use client::{Client, Closed, Desk, From, News, Screen, Typed, TypedIf, forget};
 #[cfg(unix)]
 pub use kr_hold::user;
-pub use kr_hold::{If, Program, Start, Started, new_id, run, started};
+pub use kr_hold::{If, Program, Reads, Start, Started, new_id, run, started};
 
 use std::ffi::OsString;
 use std::io;

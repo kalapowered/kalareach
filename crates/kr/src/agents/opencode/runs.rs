@@ -76,7 +76,7 @@ pub fn writes(name: &str, input: &Value, works: &str, files: &mut Files) -> Opti
     let lines = match name {
         "write" => {
             files.paths = vec![path(input, works)?];
-            files.whole = Some("file");
+            files.whole = Some("file".to_owned());
             changed_lines("", input["content"].as_str()?)
         }
         "edit" => {

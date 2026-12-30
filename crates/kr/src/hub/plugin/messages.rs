@@ -75,7 +75,8 @@ impl Follower {
     /// only then the instance hears that it may send it.
     fn sending(self: &Arc<Self>, item: String, asked: Asked) {
         let (hub, session) = (&self.cx.hub, &self.cx.session);
-        let sent = hub.live(session, |live| live.talk.sending(&item, true).then(|| live.talk.sent()));
+        let sent =
+            hub.live(session, |live| live.talk.sending(&item, true).then(|| live.talk.sent()));
         let Some(sent) = sent.flatten() else {
             return asked.failed(Error::NotFound, "no such message waits");
         };

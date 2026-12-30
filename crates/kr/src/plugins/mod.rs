@@ -155,6 +155,9 @@ fn load() -> Vec<Arc<Plugin>> {
     if let Some(list) = list::stored().filter(newer) {
         all.extend(read(list.plugins.iter().map(|(name, text)| (&**name, &**text))));
     }
+    for module in module::all() {
+        all.insert(module.id.clone(), module.plugin());
+    }
     let own: Vec<(String, String)> = toml_files(&own_folder())
         .unwrap_or_default()
         .iter()

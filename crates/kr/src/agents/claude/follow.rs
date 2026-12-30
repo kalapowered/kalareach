@@ -650,13 +650,13 @@ impl Follow {
     }
 
     fn hook(&mut self, hook: Hook) {
-        let Hook { id, event, reply, .. } = hook;
+        let Hook { of, id, event, reply } = hook;
         let name = event["hook_event_name"].as_str().unwrap_or_default();
         if let Some(pid) = event["kr_pid"].as_str().and_then(|pid| pid.parse().ok()) {
             let config = PathBuf::from(event["kr_config"].as_str().unwrap_or_default());
             // Before ours has said anything, one in a pane would be taken for it.
             if event["kr_panes_of"].is_string() && self.in_a_pane(pid, &config) {
-                return behind::hook(&self.cx, pid, Hook { id, event, reply });
+                return behind::hook(&self.cx, pid, Hook { of, id, event, reply });
             }
             // Dropping the reply leaves it alone.
             if !self.takes(pid, config) {
@@ -1073,7 +1073,7 @@ impl Follow {
             let files = pending.files.iter().map(|path| file_ref(path)).collect();
             let send = json!({ "files": pending.files });
             let conversation = conversation.clone();
-            let message = Queued { conversation, text: pending.text, files, send };
+            let message = Queued { conversation, text: pending.text, files, send, sent: false };
             let row = message.row(true, false);
             self.cx.queue(&id, message);
             self.cx.put(id.clone(), row);

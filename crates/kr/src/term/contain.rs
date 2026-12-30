@@ -19,9 +19,9 @@ pub fn contained<T>(work: impl FnOnce() -> T) -> Option<T> {
     done.ok()
 }
 
-/// For a panic hook: this panic is one that `contained` catches.
+/// For a panic hook: this panic is one that `contained` catches, or the engine that runs plugins.
 pub fn is_contained() -> bool {
-    CONTAINED.get()
+    CONTAINED.get() || kr_engine::is_contained()
 }
 
 /// For a panic hook, as its last word.

@@ -44,6 +44,14 @@ fn processes() -> impl Iterator<Item = u32> {
     all.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
 }
 
+/// One variable that a process was started with.
+pub fn variable(pid: u32, name: &str) -> Option<String> {
+    let all = fs::read(format!("/proc/{pid}/environ")).ok()?;
+    let mut all = all.split(|byte| *byte == 0);
+    let value = all.find_map(|one| one.strip_prefix(name.as_bytes())?.strip_prefix(b"="))?;
+    String::from_utf8(value.to_vec()).ok()
+}
+
 /// Every process with the one that started it. A small container has no `ps` to ask.
 pub fn parents() -> Vec<(u32, u32)> {
     processes().filter_map(|pid| Some((pid, kr_hold::parent(pid)?))).collect()

@@ -88,7 +88,7 @@ impl Follow {
     }
 
     fn hook_behind(&mut self, hook: Hook) {
-        let Hook { id, mut event, reply } = hook;
+        let Hook { id, mut event, reply, .. } = hook;
         let name = event["hook_event_name"].as_str().unwrap_or_default().to_owned();
         let tool = event["tool_name"].as_str().unwrap_or_default().to_owned();
         let agent = event["agent_id"].as_str().map(str::to_owned);

@@ -17,7 +17,7 @@ mod unix;
 pub mod windows;
 
 pub use client::{Conn, Sender};
-pub use proto::{Desk, Ended, From, If, Info, Program};
+pub use proto::{Desk, Ended, From, If, Info, Program, Reads};
 pub use start::{Start, Started};
 #[cfg(unix)]
 pub use unix::{User, forget_dead, parent, program, run, start, started, user};

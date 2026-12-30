@@ -145,6 +145,10 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
     let (view, mut conversation, kept, resumed, lost) = match left {
         Some(mut left) => {
             left.kept.talk.resume();
+            hub.plugins.restore(id, &mut left.resumed);
+            for item in stash::sent(&client).await {
+                left.kept.talk.sending(&item, true);
+            }
             let lost = info.first > left.offset;
             let mut view = View::restore(left.size, left.offset, &left.snapshot, id);
             view.prompt_end = left.prompt_end;

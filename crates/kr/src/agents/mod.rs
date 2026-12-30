@@ -30,13 +30,15 @@ pub use claude::Claude;
 pub use codex::Codex;
 pub use opencode::OpenCode;
 pub use screen::Screen;
-pub use shell::{Reader, SHELL_LINES, STUCK, Shell, Told, UNRUN, is_line};
+pub use shell::links::look as look_for_web_apps;
+pub use shell::{Reader, SHELL_LINES, STUCK, Shell, Told, UNRUN};
 pub use typing::{
     NAME_THE_FILE, mention, plain, quoter, to_run, type_in, type_to, typed, unnamed, unread,
     with_files,
 };
 
-use crate::hub::{Cx, Done, Hook};
+use crate::hub::{Cx, Done, Hook, InFront};
+use crate::plugins::module;
 use crate::system::{self, Program};
 use crate::term::{Marked, View};
 use kr_wire::{Does, Failure, Got, PaletteCommand, PickChoice, Spot, When, Why};
@@ -53,6 +55,8 @@ pub enum Front {
     Claude(Claude),
     Codex(Codex),
     OpenCode(OpenCode),
+    /// A program that a plugin's module follows. The others above are to become such ones too.
+    Plugin(InFront),
 }
 
 /// An agent that draws the whole screen scrolls its own text by the wheel, and only where the text
@@ -71,13 +75,14 @@ pub async fn wheel(cx: &Cx, view: &View, rows: i32) -> Got {
 }
 
 macro_rules! each {
-    ($front:expr, $module:ident => $do:expr) => {
+    ($front:expr, $module:ident => $do:expr, else $other:expr) => {
         match $front {
             Front::Shell($module) => $do,
             Front::Screen($module) => $do,
             Front::Claude($module) => $do,
             Front::Codex($module) => $do,
             Front::OpenCode($module) => $do,
+            Front::Plugin(_) => $other,
         }
     };
 }
@@ -173,13 +178,17 @@ impl Front {
 
     /// New output, with the marks in it. `view` already has it.
     pub fn output(&mut self, cx: &Cx, view: &View, offset: u64, bytes: &[u8], marks: &[Marked]) {
-        each!(self, module => module.output(cx, view, offset, bytes, marks))
+        if let Front::Plugin(plugin) = self {
+            return plugin.output(cx, view, offset, bytes, marks);
+        }
+        each!(self, module => module.output(cx, view, offset, bytes, marks), else {})
     }
 
     /// The person wrote something in Conversation. `files` are paths on this machine. A module that
     /// has to wait until the program can take it answers `done` later.
     pub async fn say(&mut self, cx: &Cx, text: &str, files: &[String], when: When, done: Done) {
         let got = match self {
+            Front::Plugin(plugin) => return plugin.say(cx, text, files, when, done),
             Front::Claude(claude) => return claude.say(text, files, when, done),
             Front::Codex(codex) => return codex.say(text, files, when, done),
             Front::Shell(shell) => return shell.say(cx, text, files, done).await,
@@ -201,6 +210,7 @@ impl Front {
     /// A button of the palette. A module that has to work a picker answers `done` once it has.
     pub async fn run(&mut self, cx: &Cx, command: &str, value: Option<&str>, done: Done) {
         let got = match self {
+            Front::Plugin(plugin) => return plugin.run(cx, command, value, done).await,
             Front::Claude(claude) => return claude.run(command, value, done),
             Front::Shell(shell) => return shell.run(cx, command, value, done).await,
             Front::Screen(screen) => return screen.run(cx, command, value, done).await,
@@ -227,9 +237,10 @@ impl Front {
         }
     }
 
-    /// The whole output behind an item of the conversation.
+    /// The whole output behind an item of the conversation. A plugin's module is asked for it by the
+    /// session's task.
     pub async fn full_output(&mut self, cx: &Cx, item: &str) -> Got {
-        each!(self, module => module.full_output(cx, item).await)
+        each!(self, module => module.full_output(cx, item).await, else not_now())
     }
 
     /// The agent's hook command passed this on and waits.
@@ -240,9 +251,10 @@ impl Front {
         }
     }
 
-    /// What the module needs to go on after the main process restarts. Kept with the session.
+    /// What the module needs to go on after the main process restarts. Kept with the session. What
+    /// plugins save is kept by itself.
     pub fn stash(&self) -> Option<Vec<u8>> {
-        each!(self, module => module.stash())
+        each!(self, module => module.stash(), else None)
     }
 
     /// Gets back what `stash` gave, after the main process restarted.
@@ -254,6 +266,7 @@ impl Front {
             Front::Codex(_) => {}
             // It has nothing to get back: the server has it all.
             Front::OpenCode(_) => {}
+            Front::Plugin(_) => {}
         }
     }
 
@@ -265,6 +278,7 @@ impl Front {
             Front::Claude(claude) => claude.shown(view),
             Front::Codex(codex) => codex.shown(view),
             Front::OpenCode(opencode) => opencode.shown(view),
+            Front::Plugin(plugin) => plugin.shown(cx, view),
         }
     }
 
@@ -273,14 +287,18 @@ impl Front {
         match self {
             Front::Shell(shell) => shell.shown(cx, view),
             Front::Screen(screen) => screen.new_buttons(cx),
+            Front::Plugin(plugin) => plugin.new_buttons(cx),
             Front::Claude(_) | Front::Codex(_) | Front::OpenCode(_) => {}
         }
     }
 }
 
 /// The module for a program that has just come in front, or nothing for a command that only prints.
-pub fn for_program(cx: &Cx, program: &Program, full_screen: bool) -> Option<Front> {
+pub fn for_program(cx: &Cx, program: &Program, full_screen: bool, shell: u32) -> Option<Front> {
     let app = apps::known(program);
+    if let Some(module) = app.as_ref().and_then(|app| module::with_id(&app.id)) {
+        return Some(Front::Plugin(cx.in_front(&module, program, shell)));
+    }
     if app.as_ref().is_some_and(|app| app.id == "claude") {
         return Some(Front::Claude(Claude::new(cx, program)));
     }

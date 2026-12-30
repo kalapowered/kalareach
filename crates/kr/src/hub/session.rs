@@ -6,16 +6,19 @@
 use super::list::Agent;
 use super::password::{self, Asker, Question};
 use super::waits::{self, Waits};
-use super::{AskTicket, Hub, Queued, Times, attach, ran, stash};
+use super::{AskTicket, Hub, Queued, Times, attach, plugin, ran, stash};
 use crate::agents::aliases::{self, Alias};
 use crate::agents::screen::reopen::{Arrival, Reopen};
+use crate::agents::screen::text;
 use crate::agents::{self, Front, Shell};
 use crate::change::Files;
 use crate::hold::{self, Client, Desk, News};
 use crate::paths;
+use crate::plugins::module;
 use crate::system::{self, Program};
 use crate::term::{Mark, Marked, View, key_bytes};
 use kr_hold::holder::{WINDOW_DUE, stops};
+use kr_plugin_api::Wish;
 use kr_vt::names_secret;
 use kr_wire::{
     Ask, AskWhat, Got, InstalledApp, Item, PaletteCommand, ScreenText, Secret, Session,
@@ -24,6 +27,7 @@ use kr_wire::{
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::runtime::Handle;
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::{Instant, sleep_until};
 
@@ -93,6 +97,17 @@ pub enum Mail {
     /// What a phone draws when it opens the terminal: an offset, and escape sequences.
     Snapshot(usize, oneshot::Sender<(u64, TermSize, Vec<u8>)>),
     Hook(Hook),
+    /// What a plugin's module leaves to the host, for the process that it follows.
+    Plainly {
+        program: u32,
+        wish: Wish,
+        read: Instant,
+        done: Done,
+    },
+    /// The plugin for this process wants it to be shown in another way.
+    Shows {
+        program: u32,
+    },
     /// The list of installed programs changed.
     Apps,
     /// The Enter of words that were typed into a program, once its screen has been looked at.
@@ -155,6 +170,8 @@ impl Act {
 
 /// An agent's hook command (`kr hook <agent>`) passed this on and waits.
 pub struct Hook {
+    /// Whose it is: the word behind `kr hook`.
+    pub of: String,
     /// Made by the hook process and never used again: the id for an ask. It is the same when the
     /// hook connects again after the main process restarted.
     pub id: String,
@@ -179,8 +196,16 @@ impl HookReply {
 
     /// Gives the hook what to print. True once it has printed it, so the agent has it.
     pub async fn send(self, value: serde_json::Value) -> bool {
+        self.print(value).await == Some(true)
+    }
+
+    /// The same. Nothing where the hook went away with it, which may have printed it.
+    pub async fn print(self, value: serde_json::Value) -> Option<bool> {
         let (printed, done) = oneshot::channel();
-        self.0.send((value, printed)).is_ok() && done.await.is_ok()
+        match self.0.send((value, printed)) {
+            Ok(()) => done.await.ok().map(|()| true),
+            Err(_) => Some(false),
+        }
     }
 
     /// Ends when the hook process is gone, for example because the person answered at the desk.
@@ -194,18 +219,52 @@ impl HookReply {
 pub struct Cx {
     pub(super) hub: Arc<Hub>,
     pub(super) session: String,
-    hold: Client,
+    pub(super) hold: Client,
     /// The program in front that what is typed now is meant for. None for the shell.
     to: Option<u32>,
     /// When the request came in that is being done now.
-    read: Option<Instant>,
+    pub(super) read: Option<Instant>,
+    /// The one way for what is on the screen: what one program still had to send mustn't come after
+    /// the next one's.
+    screens: Arc<text::Sender>,
     /// pico was left to be started again with a file, once the shell is back.
     reopen: Arc<Mutex<Option<Reopen>>>,
 }
 
 impl Cx {
     pub(super) fn new(hub: Arc<Hub>, session: String, hold: Client) -> Cx {
-        Cx { hub, session, hold, to: None, read: None, reopen: Arc::default() }
+        let (screens, reopen) = (Arc::default(), Arc::default());
+        Cx { hub, session, hold, to: None, read: None, screens, reopen }
+    }
+
+    /// The same for something that nobody has asked for just now.
+    pub(super) fn for_nobody(&self) -> Cx {
+        Cx { to: None, read: None, ..self.clone() }
+    }
+
+    /// Shows the text of the screen to the phones. `of`: the process whose screen it is, or 0 for
+    /// the shell's. Nothing goes out for one that isn't in front any more.
+    pub fn show_screen(&self, of: u32, screen: ScreenText) {
+        self.screens.send(self, of, screen);
+    }
+
+    /// Whose screen is shown from now on. What another one still had to show stays out.
+    fn screen_is_of(&self, of: u32) {
+        self.screens.belongs_to(of);
+    }
+
+    /// The first word of the command line that runs now.
+    pub(super) fn typed_word(&self) -> Option<String> {
+        let word =
+            |live: &mut super::Live| live.command.split_whitespace().next().map(str::to_owned);
+        self.hub.live(&self.session, word).flatten()
+    }
+
+    /// Tells the task that follows the session, from where nobody can wait for that.
+    pub(super) fn mail_later(&self, runtime: &Handle, mail: Mail) {
+        if let Some(sender) = self.hub.mail_of(&self.session) {
+            runtime.spawn(async move { sender.send(mail).await });
+        }
     }
 
     /// Puts a line under the screen that a phone shows, if it shows one.
@@ -551,7 +610,7 @@ impl Cx {
     }
 
     /// Whether a phone has stopped what runs after this was asked for.
-    fn stopped_since(&self, read: Instant) -> bool {
+    pub(super) fn stopped_since(&self, read: Instant) -> bool {
         let stopped = self.hub.live(&self.session, |live| live.stopped).flatten();
         stopped.is_some_and(|stopped| stopped > read)
     }
@@ -912,6 +971,10 @@ impl Task {
                 Front::Shell(shell) => (shell.answers_by(), shell.types_at(&self.cx)),
                 _ => (None, None),
             };
+            let redraws = match &self.over {
+                Some(Front::Plugin(plugin)) => plugin.due(),
+                _ => None,
+            };
             tokio::select! {
                 news = self.news.recv() => match news {
                     Some(News::Output { offset, bytes }) => {
@@ -944,6 +1007,7 @@ impl Task {
                     self.look = None;
                     self.look_in_front().await;
                 }
+                () = at(redraws) => self.show_again(),
                 () = at(self.settled) => {
                     self.settled = None;
                     self.look_in_front().await;
@@ -976,6 +1040,13 @@ impl Task {
 
     fn front(&mut self) -> &mut Front {
         self.over.as_mut().unwrap_or(&mut self.shell)
+    }
+
+    /// A plugin gets the picture that it was still to get.
+    fn show_again(&mut self) {
+        if let Some(Front::Plugin(plugin)) = &mut self.over {
+            plugin.look(&self.view, plugin::reads(&self.tty));
+        }
     }
 
     /// Codex is about to be typed here or was, and neither its module nor its screen's is in front
@@ -1287,6 +1358,7 @@ impl Task {
             self.ends_when_left = true;
             self.late = None;
         }
+        self.cx.hub.plugins.desk(&self.cx.session, plugin::desk(&desk));
         self.cx.hub.update(&self.cx.session, |live| {
             live.info.window = desk.window;
             live.desk = desk;
@@ -1514,6 +1586,7 @@ impl Task {
 
     /// Something changed that was not in the output: an item, a state, who looks.
     fn woken(&mut self) {
+        self.cx.hub.plugins.phones(&self.cx.session);
         // Somebody may have come to look, and the question may be over.
         if self.question.open().is_some() {
             self.question.soon();
@@ -1812,7 +1885,8 @@ impl Task {
         if moved || kept == Some(0) {
             self.cx.agent_left();
         }
-        if same && (full_screen == self.full_screen || self.is_agent()) {
+        let plugin = matches!(self.over, Some(Front::Plugin(_)));
+        if same && (full_screen == self.full_screen || self.is_agent() || plugin) {
             self.full_screen = full_screen;
             return;
         }
@@ -1827,8 +1901,10 @@ impl Task {
         };
         self.over = program.as_ref().and_then(|program| match program.pid == self.unconnected {
             true => agents::from_screen(program, full_screen),
-            false => agents::for_program(&self.cx, program, full_screen),
+            false => agents::for_program(&self.cx, program, full_screen, info.shell),
         });
+        let shown = self.over.as_ref().and(program.as_ref()).map_or(0, |program| program.pid);
+        self.cx.screen_is_of(shown);
         let codex = match &self.over {
             Some(Front::Codex(_)) => true,
             Some(Front::Screen(screen)) => screen.is_codex(),
@@ -1905,9 +1981,13 @@ impl Task {
             self.cx.hub.update(&self.cx.session, |live| live.info.folder = folder);
         }
         // The agent has ended while no main process was there, and what waited for it with it.
-        if kept.is_some() && !as_before && self.resume.is_some() {
-            for id in
-                self.cx.hub.live(&self.cx.session, |live| live.talk.waiting()).unwrap_or_default()
+        let left = self.resume.is_some() || self.cx.hub.plugins.has_left(&self.cx.session);
+        if kept.is_some() && !as_before && left {
+            for id in self
+                .cx
+                .hub
+                .live(&self.cx.session, |live| live.talk.for_agents())
+                .unwrap_or_default()
             {
                 self.cx.hold(&id);
             }
@@ -1999,6 +2079,7 @@ impl Task {
         };
         let kind = match known {
             Some(app) if app.agent => SessionKind::Agent,
+            _ if let Some(Front::Plugin(plugin)) = &self.over => plugin.kind(),
             _ if self.view.full_screen() => SessionKind::Screen,
             // Also one that never takes the whole screen, as git's pager doesn't: its module may
             // be up before the mark of the command that started it is read.
@@ -2011,6 +2092,7 @@ impl Task {
         };
         let takes_files = match &self.over {
             Some(Front::Screen(screen)) => screen.takes_files(),
+            Some(Front::Plugin(plugin)) => plugin.takes_files(),
             // An agent's own module types or attaches every file.
             Some(_) => true,
             None => false,
@@ -2068,6 +2150,7 @@ impl Task {
             // A folder whose name isn't text can't be written down as it is.
             prompt_in: self.prompt_in.as_ref().map(|at| at.to_string_lossy().into_owned()),
             left_full: self.left_full,
+            plugins: self.cx.hub.plugins.stash(&self.cx.session),
         };
         if let Some(blob) = self.cx.hub.pack(&self.cx.session, parts) {
             let _ = self.cx.hold.stash(stash::NAME, blob).await;
@@ -2128,6 +2211,38 @@ impl Task {
                     self.look_in_front().await;
                 }
             }
+            Mail::Plainly { program, wish, read, done } => {
+                let mut cx = cx.clone();
+                (cx.to, cx.read) = (Some(program), Some(read));
+                match &mut self.over {
+                    Some(Front::Plugin(plugin)) if plugin.program() == program => {
+                        plugin.plainly(&cx, &self.view, wish, done).await;
+                    }
+                    _ => {
+                        let text = "Nothing was done: that program isn't in front any more.";
+                        let _ = done.send(agents::no(Why::NotNow, text));
+                    }
+                }
+            }
+            Mail::Shows { program } => {
+                if let Some(Front::Plugin(plugin)) = &mut self.over
+                    && plugin.program() == program
+                {
+                    plugin.shown(&cx, &self.view);
+                    self.describe();
+                }
+            }
+            Mail::Output { item, done } if matches!(self.over, Some(Front::Plugin(_))) => {
+                // The shell's own commands stay readable while another program is in front.
+                match (self.shell.full_output(&cx, &item).await, &self.over) {
+                    (Got::No { .. }, Some(Front::Plugin(plugin))) => {
+                        plugin.output_of(&cx, &item, done);
+                    }
+                    (got, _) => {
+                        let _ = done.send(got);
+                    }
+                }
+            }
             Mail::Output { item, done } => {
                 // The shell's own commands stay readable while another program is in front.
                 let got = match self.front().full_output(&cx, &item).await {
@@ -2155,7 +2270,14 @@ impl Task {
             Mail::Hook(hook) => {
                 // A hook can be faster than our look at the program in front.
                 self.look_in_front().await;
-                self.front().hook(&cx, hook).await;
+                let Some(module) = module::with_id(&hook.of) else {
+                    return self.front().hook(&cx, hook).await;
+                };
+                let front = match &self.over {
+                    Some(Front::Plugin(plugin)) => Some(plugin.follower()),
+                    _ => None,
+                };
+                plugin::arrives(&cx, &module, front, self.shell_pid, hook);
             }
             Mail::Aliases { shell, inner, aliases } => {
                 self.shell.aliases(&self.cx, &shell, inner, aliases);
@@ -2233,7 +2355,10 @@ impl Task {
             && command == "held/delete"
         {
             let got = match self.cx.delete_held(value.as_deref().unwrap_or_default()) {
-                true => Got::Done,
+                true => {
+                    self.cx.hub.plugins.waits(&self.cx.session);
+                    Got::Done
+                }
                 false => agents::no(Why::NothingThere, "That message isn't waiting any more."),
             };
             let _ = done.send(got);
@@ -2393,7 +2518,10 @@ impl Task {
         self.cx.hub.update(&self.cx.session, |live| live.restored = false);
         // Only an agent takes a held message, and it may have quit since.
         if matches!(&act, Act::Run { command, .. } if command == "held/send")
-            && !matches!(self.over, Some(Front::Claude(_) | Front::Codex(_) | Front::OpenCode(_)))
+            && !matches!(
+                self.over,
+                Some(Front::Claude(_) | Front::Codex(_) | Front::OpenCode(_) | Front::Plugin(_))
+            )
         {
             let text = "The agent has quit. Start it again to send this.";
             let _ = done.send(agents::no(Why::NothingThere, text));
@@ -2450,10 +2578,19 @@ impl Task {
             Act::Run { command, value } => {
                 return module.run(&cx, &command, value.as_deref(), done).await;
             }
-            Act::MoveCursor { to } => module.move_cursor(&cx, &self.view, to).await,
-            Act::Scroll { rows } if agent => agents::wheel(&cx, &self.view, rows).await,
-            Act::Scroll { rows } => module.scroll(&cx, &self.view, rows).await,
+            Act::MoveCursor { to } => match module {
+                Front::Plugin(plugin) => return plugin.move_cursor(&cx, to, done),
+                _ => module.move_cursor(&cx, &self.view, to).await,
+            },
+            Act::Scroll { rows } => match module {
+                Front::Plugin(plugin) => return plugin.scroll(&cx, rows, done),
+                _ if agent => agents::wheel(&cx, &self.view, rows).await,
+                _ => module.scroll(&cx, &self.view, rows).await,
+            },
             Act::Press { keys } => match module {
+                Front::Plugin(plugin) if plugin.takes(&keys) => {
+                    return plugin.press(&cx, &keys, done);
+                }
                 // An app without Claude Code's own Stop sends a bare Esc for it, which would
                 // start at once what waits.
                 Front::Claude(claude) if keys == ["esc"] => return claude.escape(done),

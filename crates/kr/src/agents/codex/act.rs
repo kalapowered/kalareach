@@ -187,7 +187,7 @@ pub async fn run(cx: &Cx, shared: &Shared, command: &str, value: Option<&str>) -
         "new" | "resume" | "compact" | "review" | "init" if thread.turn.is_some() => busy(),
         "init" => {
             let message = Queued {
-        sent: false,
+                sent: false,
                 conversation: id,
                 text: INIT.to_owned(),
                 files: Vec::new(),

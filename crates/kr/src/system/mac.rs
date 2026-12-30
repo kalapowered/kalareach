@@ -84,6 +84,19 @@ pub fn exe(pid: u32) -> Option<PathBuf> {
 
 /// The command line of a process.
 pub fn args(pid: u32) -> Vec<String> {
+    let (count, words) = started_with(pid).unwrap_or_default();
+    words.into_iter().take(count).collect()
+}
+
+/// One variable that a process was started with.
+pub fn variable(pid: u32, name: &str) -> Option<String> {
+    let (count, words) = started_with(pid)?;
+    let value = |word: &String| Some(word.strip_prefix(name)?.strip_prefix('=')?.to_owned());
+    words.iter().skip(count).find_map(value)
+}
+
+/// How many arguments a process was given, and these with its variables behind them.
+fn started_with(pid: u32) -> Option<(usize, Vec<String>)> {
     let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as i32];
     let mut len = 0;
     // SAFETY: a null buffer only asks for the length.
@@ -91,7 +104,7 @@ pub fn args(pid: u32) -> Vec<String> {
         libc::sysctl(name.as_mut_ptr(), 3, std::ptr::null_mut(), &mut len, std::ptr::null_mut(), 0)
     };
     if asked != 0 || len < 4 {
-        return Vec::new();
+        return None;
     }
     let mut buffer = vec![0u8; len];
     // SAFETY: the buffer is `len` bytes long.
@@ -106,19 +119,16 @@ pub fn args(pid: u32) -> Vec<String> {
         )
     };
     if read != 0 {
-        return Vec::new();
+        return None;
     }
     // The number of arguments, the path of the program, some zero bytes, then the arguments.
     let count = i32::from_ne_bytes([buffer[0], buffer[1], buffer[2], buffer[3]]);
     let rest = &buffer[4..len];
-    let Some(path_end) = rest.iter().position(|byte| *byte == 0) else { return Vec::new() };
-    let rest = &rest[path_end..];
+    let rest = &rest[rest.iter().position(|byte| *byte == 0)?..];
     let start = rest.iter().position(|byte| *byte != 0).unwrap_or(rest.len());
-    rest[start..]
-        .split(|byte| *byte == 0)
-        .take(usize::try_from(count).unwrap_or(0))
-        .map(|arg| String::from_utf8_lossy(arg).into_owned())
-        .collect()
+    let words = rest[start..].split(|byte| *byte == 0);
+    let words = words.map(|word| String::from_utf8_lossy(word).into_owned()).collect();
+    Some((usize::try_from(count).unwrap_or(0), words))
 }
 
 /// The name of the program that is in front in this shell's terminal, or `None` while the shell

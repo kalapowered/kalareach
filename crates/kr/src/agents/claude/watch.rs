@@ -5,7 +5,7 @@
 
 use super::follow::{Follow, Msg};
 use super::held::By;
-use super::{first_start, links, screen, yes_no};
+use super::{first_start, screen, yes_no};
 use crate::hub::now;
 use crate::system;
 use kr_wire::{SessionState, What};
@@ -211,9 +211,9 @@ impl Follow {
         // A conversation in the background runs what it starts below its own process.
         let other = self.moved.viewer.and(self.owner);
         tokio::task::spawn_blocking(move || {
-            let mut ports = links::listening(pid);
+            let mut ports = system::ports_of_all(pid);
             if let Some(other) = other {
-                ports.extend(links::listening(other));
+                ports.extend(system::ports_of_all(other));
             }
             if let Some(me) = me.upgrade() {
                 let _ = me.send(what(ports));

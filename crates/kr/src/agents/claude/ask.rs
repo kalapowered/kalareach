@@ -151,8 +151,8 @@ pub fn files(tool: &str, input: &Value, from: &str) -> Files {
         paths: path.into_iter().collect(),
         every_place: input["replace_all"] == true,
         whole: match tool {
-            "Write" => Some("file"),
-            _ if cell => Some("cell"),
+            "Write" => Some("file".to_owned()),
+            _ if cell => Some("cell".to_owned()),
             _ => None,
         },
         unshown: cell,

@@ -6,6 +6,7 @@ use alacritty_terminal::index::Line;
 use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
 use alacritty_terminal::{Grid, grid::Dimensions};
+use kr_plugin_api::Row;
 use std::fmt::Write;
 
 /// The flags that a person sees.
@@ -219,6 +220,34 @@ pub fn plain(row: &[Cell]) -> String {
         at += shown(&mut out, row, at);
     }
     out
+}
+
+/// A row as a plugin gets it.
+pub fn for_plugins(row: &[Cell]) -> Row {
+    let end = used(row, false);
+    let letter = |cell: &Cell| cell.c.is_alphanumeric();
+    // Behind the last letter that isn't faint, if there are any more.
+    let strong = |cell: &Cell| letter(cell) && !cell.flags.contains(Flags::DIM);
+    let from = row.iter().rposition(strong).map_or(0, |at| at + 1);
+    let faint = row[from..].iter().position(letter).map(|at| (from + at) as u16);
+    let wide = row[..end].iter().enumerate();
+    let wide = wide.filter(|(_, cell)| cell.flags.contains(Flags::WIDE_CHAR_SPACER));
+    let mut links: Vec<(u16, u16, String)> = Vec::new();
+    for (at, cell) in (0..).zip(row) {
+        let Some(link) = cell.hyperlink() else { continue };
+        match links.last_mut() {
+            Some((_, to, uri)) if *to == at && uri == link.uri() => *to += 1,
+            _ => links.push((at, at + 1, link.uri().to_owned())),
+        }
+    }
+    Row {
+        text: plain(row),
+        wraps: wrapped(row),
+        end: Some(used(row, true)).filter(|used| *used > end).map(|used| used as u16),
+        wide: wide.map(|(at, _)| at as u16).collect(),
+        faint,
+        links,
+    }
 }
 
 /// The last `most` lines of everything in a grid, as they were written: rows that wrapped are one

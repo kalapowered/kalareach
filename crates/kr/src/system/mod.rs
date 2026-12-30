@@ -12,6 +12,7 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod mac;
 mod names;
+mod ports;
 mod service;
 #[cfg(windows)]
 mod task;
@@ -34,13 +35,14 @@ pub use awake::{Awake, keep_awake, on_battery_now};
 pub use env::environment;
 pub use folders::{aside, ask_for_folders, why_no_folder};
 #[cfg(target_os = "linux")]
-pub use linux::{exe, front_rests, listening, local_ports, name_process, new_groups, parents};
+pub use linux::{listening, local_ports, name_process, new_groups, parents, variable};
 #[cfg(target_os = "macos")]
-pub use mac::{in_front, listeners, name_window, rename, window_name};
+pub use mac::{in_front, listeners, name_window, rename, variable, window_name};
 pub use names::{
     SHELLS, pager as is_pager, picker as is_picker, plain as plain_name, shell as is_shell,
     shows_another,
 };
+pub use ports::{below, of as ports_of, of_all as ports_of_all};
 #[cfg(windows)]
 pub use service::replace_main;
 #[cfg(target_os = "linux")]
@@ -56,10 +58,9 @@ pub use terminal::{
 };
 #[cfg(unix)]
 pub use unix::{
-    Unshown, alive, append_private, edits, end, folder_of, forget_typed, has_panes, is_main,
-    is_on_its_own, line_mode, login_shell, make_private, member, modes, on_its_own, picking,
-    private_folder, process, program, random, replace, room_for_files, same_terminal, sudo_asks,
-    unshown,
+    Unshown, alive, append_private, end, folder_of, forget_typed, group, is_main, is_on_its_own,
+    line_mode, login_shell, make_private, member, modes, on_its_own, picking, private_folder,
+    process, program, random, replace, room_for_files, same_terminal, sudo_asks, unshown,
 };
 #[cfg(windows)]
 pub use windows::{
@@ -75,6 +76,15 @@ pub use wsl::{
 
 use kr_wire::Os;
 use std::path::{Path, PathBuf};
+
+/// How the terminal reads now, in the words of its holder. None where nobody can say.
+pub fn reads(tty: &str) -> Option<kr_hold::Reads> {
+    modes(tty).map(|now| match now {
+        Modes { lines: false, .. } => kr_hold::Reads::Keys,
+        Modes { echo: true, .. } => kr_hold::Reads::Lines,
+        Modes { echo: false, .. } => kr_hold::Reads::Unshown,
+    })
+}
 
 /// How a terminal takes what is typed into it: a whole line at a time or key by key, and whether
 /// it shows it.
@@ -113,6 +123,18 @@ pub fn has_panes(_group: u32) -> bool {
 }
 
 /// Nor whether it keeps typing until a line ends.
+/// Nothing here has groups of processes.
+#[cfg(windows)]
+pub fn group(pid: u32) -> Option<u32> {
+    Some(pid)
+}
+
+/// What a process has in its environment is not for others to read here.
+#[cfg(windows)]
+pub fn variable(_pid: u32, _name: &str) -> Option<String> {
+    None
+}
+
 #[cfg(windows)]
 pub fn line_mode(_tty: &str) -> bool {
     true

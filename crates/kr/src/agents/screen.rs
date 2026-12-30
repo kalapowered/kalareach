@@ -79,7 +79,6 @@ pub struct Screen {
     /// The program in front, and its name.
     pid: u32,
     program: String,
-    sender: text::Sender,
     nano: Option<nano::State>,
     /// nano opens a file in a buffer of its own now, which `^R M-F` switches on and off.
     new_buffer: bool,
@@ -110,7 +109,6 @@ impl Screen {
         Screen {
             pid,
             program: program.to_owned(),
-            sender: text::Sender::default(),
             nano: None,
             new_buffer: false,
             command: None,
@@ -207,7 +205,7 @@ impl Screen {
         // A phone shows a screen in place of the conversation, where what we say about an
         // OpenCode that we can't follow would be lost.
         if !self.is_opencode() {
-            self.sender.send(cx, screen);
+            cx.show_screen(self.pid, screen);
         }
         self.see_out(cx, &status);
         // A Mac's nano starts with an empty "New Buffer": the file is there once its name is.

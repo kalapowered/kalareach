@@ -35,6 +35,7 @@ mod web_apps;
 
 pub use asks::{AskTicket, Reply, Tap};
 pub use lock::{elsewhere, folders, runs};
+pub use plugin::InFront;
 pub use proto::{FromMain, Listed, Status, Staying, ToMain};
 pub use run::main;
 pub use session::{Cx, Done, Hook, HookReply, Mail, now};
@@ -84,6 +85,7 @@ pub struct Hub {
     /// One holder at a time is taken in.
     /// Whose turn it is to take a session in, for each one that somebody has asked about.
     attaching: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    plugins: plugin::Plugins,
     /// Where the lock over `state` was taken last, for what the guard writes down.
     taker: Mutex<Option<&'static Location<'static>>>,
     /// When this main process started, which on a Mac is when somebody logs in.
@@ -403,6 +405,7 @@ impl Hub {
             // Until a phone says how it draws, as most terminals are.
             dark: AtomicBool::new(true),
             attaching: Mutex::default(),
+            plugins: plugin::Plugins::default(),
             taker: Mutex::default(),
             since: Instant::now(),
         })

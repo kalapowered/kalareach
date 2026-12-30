@@ -57,7 +57,7 @@ const BUYS: [&str; 22] = [
 const AGREES: [&str; 3] = ["acceptterms", "consumerterms", "youagreeto"];
 
 /// `plain`: a command asks it, and no agent.
-fn buys(rows: &[String], plain: bool) -> bool {
+pub fn buys(rows: &[String], plain: bool) -> bool {
     let chars = rows.iter().flat_map(|row| row.chars()).filter(|c| !c.is_whitespace());
     let shown: String = chars.flat_map(char::to_lowercase).collect();
     BUYS.iter().any(|words| shown.contains(words) && !(plain && AGREES.contains(words)))
@@ -78,6 +78,8 @@ pub struct TerminalCard {
     /// Set where the rows are a menu of our own over the screen's: its choices are the only keys,
     /// and the button of choice N types the Nth of these.
     pub menu: Option<&'static [char]>,
+    /// Whoever knows the program says which keys answer what is on the screen.
+    pub given: Option<Vec<String>>,
     /// What to offer in place of the usual keys, where whoever shows the card knows better.
     pub offer: Option<Offer>,
 }
@@ -231,9 +233,12 @@ impl TerminalCard {
                 }
                 _ if back_only => vec!["esc".to_owned()],
                 Some(offer) => offer.keys.clone(),
-                None => match menu {
-                    Some(digits) => (1..=digits.len()).map(|choice| choice.to_string()).collect(),
-                    None => keys(&rows),
+                None => match (menu, &self.given) {
+                    (Some(digits), _) => {
+                        (1..=digits.len()).map(|choice| choice.to_string()).collect()
+                    }
+                    (None, Some(keys)) => keys.clone(),
+                    (None, None) => keys(&rows),
                 },
             };
             // What only the terminal may answer is shown whole.
@@ -384,7 +389,7 @@ fn spins(c: char) -> bool {
 
 /// The same for two screens that differ only in what moves by itself: spinners, what they count,
 /// and countdowns.
-fn picture(rows: &[String]) -> u64 {
+pub fn picture(rows: &[String]) -> u64 {
     let mut hasher = DefaultHasher::new();
     for row in rows {
         // A spinner's row counts seconds and tokens. Elsewhere only a time that something is "in"

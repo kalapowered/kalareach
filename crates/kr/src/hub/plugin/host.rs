@@ -4,10 +4,10 @@
 //! this on the instance's own thread.
 
 use super::{Follower, wants};
-use crate::link::files;
+use crate::link::files_folder;
 use crate::{paths, system};
 use kr_engine::{Asked, Down, Instance, Level, Limits, Local, May};
-use kr_plugin_api::{self as api, Program, Role, Start, Want};
+use kr_plugin_api::{self as api, On, Program, Role, Start, Want};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -48,6 +48,10 @@ impl kr_engine::Host for Host {
 
     fn cancelled(&self, id: u64) {
         self.0.state().wanted.remove(&id);
+    }
+
+    fn lasts(&self, on: &On) -> bool {
+        self.0.lasts(on)
     }
 
     fn log(&self, level: Level, line: String) {
@@ -109,7 +113,7 @@ impl Follower {
             root: text(&paths::root()),
             program: std::env::current_exe().map(|path| text(&path)).unwrap_or_default(),
             home: text(&paths::home()),
-            uploads: text(&files::base()),
+            uploads: text(&files_folder()),
             off: false,
         };
         self.shows_another_way();
@@ -124,7 +128,7 @@ fn text(path: &Path) -> String {
 /// What the instance may reach, from its manifest, its process and its session.
 fn may(follower: &Arc<Follower>) -> May {
     let allow = &follower.module.manifest.allow;
-    let mut read = vec![files::base()];
+    let mut read = vec![files_folder()];
     let folders = [follower.cx.info().map(|info| info.folder), follower.process.folder.clone()];
     for folder in folders.into_iter().flatten().filter(|folder| !folder.is_empty()) {
         let folder = PathBuf::from(folder);

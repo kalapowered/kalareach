@@ -141,7 +141,7 @@ async fn answer(
         ToMain::Running { own } => {
             say(write, &FromMain::Running { numbers: hub.running(&own) }).await
         }
-        ToMain::Hook { session, id, event, .. } => {
+        ToMain::Hook { agent, session, id, event } => {
             // tmux and its like may outlive the session that they were started in, and what runs in
             // their panes goes on to name that one.
             let there = match attach::attach(hub, &session).await {
@@ -150,7 +150,7 @@ async fn answer(
             };
             let Some(session) = there else { return say(write, &FromMain::NotHere).await };
             let (reply, mut printing) = HookReply::new();
-            let hook = Hook { id, event, reply };
+            let hook = Hook { of: agent, id, event, reply };
             let delivered = match hub.mail_of(&session) {
                 Some(mail) => mail.send(Mail::Hook(hook)).await.is_ok(),
                 None => false,

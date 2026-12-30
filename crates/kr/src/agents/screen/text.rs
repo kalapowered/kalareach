@@ -8,6 +8,7 @@ use kr_wire::{ScreenText, Spot};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::time::{Instant, sleep_until};
+use unicode_width::UnicodeWidthChar;
 
 const EVERY: Duration = Duration::from_millis(100);
 
@@ -48,7 +49,7 @@ fn goes_on(view: &View, shown: usize) -> Vec<u32> {
     view.wraps().into_iter().filter(|&row| (row as usize) + 1 < shown).collect()
 }
 
-/// Sends screens, and always the last one. Once it is dropped, nothing more goes out.
+/// Sends the screens of whoever they belong to, and always the last one.
 #[derive(Default)]
 pub struct Sender {
     state: Arc<Mutex<State>>,
@@ -56,6 +57,8 @@ pub struct Sender {
 
 #[derive(Default)]
 struct State {
+    /// The process whose screen is shown, or 0 for the shell's.
+    of: u32,
     next: Option<ScreenText>,
     sent: Option<Instant>,
     waiting: bool,
@@ -66,8 +69,20 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
 }
 
 impl Sender {
-    pub fn send(&self, cx: &Cx, screen: ScreenText) {
+    /// From now on it is this one's. What another one still had to show stays out: it would come
+    /// after this one's, and stay if that draws only once.
+    pub fn belongs_to(&self, of: u32) {
         let mut state = lock(&self.state);
+        if std::mem::replace(&mut state.of, of) != of {
+            state.next = None;
+        }
+    }
+
+    pub fn send(&self, cx: &Cx, of: u32, screen: ScreenText) {
+        let mut state = lock(&self.state);
+        if state.of != of {
+            return;
+        }
         let now = Instant::now();
         let due = state.sent.map_or(now, |sent| sent + EVERY);
         if !state.waiting && due <= now {
@@ -91,17 +106,27 @@ impl Sender {
     }
 }
 
-impl Sender {
-    /// Leaves out what still waits.
-    pub fn forget(&self) {
-        lock(&self.state).next = None;
+/// The same row from this column on, for a program that keeps something of its own at the left. The
+/// colours of what is left out still count for what stays.
+pub fn without_margin(row: &str, margin: u16) -> String {
+    let mut out = String::with_capacity(row.len());
+    let (mut left, mut colour) = (usize::from(margin), false);
+    for c in row.chars() {
+        if c == '\x1b' || colour {
+            colour = !c.is_ascii_alphabetic();
+            out.push(c);
+            continue;
+        }
+        let wide = c.width().unwrap_or(0);
+        if left > 0 && wide > 0 {
+            // Half of a wide letter leaves a space.
+            out.extend((left < wide).then_some(' '));
+            left = left.saturating_sub(wide);
+        } else if left == 0 {
+            out.push(c);
+        }
     }
-}
-
-impl Drop for Sender {
-    fn drop(&mut self) {
-        self.forget();
-    }
+    out
 }
 
 #[cfg(test)]

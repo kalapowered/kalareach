@@ -58,11 +58,14 @@ impl Follower {
     }
 
     /// A Stop: what was asked for before it isn't typed any more, and what waits is held.
-    pub fn stops(self: &Arc<Self>, read: Instant, done: Done) {
+    pub async fn stops(self: &Arc<Self>, read: Instant, done: Done) {
         self.cx.hub.live(&self.cx.session, |live| live.stopped = live.stopped.max(Some(read)));
-        self.cx.hold.drop_waiting();
+        // A holder that is gone types nothing either.
+        let _ = self.cx.hold.stop().await;
         self.holds_waiting();
         self.wish(Wish::Stop, read, done);
+        let mut state = self.state();
+        state.stopped = Some((state.wished, state.desk.keys));
     }
 
     /// What the module says became of a wish.
@@ -102,23 +105,24 @@ impl Follower {
     /// task has the screen for that.
     pub(super) fn plainly(&self, wish: Wish, read: Instant, done: Done) {
         let program = self.process.pid;
-        self.cx.mail_later(self.runtime.clone(), Mail::Plainly { program, wish, read, done });
+        self.cx.mail_later(&self.runtime, Mail::Plainly { program, wish, read, done });
     }
 
     /// The module has ended, and what people still wait for gets an answer.
     pub(super) fn nobody_answers(&self, over: bool) {
         let mut state = self.state();
         // A Stop that nobody was at is pressed by whoever waits for that.
-        let left = |_: &u64, person: &mut Person| {
-            over || person.has || !matches!(person.wish, Wish::Stop)
-        };
+        let left =
+            |_: &u64, person: &mut Person| over || person.has || !matches!(person.wish, Wish::Stop);
         let people: Vec<Person> = state.people.extract_if(left).map(|(_, one)| one).collect();
         drop(state);
         for person in people {
             let name = self.module.name();
             let got = match over {
                 true => no(Why::Gone, &format!("{name} isn't there any more.")),
-                false => no(Why::NotNow, "Nobody knows whether that arrived. Look at the terminal."),
+                false => {
+                    no(Why::NotNow, "Nobody knows whether that arrived. Look at the terminal.")
+                }
             };
             let _ = person.done.send(got);
         }
