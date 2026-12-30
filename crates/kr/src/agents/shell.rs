@@ -624,8 +624,7 @@ impl Shell {
 
     /// Types it at the prompt, or has it wait for the next one.
     async fn say_line(&mut self, cx: &Cx, line: Typing) {
-        let first = !self.marked && self.begins;
-        if self.run.is_some() || !self.marked && !first {
+        if self.run.is_some() || !self.marked {
             return self.type_line(cx, line, b"", None).await;
         }
         let early = match &self.unrun {
