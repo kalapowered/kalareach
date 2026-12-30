@@ -30,10 +30,6 @@ crates/kr/src/agents/aliases.rs claude codex
 
 # What the apps know of a program: that a session is a shell, the keys and pictures for it, and which
 # agent they offer first. The computer has to tell them.
-apps/android/app/src/main/kotlin/to/kala/reach/model/Words.kt bash csh dash fish ksh nu powershell pwsh sh tcsh zsh
-apps/android/app/src/main/kotlin/to/kala/reach/ui/home/MachinesList.kt claude
-apps/android/app/src/main/kotlin/to/kala/reach/ui/session/Commands.kt nano
-apps/android/app/src/main/kotlin/to/kala/reach/ui/session/Items.kt bash
 apps/ios/Sources/App/Model/Format.swift bash csh dash fish ksh nu powershell pwsh sh tcsh zsh
 apps/ios/Sources/App/Session/Commands.swift nano
 apps/ios/Sources/App/Session/ItemView.swift bash
