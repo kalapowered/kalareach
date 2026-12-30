@@ -70,6 +70,11 @@ pub(super) fn card(shared: &Shared) -> AccountCard {
     let Some(signed) = shared.account.signed() else {
         return AccountCard { waiting, ..AccountCard::default() };
     };
+    // Somebody else is in the account, so nothing in it is offered while the server is being told.
+    if written.unwanted {
+        let email = Some(signed.at.email);
+        return AccountCard { email, waiting, signing_out: true, ..AccountCard::default() };
+    }
     let me = shared.net.key().public().to_string();
     let joined = written.devices.iter().find(|device| device.key == me).map(|device| device.added);
     let model = shared.model();
@@ -117,8 +122,14 @@ pub(super) fn card(shared: &Shared) -> AccountCard {
         });
     }
     let let_in = written.let_in.map(|let_in| let_in.name);
-    let signing_out = written.unwanted;
-    AccountCard { email: Some(signed.at.email), devices, waiting, looking, let_in, signing_out }
+    AccountCard {
+        email: Some(signed.at.email),
+        devices,
+        waiting,
+        looking,
+        let_in,
+        signing_out: false,
+    }
 }
 
 /// The computers that say they let this phone in, less those that have yet to hear that it was

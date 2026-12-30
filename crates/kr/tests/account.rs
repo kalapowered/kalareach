@@ -792,7 +792,10 @@ async fn a_new_phone_takes_nothing_before_done_and_one_wrong_number_ends_it() {
     // is told as soon as it can be. Then every device is signed out.
     testing::book().account(OWNER).down = true;
     new.core.reject_let_in().await.expect_err("our server is down");
-    looked("that it is on its way", &new, |card| card.signing_out && card.let_in.is_none()).await;
+    looked("that it is on its way", &new, |card| {
+        card.signing_out && card.let_in.is_none() && card.devices.is_empty()
+    })
+    .await;
     testing::book().account(OWNER).down = false;
     new.core.refresh_account().await.expect("signed out");
     wait("signed out here", || new.account().email.is_none()).await;
