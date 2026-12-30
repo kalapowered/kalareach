@@ -81,6 +81,11 @@ fn list() -> Option<Arc<List>> {
     loaded().list
 }
 
+/// Newer modules that gave way to those in this `kr`, and why.
+pub fn left_out() -> Vec<String> {
+    list().map(|list| list.left_out()).unwrap_or_default()
+}
+
 /// The plugin with this id.
 pub fn with_id(id: &str) -> Option<Arc<Plugin>> {
     all().iter().find(|plugin| plugin.id == id).cloned()

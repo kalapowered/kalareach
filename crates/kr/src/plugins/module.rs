@@ -129,10 +129,9 @@ pub fn readable(allow: &Allow, configs: &BTreeMap<String, String>) -> Vec<PathBu
 
 /// This one failed for good. One that the list brought gives way to the one in this `kr`, for
 /// whatever comes next. False if there is no other.
-pub fn went_wrong(module: &Module) -> bool {
+pub fn went_wrong(module: &Module, why: &str) -> bool {
     let Some(hash) = &module.listed else { return false };
-    tracing::warn!("the newer plugin {} is left out, because it failed", module.id);
-    list::leave_out(hash);
+    list::leave_out(&module.id, hash, why);
     super::reload();
     true
 }
@@ -141,11 +140,12 @@ pub fn went_wrong(module: &Module) -> bool {
 pub fn ask(id: &str, call: &Call) -> Option<Answer> {
     loop {
         let module = with_id(id)?;
-        match module.code.ask(call, &[]) {
+        let why = match module.code.ask(call, &[]) {
             Ok(answer) => return Some(answer),
-            Err(error) => tracing::warn!("the plugin {id} can't answer: {error}"),
-        }
-        if !went_wrong(&module) {
+            Err(error) => error.to_string(),
+        };
+        tracing::warn!("the plugin {id} can't answer: {why}");
+        if !went_wrong(&module, &why) {
             return None;
         }
     }

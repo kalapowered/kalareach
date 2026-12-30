@@ -124,7 +124,7 @@ trap 'kill \$server; "\$engine" rm -f -t 0 \$box >/dev/null 2>&1' EXIT
 for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s port ] && break; sleep 0.3; done
 "\$engine" rm -f -t 0 \$box >/dev/null 2>&1 || true
 "\$engine" run -d --init --name \$box --platform linux/amd64 --network host \
-    -e KR_DOWNLOADS="http://127.0.0.1:\$(cat port)" -v "\$PWD/kr:/kr:ro" \
+    -e TERM=xterm -e KR_DOWNLOADS="http://127.0.0.1:\$(cat port)" -v "\$PWD/kr:/kr:ro" \
     docker.io/library/debian:trixie sleep 1800 >/dev/null
 in_box() { "\$engine" exec \$box sh -c "\$1"; }
 kr=/root/.kalareach/bin/kr

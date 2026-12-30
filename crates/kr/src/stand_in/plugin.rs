@@ -134,8 +134,8 @@ impl kr_engine::Host for Host {
     }
 
     fn down(&self, down: Down) {
-        if down.why.is_some() {
-            module::went_wrong(&self.module);
+        if let Some(why) = &down.why {
+            module::went_wrong(&self.module, &why.to_string());
         }
         let why = down.why.map_or_else(|| "its plugin ended".to_owned(), |why| why.to_string());
         let _ = self.asks.send(Asks::Failed(why));

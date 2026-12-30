@@ -92,7 +92,7 @@ offer() { cp "signed/\$1" dl/test.manifest; }
 offer $v1
 "\$engine" rm -f -t 0 \$box >/dev/null 2>&1 || true
 "\$engine" run -d --init --name \$box --platform linux/amd64 --network host \
-    -e KR_DOWNLOADS="http://127.0.0.1:\$(cat port)" -v "\$PWD/dl/$v1/kr-linux-x86_64.gz:/old.gz:ro" \
+    -e TERM=xterm -e KR_DOWNLOADS="http://127.0.0.1:\$(cat port)" -v "\$PWD/dl/$v1/kr-linux-x86_64.gz:/old.gz:ro" \
     docker.io/library/debian:trixie sleep 900 >/dev/null
 in_box() { "\$engine" exec \$box sh -c "\$1"; }
 kr=/root/.kalareach/bin/kr

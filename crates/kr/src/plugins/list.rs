@@ -172,8 +172,7 @@ async fn bring(
         let module = unpack(&packed, listed)?;
         // It is what was signed. If this `kr` can't run it all the same, the one that it has stays.
         if let Err(why) = check(id, listed, &module, list.plugins.get(&format!("{id}.toml"))) {
-            tracing::warn!("the newer plugin {id} is left out: {why}");
-            leave_out(hash);
+            leave_out(id, hash, &why);
             continue;
         }
         std::fs::create_dir_all(folder()).map_err(download::disk)?;
@@ -310,12 +309,13 @@ pub fn pass_over(hash: &str) {
 }
 
 /// No process of this version of `kr` uses this module any more.
-pub fn leave_out(hash: &str) {
+pub fn leave_out(id: &str, hash: &str, why: &str) {
     pass_over(hash);
     let before = std::fs::read_to_string(left_out_file()).unwrap_or_default();
     let ours = before.lines().filter(|line| line.starts_with(&format!("{VERSION} ")));
     let mut lines: String = ours.map(|line| format!("{line}\n")).collect();
-    lines.push_str(&format!("{VERSION} {hash}\n"));
+    let why = why.replace(['\r', '\n'], " ");
+    lines.push_str(&format!("{VERSION} {hash} {id}: {why}\n"));
     let _ = std::fs::create_dir_all(folder());
     if let Err(error) = keep(&left_out_file(), lines.as_bytes()) {
         tracing::warn!("couldn't note which plugin is left out: {error}");
@@ -325,7 +325,21 @@ pub fn leave_out(hash: &str) {
 fn is_left_out(hash: &str) -> bool {
     LEFT_OUT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(hash)
         || std::fs::read_to_string(left_out_file())
-            .is_ok_and(|lines| lines.lines().any(|line| line == format!("{VERSION} {hash}")))
+            .is_ok_and(|lines| lines.lines().any(|line| noted(line, hash).is_some()))
+}
+
+/// Which plugin and why, if the line is about this module and this version of `kr`.
+fn noted<'a>(line: &'a str, hash: &str) -> Option<&'a str> {
+    line.strip_prefix(VERSION)?.strip_prefix(' ')?.strip_prefix(hash)?.strip_prefix(' ')
+}
+
+impl List {
+    /// Those of its modules that gave way, and why.
+    pub fn left_out(&self) -> Vec<String> {
+        let lines = std::fs::read_to_string(left_out_file()).unwrap_or_default();
+        let noted = |listed: &Listed| lines.lines().find_map(|line| noted(line, &listed.sha256));
+        self.modules.values().filter_map(noted).map(str::to_owned).collect()
+    }
 }
 
 pub fn hash_of(bytes: &[u8]) -> String {
@@ -462,7 +476,7 @@ mod tests {
 
         // What a newer list doesn't name goes.
         std::fs::write(folder().join("old.wasm"), "x").unwrap();
-        leave_out(&"0".repeat(64));
+        leave_out("bash", &"0".repeat(64), "it\nfailed");
         tidy(&served.list);
         assert_eq!(std::fs::read_dir(folder()).unwrap().count(), 3);
         assert!(!folder().join("old.wasm").exists() && served.has("two"));

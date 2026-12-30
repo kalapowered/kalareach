@@ -63,6 +63,9 @@ pub async fn follow(hub: Arc<Hub>) {
         let changed = files.as_ref() != Some(&now);
         if changed {
             plugins::reload();
+            for which in plugins::left_out() {
+                tracing::warn!("a newer plugin is left out, {which}");
+            }
             // The shells' scripts have something of these files in them. The first time they are
             // written once this version has shown that it runs.
             if files.is_some()
