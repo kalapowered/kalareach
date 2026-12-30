@@ -48,6 +48,9 @@ const LEAVE_AGAIN: Duration = Duration::from_secs(600);
 const FINISHED: Duration = Duration::from_secs(5);
 /// A command that ran longer than this may have had a person answer what it asked.
 const ANSWERING: Duration = Duration::from_secs(2);
+/// A line that was sent while a plain command ran and arrives this soon after it ended was waiting
+/// for the prompt like any other.
+const ON_THE_WAY: Duration = Duration::from_secs(2);
 /// A shell without our marks has its prompt when it has been quiet this long.
 const PROMPT: Duration = Duration::from_millis(1500);
 /// How long a Codex that was typed may take to come to the front.
@@ -586,6 +589,9 @@ pub(super) struct Task {
     late: Option<Instant>,
     /// It was tried once more with a file.
     tried_file: bool,
+    /// The command that ended last without having asked anything or taken the keyboard: its
+    /// number at the start, and when it ended.
+    plain_end: Option<(u64, Instant)>,
 }
 
 impl Task {
@@ -677,6 +683,7 @@ impl Task {
             window_wanted: start.window_late,
             late: start.window_late.then(|| now + LATE),
             tried_file: false,
+            plain_end: None,
         }
     }
 
@@ -898,6 +905,8 @@ impl Task {
                     self.early = false;
                     let asked = self.waits.command_over();
                     if let Some(command) = self.command.take() {
+                        let plain = !asked && !command.interactive;
+                        self.plain_end = plain.then(|| (command.front, Instant::now()));
                         // A person may have been answering what it asked. An answer that comes
                         // late mustn't reach the shell, which would run it.
                         if asked || command.since.elapsed() >= ANSWERING {
@@ -1790,7 +1799,14 @@ impl Task {
             && self.over.is_none()
             && self.command.is_none()
             && matches!(&self.shell, Front::Shell(shell) if shell.waits_for_prompt(&self.cx));
-        if !stops_line && !for_line && !current {
+        let on_the_way = matches!(act, Act::Say { .. })
+            && !current
+            && self.over.is_none()
+            && self.command.is_none()
+            && self.plain_end.is_some_and(|(started, at)| {
+                at.elapsed() < ON_THE_WAY && (started..=self.number).contains(&front)
+            });
+        if !stops_line && !for_line && !current && !on_the_way {
             let _ = done.send(agents::no(
                 Why::NotNow,
                 "The program changed before this arrived, so nothing was done.",
@@ -1873,7 +1889,7 @@ impl Task {
         // line, and whatever program that brings in front: its words are offered to it.
         let unseen = !taken && self.command.as_ref().is_some_and(|line| line.front == front);
         let reader = self.reader(asked).filter(|_| current || unseen);
-        if (for_line || behind)
+        if (for_line || behind || on_the_way)
             && let Act::Say { text, files, .. } = &act
             && let Front::Shell(shell) = &mut self.shell
         {

@@ -1844,6 +1844,20 @@ async fn a_line_waits_for_the_command_that_runs() {
         (matches!(now.state, SessionState::Working { .. }) && now.line == line).then_some(())
     };
 
+    // A line that was on its way while a command ran, and arrives after it has ended, runs at the
+    // prompt: it was sent to wait for that.
+    shell.say("sleep 3", Vec::new());
+    wait("sleep runs", || working("sleep 3")).await;
+    let seen = shell.now().front;
+    shell.done("sleep 3").await;
+    shell.over("sleep 3").await;
+    assert!(shell.now().front > seen, "the phone's view is not old");
+    let (machine, session) = (shell.machine.clone(), shell.session.clone());
+    shell.core.say(machine, session, seen, "echo on-the-way".to_owned(), Vec::new(), When::Queue);
+    let done = shell.done("echo on-the-way").await;
+    assert_eq!(done.output.trim(), "on-the-way");
+    shell.over("echo on-the-way").await;
+
     // Two lines while a command runs that reads nothing: both wait, and then run in their order.
     shell.say("sleep 7", Vec::new());
     wait("sleep runs", || working("sleep 7")).await;
@@ -1870,7 +1884,7 @@ async fn a_line_waits_for_the_command_that_runs() {
         .collect::<std::collections::BTreeMap<_, _>>()
         .into_values()
         .collect();
-    assert_eq!(titles, ["sleep 7", "echo fi''rst-2", "echo second"]);
+    assert_eq!(titles[2..], ["sleep 7", "echo fi''rst-2", "echo second"]);
     shell.over("echo second").await;
 
     // A program that reads, also a little later, gets the line itself.
