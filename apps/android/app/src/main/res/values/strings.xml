@@ -132,6 +132,7 @@
     <string name="next_session">Next session</string>
     <string name="no_app_for_it">No app on this phone opens that file.</string>
     <string name="no_machine_reachable">None of your machines can be reached right now.</string>
+    <string name="no_agent_installed">Install Claude Code or Codex on this computer, and its button appears here.</string>
     <string name="no_preview">This kind of file can’t be shown here.</string>
     <string name="not_now">Not now</string>
     <string name="not_pinned">Not pinned</string>

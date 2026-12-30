@@ -124,6 +124,13 @@ fun NewSessionSheet(model: AppModel, request: NewSession) {
                             app = picked
                             if (card.apps.any { it.id == picked && it.new }) model.core.appSeen(card.machine.id, picked!!)
                         }
+                        if (card.apps.none { it.agent }) {
+                            Text(
+                                stringResource(R.string.no_agent_installed),
+                                Modifier.padding(horizontal = Space.page, vertical = Space.xs),
+                                style = Type.secondary, color = p.inkSecond,
+                            )
+                        }
                     }
                 }
             }
