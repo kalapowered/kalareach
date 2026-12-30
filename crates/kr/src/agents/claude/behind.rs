@@ -10,14 +10,14 @@ use super::{Screen, lock};
 use crate::hub::{Cx, Hook};
 use crate::system;
 use kr_wire::What;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
-/// How often it is looked whether one that waits for an answer is still there.
-const LOOK: Duration = Duration::from_secs(2);
+/// How often it is looked whether one that waits for an answer is still there, or has it.
+const LOOK: Duration = Duration::from_millis(300);
 const REST: Duration = Duration::from_secs(600);
 /// Where an event has the folder that tells one Claude Code of a session from the others.
 pub const PLACE: &str = "kr_place";
@@ -55,7 +55,10 @@ impl Follow {
             let rest = if self.asks.is_empty() { REST } else { LOOK };
             match timeout(rest, mail.recv()).await {
                 Ok(Some(Msg::Hook(hook))) => self.hook_behind(hook),
-                Ok(Some(message)) => self.message(message),
+                Ok(Some(message)) => {
+                    self.follow_calls();
+                    self.message(message);
+                }
                 Ok(None) => return,
                 Err(_) => {}
             }
@@ -63,6 +66,9 @@ impl Follow {
             if !system::alive(self.program.pid) || self.cx.info().is_none() {
                 self.close_asks();
                 return;
+            }
+            if !self.asks.is_empty() {
+                self.follow_calls();
             }
         }
     }
@@ -93,13 +99,26 @@ impl Follow {
                 let id = format!("claude-behind:{}", self.program.pid);
                 self.cx.put(id, What::Note { text, bad: false });
             }
-            "PreToolUse" => self.called(agent, &tool, &event),
+            "PreToolUse" => {
+                self.called(agent, &tool, &event);
+                // From here on it says when that call runs.
+                let path = event["transcript_path"].as_str().map(PathBuf::from);
+                if path != self.path {
+                    let file = path.as_ref().and_then(|path| path.metadata().ok());
+                    self.read = file.map_or(0, |file| file.len());
+                    self.path = path;
+                }
+                self.follow_calls();
+            }
             "PostToolUse" | "PostToolUseFailure" => {
                 let call = event["tool_use_id"].as_str().unwrap_or_default();
                 let how = how_it_ended(&tool, &event);
                 self.settle_call(call, &agent, &tool, &event["tool_input"], &how);
             }
-            "PermissionRequest" => self.ask(id, &event, reply),
+            "PermissionRequest" => {
+                self.follow_calls();
+                self.ask(id, &event, reply);
+            }
             "Stop" | "StopFailure" | "Interrupt" => self.settle_of(&None),
             "SubagentStop" => self.settle_of(&agent),
             "SessionEnd" => self.settle_all(),

@@ -29,6 +29,9 @@ const LOOK: Duration = Duration::from_millis(200);
 /// screen for a key gets a card of its own.
 const DRAWN: Duration = Duration::from_millis(700);
 const SOON: Duration = Duration::from_millis(30);
+/// A hook of the person's own may allow it while the dialog is up. A phone that rang for that would
+/// have nothing to ask, so a question comes there this much later.
+const ALLOWS: Duration = Duration::from_millis(400);
 /// The most of a reason that a card shows.
 const REASON: usize = 2000;
 
@@ -66,6 +69,14 @@ impl Open {
 
 impl Follow {
     pub(super) fn ask(&mut self, from: String, event: &Value, hook: HookReply) {
+        // Before anything waits: the call may be over by the time that the card is made.
+        let mut event = event.clone();
+        let agent = event["agent_id"].as_str().map(str::to_owned);
+        let tool = event["tool_name"].as_str().unwrap_or_default();
+        if let Some(call) = self.call_of(&agent, tool, &event["tool_input"]) {
+            event[CALL] = call.into();
+        }
+        let event = &event;
         // While a subagent in the background waits for us, the desk shows no dialog. Somebody who
         // may be there gets a moment to press a key.
         let desk = self.cx.desk();
@@ -79,14 +90,14 @@ impl Follow {
             tokio::spawn(unless_at_desk(cx, desk.typed, me, from, event.clone(), hook));
             return;
         }
-        // The dialog of one with a terminal of its own isn't on this screen, and for a subagent
-        // in the background there is none.
-        let no_dialog = self.behind.is_some() || event["agent_id"].is_string();
-        if no_dialog || !ask::has_reason(event) {
+        // For a subagent in the background there is no dialog.
+        if event["agent_id"].is_string() || !ask::has_reason(event) {
             self.ask_phones(from, event, hook);
             return;
         }
-        let (screen, me) = (self.screen.clone(), self.me.clone());
+        // The dialog of one with a terminal of its own isn't on this screen.
+        let screen = self.behind.is_none().then(|| self.screen.clone());
+        let me = self.me.clone();
         tokio::spawn(with_reason(screen, me, from, event.clone(), hook));
     }
 
@@ -108,10 +119,13 @@ impl Follow {
 
     /// `from` is the hook's own id: it stays while the hook asks again after a restart.
     pub(super) fn ask_phones(&mut self, from: String, event: &Value, hook: HookReply) {
+        let call = event[CALL].as_str().map(str::to_owned);
+        // A hook of the person's own allowed it, or somebody at the desk was quick. Dropping the
+        // hook leaves it at that.
+        if call.as_ref().is_some_and(|call| self.decided.contains(call)) {
+            return;
+        }
         let card = card(&self.cx, &from, event, &self.before_plan);
-        let agent = event["agent_id"].as_str().map(str::to_owned);
-        let tool = event["tool_name"].as_str().unwrap_or_default();
-        let call = self.call_of(&agent, tool, &event["tool_input"]);
         self.put_card(call, card, from, event, hook);
     }
 
@@ -200,11 +214,13 @@ impl Follow {
     }
 
     /// The tool call that a request for permission is about. Claude Code doesn't name it, so it is
-    /// the oldest one with this name and input that still runs and that no ask has yet: two that are
-    /// the same are asked about in the order that they were made. A hook of the person's own may
-    /// change the input after the call was made, so else it is the only one of this name.
+    /// the oldest one with this name and input that isn't decided and that no ask has yet: two that
+    /// are the same are asked about in the order that they were made. A hook of the person's own may
+    /// change the input after the call was made, so else it is the only one of this name. One that
+    /// was decided before its question came here is found last.
     fn call_of(&self, agent: &Option<String>, tool: &str, input: &Value) -> Option<String> {
-        let taken = |call: &str| self.asks.values().any(|open| open.call.as_deref() == Some(call));
+        let asked = |call: &str| self.asks.values().any(|open| open.call.as_deref() == Some(call));
+        let taken = |call: &str| asked(call) || self.decided.iter().any(|over| over == call);
         let named = || {
             let calls = self.calls.iter();
             calls.filter(|(of, name, _, call)| of == agent && name == tool && !taken(call))
@@ -220,7 +236,25 @@ impl Follow {
         let mut named = named();
         match (named.next(), named.next()) {
             (Some((.., call)), None) => Some(call.clone()),
-            _ => None,
+            (Some(_), Some(_)) => None,
+            (None, _) => {
+                let mut calls = self.calls.iter().rev();
+                let same = |(of, name, with, _): &&(Option<String>, String, Value, String)| {
+                    of == agent && name == tool && with == input
+                };
+                calls.find(same).map(|(.., call)| call.clone()).filter(|call| !asked(call))
+            }
+        }
+    }
+
+    /// What is asked about this call from now on comes too late.
+    fn decided(&mut self, call: &str) {
+        if self.decided.iter().any(|over| over == call) {
+            return;
+        }
+        self.decided.push_back(call.to_owned());
+        if self.decided.len() > 64 {
+            self.decided.pop_front();
         }
     }
 
@@ -234,6 +268,7 @@ impl Follow {
         how: &str,
     ) {
         self.calls.retain(|(.., running)| running != call);
+        self.decided(call);
         if let Some(open) = self.asks.values_mut().find(|open| open.call.as_deref() == Some(call)) {
             return open.settle(Some(how));
         }
@@ -248,9 +283,16 @@ impl Follow {
 
     /// A tool that runs was allowed. The transcript says so before the tool is done.
     pub(super) fn settle_started(&mut self, calls: &[String]) {
+        // These two run while the person is asked.
+        let asks = |tool: &str| matches!(tool, "AskUserQuestion" | "ExitPlanMode");
+        for call in calls {
+            if !self.calls.iter().any(|(_, tool, _, id)| id == call && asks(tool)) {
+                self.decided(call);
+            }
+        }
         for open in self.asks.values_mut() {
             let runs = open.call.as_ref().is_some_and(|call| calls.contains(call));
-            if runs && !matches!(open.tool.as_str(), "AskUserQuestion" | "ExitPlanMode") {
+            if runs && !asks(&open.tool) {
                 open.settle(Some("Allowed"));
             }
         }
@@ -306,23 +348,27 @@ async fn unless_at_desk(
     }
 }
 
+/// Where an event has the tool call that it is about, as far as that is known.
+const CALL: &str = "kr_call";
 /// Where an event has what the desk's dialog says about why Claude Code asks.
 const WHY: &str = "kr_why";
 
 /// Gives the phones a question once the desk's dialog for it has been read.
 async fn with_reason(
-    screen: Screen,
+    screen: Option<Screen>,
     me: mpsc::WeakUnboundedSender<Msg>,
     id: String,
     mut event: Value,
     mut hook: HookReply,
 ) {
-    let end = Instant::now() + DRAWN;
+    let began = Instant::now();
     let tool = event["tool_name"].as_str().unwrap_or_default().to_owned();
-    while Instant::now() < end {
-        if let Some(why) = ask::reason(&screen.rows(), &tool, &event["tool_input"]) {
+    let read = |event: &Value| screen.is_none() || event[WHY].is_string();
+    while began.elapsed() < if read(&event) { ALLOWS } else { DRAWN } {
+        if let Some(screen) = &screen
+            && let Some(why) = ask::reason(&screen.rows(), &tool, &event["tool_input"])
+        {
             event[WHY] = why.into();
-            break;
         }
         tokio::select! {
             () = sleep(SOON) => {}

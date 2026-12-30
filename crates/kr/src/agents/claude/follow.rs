@@ -22,7 +22,7 @@ use crate::system::{self, Program};
 use kr_wire::{Ask, Got, PickChoice, SessionState, What, When, Why};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -295,12 +295,14 @@ pub struct Follow {
     pub(super) owner: Option<u32>,
     pub(super) moved: Moved,
     pub(super) path: Option<PathBuf>,
-    read: u64,
+    pub(super) read: u64,
     pub(super) reading: Reading,
     /// Where the whole output of a run is in the transcript.
     outputs: BTreeMap<String, u64>,
     /// Tool calls of hooks, for the ones that aren't in this transcript: subagent, name, input, id.
     pub(super) calls: Vec<(Option<String>, String, Value, String)>,
+    /// The calls that were allowed or are over, the newest last. No question about them is open.
+    pub(super) decided: VecDeque<String>,
     live: Live,
     pub(super) asks: BTreeMap<String, Open>,
     /// Says to the question about the folder's trust that it was answered at the terminal.
@@ -383,6 +385,7 @@ impl Follow {
             reading: Reading::default(),
             outputs: BTreeMap::new(),
             calls: Vec::new(),
+            decided: VecDeque::new(),
             live: Live::default(),
             asks: BTreeMap::new(),
             trust: None,
@@ -1222,9 +1225,25 @@ impl Follow {
         }
         self.left_the_queue();
         self.read = end;
+        self.look_for_started();
+        self.keep();
+    }
+
+    /// The transcript says at once that a tool runs, and no hook does.
+    fn look_for_started(&mut self) {
         let started = std::mem::take(&mut self.reading.started);
         self.settle_started(&started);
-        self.keep();
+    }
+
+    /// The same where the conversation itself isn't followed. Nothing else of it is shown.
+    pub(super) fn follow_calls(&mut self) {
+        let Some(path) = &self.path else { return };
+        let (lines, end) = lines::after(path, self.read, 2 * TAIL);
+        self.read = end;
+        for (place, line) in lines {
+            let _ = self.reading.line(place, &line);
+        }
+        self.look_for_started();
     }
 
     /// What went from the queue back into the box: Stop's to hold, or the person's at the desk.

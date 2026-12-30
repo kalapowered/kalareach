@@ -1537,6 +1537,39 @@ fn a_question_about_a_rewritten_command_is_over_once_it_runs() {
     assert!(hook.wait().unwrap().success());
 }
 
+/// A hook of the person's own may allow a command, which then runs at once. While the desk's dialog
+/// is looked for, which never comes, the command may even end.
+#[test]
+fn a_command_that_runs_already_is_not_asked_about() {
+    let (claude, _main) = StandIn::start("allowed", &[asked("u1", "Make a file")]);
+    for (id, ends) in [("t1", true), ("t2", false)] {
+        let call = |name: &str| {
+            json!({ "hook_event_name": name, "tool_name": "Bash", "tool_use_id": id,
+                    "tool_input": { "command": "touch one" }, "session_id": "s",
+                    "transcript_path": claude.transcript })
+        };
+        claude.hook(call("PreToolUse"));
+        let mut hook = claude.home.kr(&["hook", "claude"]);
+        hook.env("KR_SESSION", &claude.id);
+        hook.env_remove("CLAUDE_PID").env_remove("CLAUDE_CODE_ENTRYPOINT");
+        let mut hook = hook.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let request = call("PermissionRequest").to_string();
+        hook.stdin.take().unwrap().write_all(request.as_bytes()).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        match ends {
+            true => claude.hook(call("PostToolUse")),
+            false => claude.write(&[json!({ "type": "call-started", "toolUseId": id })]),
+        }
+        let looks = Instant::now();
+        while looks.elapsed() < Duration::from_secs(2) {
+            let state = status(&claude.home)[0]["session"]["state"]["is"].clone();
+            assert_ne!(state, "needs_you", "{id}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(hook.wait().unwrap().success());
+    }
+}
+
 /// Claude Code ends a hook that has waited as long as it may, and leaves its dialog open. That
 /// is no answer from anybody.
 #[test]
@@ -1598,9 +1631,12 @@ fn what_claude_code_asks_from_a_pane_is_answered_on_a_phone() {
         let ask = asks.iter().find(|ask| ask["app_name"] == name).unwrap();
         call(&home, json!({ "do": "answer", "ask": ask["id"], "answer": answer }), None)
     };
+    let transcript = PathBuf::from(home.work()).join("pane.jsonl");
+    std::fs::write(&transcript, "").unwrap();
     let run = |name: &str, command: &str| {
         json!({ "hook_event_name": name, "tool_name": "Bash", "tool_use_id": command,
-                "tool_input": { "command": command }, "permission_suggestions": [{}] })
+                "tool_input": { "command": command }, "permission_suggestions": [{}],
+                "transcript_path": transcript })
     };
     let me = std::process::id();
 
@@ -1628,6 +1664,28 @@ fn what_claude_code_asks_from_a_pane_is_answered_on_a_phone() {
     until("nothing is asked any more", || asks().is_empty());
     third.kill().unwrap();
     third.wait().unwrap();
+
+    // The same for one that takes long: only the transcript says that it has begun.
+    printed(hook(me, "/w/shop", run("PreToolUse", "make all")));
+    let mut long = hook(me, "/w/shop", run("PermissionRequest", "make all"));
+    until("it asks", || asks().len() == 1);
+    let began = json!({ "type": "call-started", "toolUseId": "make all" });
+    std::fs::write(&transcript, format!("{began}\n")).unwrap();
+    until("the question is over", || asks().is_empty());
+    assert!(long.wait().unwrap().success());
+
+    // And one that a hook of the person's own allows never comes to a phone.
+    printed(hook(me, "/w/shop", run("PreToolUse", "make test")));
+    let mut allowed = hook(me, "/w/shop", run("PermissionRequest", "make test"));
+    let began = json!({ "type": "call-started", "toolUseId": "make test" });
+    let mut file = std::fs::OpenOptions::new().append(true).open(&transcript).unwrap();
+    writeln!(file, "{began}").unwrap();
+    let looks = Instant::now();
+    while looks.elapsed() < Duration::from_secs(1) {
+        assert!(asks().is_empty());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(allowed.wait().unwrap().success());
 
     // It is killed while it waits.
     let mut fourth = hook(other.id(), "/w/blog", run("PermissionRequest", "make clean"));
