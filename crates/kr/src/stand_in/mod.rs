@@ -10,6 +10,17 @@
 //! Nothing here knows a program. What one needs is in its [`Wraps`] and in what it does with a
 //! [`Place`].
 
+// Until the first plugin stands in with them.
+#[allow(dead_code)]
+mod about;
+#[allow(dead_code)]
+mod drive;
+#[allow(dead_code)]
+mod json;
+#[allow(dead_code)]
+mod kept;
+#[allow(dead_code)]
+mod links;
 mod piped;
 mod screen;
 #[cfg_attr(windows, path = "sock_windows.rs")]
@@ -22,6 +33,8 @@ mod sys;
 mod watch;
 mod which;
 
+#[allow(unused_imports)]
+pub use drive::{Answer, Asks, Module, drive};
 pub use piped::{Apart, Piped, Said};
 pub use screen::{Ended, Screen};
 pub use sock::{Listener, Stream};
@@ -165,6 +178,10 @@ impl Place {
         let beside = main.with_file_name(format!("{}.screen", std::process::id()));
         let watch = sys::watch(SCREEN_UNDO.as_bytes(), &[&beside, &main]);
         Place { wraps, program, main, beside, watch }
+    }
+
+    pub fn name(&self) -> &str {
+        self.wraps.name
     }
 
     /// The program, to be given its words.

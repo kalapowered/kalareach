@@ -152,6 +152,12 @@ pub fn killed_by(status: &ExitStatus) -> Option<u8> {
     (status.code() == Some(STATUS_CONTROL_C_EXIT)).then_some(130)
 }
 
+/// The exit code, or what a shell gives for a process that a signal ended.
+pub fn code_of(status: &ExitStatus) -> u8 {
+    let code = || status.code().and_then(|code| u8::try_from(code).ok()).unwrap_or(1);
+    killed_by(status).unwrap_or_else(code)
+}
+
 /// Ends the screen. What we started may be a script, and the job takes what it started too.
 pub async fn stop(screen: &mut Child, _drawing: u32, tree: &mut Tree, leave: Duration) {
     tree.end();
@@ -190,13 +196,18 @@ impl Stops {
         })
     }
 
-    pub async fn next(&mut self) -> Stop {
+    /// `screen`: one runs.
+    pub async fn next(&mut self, screen: bool) -> Stop {
         loop {
             tokio::select! {
                 _ = self.close.recv() => return Stop { code: 1, restore: false },
                 _ = self.logoff.recv() => return Stop { code: 1, restore: false },
                 _ = self.shutdown.recv() => return Stop { code: 1, restore: false },
-                _ = self.interrupt.recv() => {}
+                _ = self.interrupt.recv() => {
+                    if !screen {
+                        return Stop { code: 130, restore: true };
+                    }
+                }
                 _ = self.pause.recv() => {}
             }
         }

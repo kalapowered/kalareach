@@ -99,7 +99,7 @@ async fn start_server(
         tokio::select! {
             ready = answered => ready,
             // A wrapper that has ended may have left its pipes to another process.
-            () = server.ended() => None,
+            _ = server.ended() => None,
         }
     };
     if saying("Starting Codex ...", timeout(READY, ready)).await.ok().flatten().is_none() {
@@ -230,14 +230,14 @@ async fn show(
                         conversation = id;
                     }
                 },
-                () = server.ended() => {
+                _ = server.ended() => {
                     // A screen without its server only tries to reach it again and again.
                     screen.stop().await;
                     let id = conversation.unwrap_or_default();
                     eprintln!("codex: stopped unexpectedly. Go on with: codex resume {id}");
                     return Some(Shown::Left(1));
                 }
-                how = stops.next() => {
+                how = stops.next(true) => {
                     screen.leave(&how).await;
                     return Some(Shown::Left(how.code));
                 }

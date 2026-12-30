@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! The program is a script here, the plugin is the test, and so is what connects to the sockets.
+
+use super::super::{Wraps, group_runs};
+use super::*;
+use kr_plugin_api::stand_in::Happened as H;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::net::UnixStream;
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+
+/// Its server gives back what it gets, and its screen stays until it is ended.
+const PROGRAM: &str = r#"#!/bin/sh
+echo $$ >>"$0.pids"
+case $1 in
+serve) exec cat ;;
+draw) exec sleep 60 ;;
+fails) echo last; exit 3 ;;
+esac
+"#;
+
+struct Test {
+    folder: PathBuf,
+    told: mpsc::UnboundedReceiver<(H, Vec<u8>)>,
+    asks: mpsc::UnboundedSender<Asks>,
+    ran: Option<tokio::task::JoinHandle<Result<u8, String>>>,
+}
+
+type Line = (Lines<BufReader<OwnedReadHalf>>, OwnedWriteHalf);
+
+impl Test {
+    /// Runs in a thread of its own runtime's, as the module isn't `Send`.
+    fn new(name: &str) -> Test {
+        let folder = std::env::temp_dir().join(format!("kr-si-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let program = folder.join("p");
+        std::fs::write(&program, PROGRAM).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (tell, told) = mpsc::unbounded_channel();
+        let (asks, asked) = mpsc::unbounded_channel();
+        let at = folder.clone();
+        let ran = tokio::task::spawn_local(async move {
+            static WRAPS: Wraps = Wraps { name: "p", npm: "" };
+            let place = Place {
+                wraps: &WRAPS,
+                program,
+                main: at.join("run").join("main"),
+                beside: at.join("run").join("screen"),
+                watch: None,
+            };
+            let tell = move |happened: H, tail: &[u8]| {
+                let _ = tell.send((happened, tail.to_vec()));
+            };
+            drive(&place, &at, Module { tell: Box::new(tell), asks: asked }).await
+        });
+        Test { folder, told, asks, ran: Some(ran) }
+    }
+
+    async fn act_with(&self, act: Act, tail: &str) -> Result<(), Error> {
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        let answer: Answer = Box::new(move |done| drop(answer.send(done)));
+        assert!(self.asks.send(Asks::Act(act, tail.into(), answer)).is_ok());
+        answered.await.expect("each act has its answer").map_err(|(error, _)| error)
+    }
+
+    async fn act(&self, act: Act) -> Result<(), Error> {
+        self.act_with(act, "").await
+    }
+
+    async fn serve(&self, word: &str) {
+        let args = vec![word.to_owned()];
+        let (set, unset) = Default::default();
+        self.act(Act::Serve { args, set, unset, frames: Frames::Lines }).await.unwrap();
+    }
+
+    async fn draw(&self, word: &str) {
+        let args = vec![word.to_owned()];
+        let (set, unset) = Default::default();
+        self.act(Act::Draw { args, set, unset }).await.unwrap();
+    }
+
+    async fn next(&mut self) -> (H, String) {
+        let next = timeout(Duration::from_secs(10), self.told.recv()).await.expect("nothing came");
+        let (happened, tail) = next.unwrap();
+        (happened, String::from_utf8(tail).unwrap())
+    }
+
+    /// The next message: from whom, its number, its id and its text.
+    async fn message(&mut self) -> (Side, u64, Option<String>, String) {
+        match self.next().await {
+            (H::Message { from, message, id, .. }, tail) => (from, message, id, tail),
+            other => panic!("no message: {other:?}"),
+        }
+    }
+
+    async fn join(&self, socket: &str) -> Line {
+        let socket = self.folder.join("run").join(socket);
+        for _ in 0..200 {
+            if let Ok(stream) = UnixStream::connect(&socket).await {
+                let (read, write) = stream.into_split();
+                return (BufReader::new(read).lines(), write);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("no socket");
+    }
+
+    /// The numbers of the processes that were started, in order.
+    fn pids(&self) -> Vec<u32> {
+        let pids = std::fs::read_to_string(self.folder.join("p.pids")).unwrap_or_default();
+        pids.lines().map(|line| line.parse().unwrap()).collect()
+    }
+
+    /// How it ended, with nothing left of it.
+    async fn over(mut self) -> Result<u8, String> {
+        let ran = self.ran.take().unwrap();
+        let over = timeout(Duration::from_secs(20), ran).await.expect("it goes on").unwrap();
+        // SAFETY: takes no pointer, and signal 0 only asks.
+        let left = |pid: &u32| unsafe { libc::kill(*pid as libc::pid_t, 0) == 0 };
+        assert!(!self.pids().iter().any(left), "something stayed");
+        assert!(!self.folder.join("run").join("main").exists());
+        std::fs::remove_dir_all(&self.folder).unwrap();
+        over
+    }
+}
+
+/// Runs the test on one thread, as a stand-in runs.
+fn local(test: impl Future<Output = ()>) {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    tokio::task::LocalSet::new().block_on(&runtime, test);
+}
+
+#[test]
+fn passes_messages_between_all_three() {
+    local(async {
+        let mut test = Test::new("passes");
+        test.act(Act::Go).await.unwrap();
+        test.serve("serve").await;
+        test.act(Act::Listen { frames: Frames::Lines }).await.unwrap();
+        test.draw("draw").await;
+
+        let (mut screen, mut to) = test.join("screen").await;
+        assert!(matches!(test.next().await.0, H::Connected { pid } if pid == std::process::id()));
+        let (mut main, mut from_main) = test.join("main").await;
+        assert!(matches!(test.next().await.0, H::Joined));
+
+        // A request of the screen's goes to the server under another id, and the answer back.
+        to.write_all(b"{\"id\":7,\"method\":\"open\"}\n").await.unwrap();
+        let (from, message, id, text) = test.message().await;
+        assert_eq!((from, id.as_deref()), (Side::Screen, Some("7")));
+        assert_eq!(text, r#"{"id":7,"method":"open"}"#);
+        let pass = |message, to, id: &str| Act::Pass {
+            message,
+            to,
+            id: Some(id.to_owned()),
+            around: None,
+        };
+        test.act(pass(message, Side::Server, "\"kr-1\"")).await.unwrap();
+        let (from, message, id, _) = test.message().await;
+        assert_eq!((from, id.as_deref()), (Side::Server, Some("\"kr-1\"")));
+        test.act(pass(message, Side::Screen, "7")).await.unwrap();
+        let line = screen.next_line().await.unwrap().unwrap();
+        assert_eq!(line, r#"{"id":7,"method":"open"}"#);
+        // The main process gets the same one with words around it.
+        let around = Some((r#"{"kind":"server","message":"#.to_owned(), "}".to_owned()));
+        test.act(Act::Pass { message, to: Side::Main, id: None, around }).await.unwrap();
+        let line = main.next_line().await.unwrap().unwrap();
+        assert_eq!(line, r#"{"kind":"server","message":{"id":"kr-1","method":"open"}}"#);
+        let missing = test.act(pass(message + 5, Side::Screen, "7")).await;
+        assert_eq!(missing, Err(Error::NotFound));
+
+        from_main.write_all(b"stop\n").await.unwrap();
+        let (told, text) = test.next().await;
+        assert!(matches!(told, H::Told) && text == "stop");
+        // The screen has come through, so the plain program can't have the person's words any more.
+        assert_eq!(test.act(Act::Plain).await, Err(Error::NotAllowed));
+
+        // What the main process is told last still arrives.
+        test.act_with(Act::Tell, "bye").await.unwrap();
+        let leave = Act::Leave { code: 5, text: None };
+        test.act(leave).await.unwrap();
+        assert_eq!(main.next_line().await.unwrap().as_deref(), Some("bye"));
+        assert_eq!(main.next_line().await.unwrap(), None);
+        assert_eq!(test.over().await, Ok(5));
+    });
+}
+
+#[test]
+fn a_long_message_comes_short_and_is_passed_on_whole() {
+    local(async {
+        let mut test = Test::new("long");
+        test.serve("serve").await;
+        let long =
+            format!(r#"{{"id":1,"result":{{"text":"{}","last":true}}}}"#, "x".repeat(1 << 20));
+        test.act_with(Act::Send { to: Side::Server }, &long).await.unwrap();
+        let (told, text) = test.next().await;
+        let H::Message { message, size, short: true, .. } = told else { panic!("{told:?}") };
+        assert_eq!(size, long.len() as u64);
+        let text: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(text["result"]["last"], true);
+        let (mut main, _to) = test.join("main").await;
+        assert!(matches!(test.next().await.0, H::Joined));
+        test.act(Act::Pass { message, to: Side::Main, id: None, around: None }).await.unwrap();
+        assert_eq!(main.next_line().await.unwrap().unwrap(), long);
+        test.act(Act::Leave { code: 0, text: None }).await.unwrap();
+        assert_eq!(test.over().await, Ok(0));
+    });
+}
+
+#[test]
+fn tells_only_of_what_ended_by_itself() {
+    local(async {
+        let mut test = Test::new("ended");
+        test.act(Act::Go).await.unwrap();
+        test.draw("draw").await;
+        while test.pids().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        test.draw("draw").await;
+        let first = test.pids()[0];
+        assert!(!group_runs(first));
+        test.act(Act::EndScreen).await.unwrap();
+        test.serve("serve").await;
+        test.act(Act::EndServer { leave: false }).await.unwrap();
+        test.serve("serve").await;
+        test.act(Act::EndServer { leave: true }).await.unwrap();
+        // This one says something and breaks, and both come, in this order.
+        let args = vec!["fails".to_owned()];
+        let (set, unset) = Default::default();
+        test.act(Act::Serve { args, set, unset, frames: Frames::Text }).await.unwrap();
+        let (from, _, _, text) = test.message().await;
+        assert_eq!((from, text.as_str()), (Side::Server, "last"));
+        assert!(matches!(test.next().await.0, H::Ended { side: Side::Server, code: 3 }));
+        test.draw("fails").await;
+        assert!(matches!(test.next().await.0, H::Ended { side: Side::Screen, code: 3 }));
+        // Nothing has come through yet, so the program can still run plainly.
+        test.serve("serve").await;
+        test.act(Act::Plain).await.unwrap();
+        assert!(test.over().await.is_err());
+    });
+}
+
+#[test]
+fn a_plugin_that_fails_leaves_the_person_with_a_terminal() {
+    local(async {
+        // Before the screen has come through, that is the plain program.
+        let test = Test::new("fails-early");
+        test.act(Act::Go).await.unwrap();
+        test.serve("serve").await;
+        test.draw("draw").await;
+        assert!(test.asks.send(Asks::Failed("it broke".to_owned())).is_ok());
+        assert_eq!(test.over().await, Err("it broke".to_owned()));
+
+        // After that it is the shell, and how to go on.
+        let mut test = Test::new("fails-late");
+        test.act(Act::Listen { frames: Frames::Lines }).await.unwrap();
+        test.draw("draw").await;
+        let _screen = test.join("screen").await;
+        assert!(matches!(test.next().await.0, H::Connected { .. }));
+        test.act(Act::Later { text: Some("Go on with: p go".to_owned()) }).await.unwrap();
+        assert!(test.asks.send(Asks::Failed("it broke".to_owned())).is_ok());
+        assert_eq!(test.over().await, Ok(1));
+    });
+}
+
+#[test]
+fn a_plugin_that_says_nothing_gives_way_to_the_plain_program() {
+    local(async {
+        let test = Test::new("silent");
+        tokio::time::pause();
+        let over = test.over().await;
+        assert!(over.is_err_and(|why| why.contains("10s")));
+    });
+}
+
+#[test]
+fn a_kill_signal_goes_to_the_plugin_which_then_leaves() {
+    // The signal is for the whole process, so this runs in one of its own.
+    if std::env::var_os("KR_TEST_SIGNAL").is_none() {
+        let us = std::env::current_exe().unwrap();
+        let name = "stand_in::drive::tests::a_kill_signal_goes_to_the_plugin_which_then_leaves";
+        let ran = std::process::Command::new(us)
+            .args(["--exact", name, "--test-threads=1"])
+            .env("KR_TEST_SIGNAL", "1")
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
+        return;
+    }
+    local(async {
+        let mut test = Test::new("signal");
+        test.act(Act::Go).await.unwrap();
+        test.draw("draw").await;
+        // SAFETY: takes no pointer.
+        unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
+        assert!(matches!(test.next().await.0, H::Signal { code: 143, gone: false }));
+        // It has time to take back what it told others, and the screen has gone already.
+        assert_eq!(test.act_with(Act::Tell, "x").await, Err(Error::Gone));
+        test.act(Act::Leave { code: 143, text: None }).await.unwrap();
+        assert_eq!(test.over().await, Ok(143));
+    });
+}

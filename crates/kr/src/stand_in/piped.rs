@@ -54,9 +54,10 @@ impl Piped {
         self.input.take()
     }
 
-    /// Ends when it has.
-    pub async fn ended(&mut self) {
-        let _ = self.child.wait().await;
+    /// Its exit code, once it has ended.
+    pub async fn ended(&mut self) -> u8 {
+        let status = self.child.wait().await;
+        status.map_or(1, |status| sys::code_of(&status))
     }
 
     pub fn has_ended(&mut self) -> bool {

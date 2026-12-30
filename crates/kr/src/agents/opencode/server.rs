@@ -56,7 +56,7 @@ impl Server {
 
     /// Ends when the server has.
     pub async fn ended(&mut self) {
-        self.process.ended().await;
+        let _ = self.process.ended().await;
     }
 
     /// Ends it at once and with all that it started, for one that is given up on.

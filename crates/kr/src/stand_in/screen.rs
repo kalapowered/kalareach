@@ -53,6 +53,10 @@ impl<'a> Screen<'a> {
         }
     }
 
+    pub fn runs(&self) -> bool {
+        self.now.is_some()
+    }
+
     /// Waits for as long as it runs. Gives nothing if that can't be told.
     pub async fn ended(&mut self) -> Option<Ended> {
         let Some((child, tree)) = &mut self.now else { return std::future::pending().await };
@@ -69,9 +73,7 @@ impl<'a> Screen<'a> {
         let status = status.ok()?;
         Some(match sys::killed_by(&status) {
             Some(code) => Ended::Killed(code),
-            None => {
-                Ended::Left(status.code().and_then(|code| u8::try_from(code).ok()).unwrap_or(1))
-            }
+            None => Ended::Left(sys::code_of(&status)),
         })
     }
 

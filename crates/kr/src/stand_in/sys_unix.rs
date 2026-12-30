@@ -107,6 +107,12 @@ fn end(process: u32, with: libc::c_int) -> bool {
     process > 0 && unsafe { libc::kill(process as libc::pid_t, with) } == 0
 }
 
+/// The exit code, or what a shell gives for a process that a signal ended.
+pub fn code_of(status: &ExitStatus) -> u8 {
+    let code = || status.code().and_then(|code| u8::try_from(code).ok()).unwrap_or(1);
+    killed_by(status).unwrap_or_else(code)
+}
+
 /// Ends the screen. What we started may be a script, so both it and the process that draws are
 /// asked.
 pub async fn stop(screen: &mut Child, drawing: u32, _tree: &mut Tree, leave: Duration) {
@@ -163,7 +169,8 @@ impl Stops {
         })
     }
 
-    pub async fn next(&mut self) -> Stop {
+    /// `screen`: one runs.
+    pub async fn next(&mut self, screen: bool) -> Stop {
         loop {
             tokio::select! {
                 _ = self.hangup.recv() => {
@@ -172,7 +179,11 @@ impl Stops {
                 _ = self.terminate.recv() => {
                     return Stop { code: 128 + libc::SIGTERM as u8, restore: true };
                 }
-                _ = self.interrupt.recv() => {}
+                _ = self.interrupt.recv() => {
+                    if !screen {
+                        return Stop { code: 128 + libc::SIGINT as u8, restore: true };
+                    }
+                }
                 _ = self.quit.recv() => {}
             }
         }

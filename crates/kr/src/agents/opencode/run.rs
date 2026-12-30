@@ -134,15 +134,13 @@ async fn stand_in(place: Place, plan: Plan, blind: bool) -> Result<ExitCode, &'s
 
     // The person can leave while it starts, at the desk or from a phone.
     let mut stops = Stops::new().ok_or("it can't hear signals")?;
-    let interrupted = tokio::signal::ctrl_c();
     let server = awake(&place, &here, &folder);
-    tokio::pin!(interrupted, server);
+    tokio::pin!(server);
     let server = loop {
         tokio::select! {
             // Leaving counts, also when the server came up just then.
             biased;
-            how = stops.next() => return Ok(ExitCode::from(how.code)),
-            _ = &mut interrupted => return Ok(ExitCode::from(130)),
+            how = stops.next(false) => return Ok(ExitCode::from(how.code)),
             Some(down) = asked.recv() => {
                 if matches!(down, Down::Quit) {
                     return Ok(ExitCode::SUCCESS);
@@ -374,7 +372,7 @@ impl<'a> Run<'a> {
                         }
                         Down::Unknown => {}
                     },
-                    how = stops.next() => {
+                    how = stops.next(true) => {
                         self.signalled = true;
                         screen.leave(&how).await;
                         return Some(how.code);
