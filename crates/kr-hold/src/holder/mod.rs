@@ -532,9 +532,9 @@ impl Holder {
                         };
                         let mut reply = Reply { id: only.id, ..Reply::default() };
                         if let Err(no) = done {
-                            reply.error = Some(no.error.to_owned());
+                            (reply.error, reply.read) = (Some(no.error.to_owned()), no.read);
                             if only.when.is_some() {
-                                (reply.failed, reply.read) = (Some(no.failed.to_owned()), no.read);
+                                reply.failed = Some(no.failed.to_owned());
                             }
                         }
                         let reply = proto::with_blob(proto::REPLY, &reply, &[]);
