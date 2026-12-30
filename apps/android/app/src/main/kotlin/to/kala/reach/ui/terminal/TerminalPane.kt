@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.setValue
@@ -243,6 +244,8 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
             onDispose { window?.first = null }
         }
         val lifecycle = LocalLifecycleOwner.current
+        // The program in front reads without showing what is typed, as a password is read.
+        val hidden by rememberUpdatedState(session.password != null)
         LaunchedEffect(composer) {
             val composer = composer ?: return@LaunchedEffect
             val keyboards = context.getSystemService(InputMethodManager::class.java)
@@ -254,10 +257,12 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
                         delay(400)
                     }
                 }
-                // Ctrl or Alt held in the key row is for one letter, typed as it is.
-                combine(words, snapshotFlow { mods.bits != 0 }) { builds, held -> builds to held }
-                    .collect { (builds, held) ->
-                        val wanted = builds && !(held && composer.getComposedText().isEmpty())
+                // Ctrl or Alt held in the key row is for one letter, typed as it is. A password is
+                // never composed: the word would stand on the screen, and the keyboard may keep it.
+                combine(words, snapshotFlow { (mods.bits != 0) to hidden }) { builds, now -> builds to now }
+                    .collect { (builds, now) ->
+                        val (held, secret) = now
+                        val wanted = builds && !secret && !(held && composer.getComposedText().isEmpty())
                         if (wanted != composer.isComposeModeActive) composer.toggleComposeMode()
                     }
             }
