@@ -101,7 +101,7 @@ enum Notifications {
                 : "Your message hasn't been sent yet. Open the app to send it.")
             center.add(PushHooks.outcome(
                 words, id: message.id + unsent,
-                title: [session?.title, card?.machine.name].compactMap { $0 }.joined(separator: " on "),
+                title: [session?.displayName, card?.machine.name].compactMap { $0 }.joined(separator: " on "),
                 thread: message.session, about: ["machine": message.machine, "session": message.session],
                 failed: true))
         }

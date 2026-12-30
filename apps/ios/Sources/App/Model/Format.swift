@@ -131,15 +131,16 @@ extension Session {
 
     var isAgent: Bool { kind == .agent }
 
-    /// What it is called in a list: the program's name, or "Terminal".
+    /// What it is called in a list. Where a shell waits for a command, computers up to version 0.1.1968 send
+    /// the shell's own name, which says nothing to most people. Once those are gone, the title is enough.
     var displayName: String {
-        if kind == .shell && (title.isEmpty || Self.shells.contains(title)) { return "Terminal" }
+        let runs = switch state {
+        case .working, .needsYou: true
+        default: false
+        }
+        if app == "shell", title.isEmpty || !runs { return "Terminal" }
         return title.isEmpty ? "Session" : title
     }
-
-    private static let shells: Set = [
-        "zsh", "bash", "fish", "sh", "pwsh", "powershell", "nu", "dash", "ksh", "tcsh", "csh",
-    ]
 }
 
 extension MachineLink {

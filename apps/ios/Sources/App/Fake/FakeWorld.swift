@@ -240,7 +240,7 @@ final class FakeWorld {
         let installed = cards[c].apps.first { $0.id == app }
         cards[c].sessions.insert(
             FakeData.session(
-                id, installed?.name ?? "zsh", app: app ?? "shell",
+                id, installed?.name ?? "", app: app ?? "shell",
                 folder: folder ?? cards[c].machine.home, state: .idle,
                 kind: installed?.agent == true ? .agent : app == "nano" ? .screen : .shell),
             at: 0)

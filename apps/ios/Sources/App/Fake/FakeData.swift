@@ -276,7 +276,7 @@ enum FakeData {
                     session("codex", "Codex", app: "codex", folder: home + "/work/api",
                             state: .working(since: ago(12 * 60)), line: "Rewriting the retry logic", kind: .agent,
                             canQueue: true),
-                    session("shell", "zsh", app: "shell", folder: home + "/work/shop", state: .idle, kind: .shell),
+                    session("shell", "", app: "shell", folder: home + "/work/shop", state: .idle, kind: .shell),
                 ],
                 asks: [migration], apps: apps),
             MachineCard(
@@ -294,7 +294,7 @@ enum FakeData {
             MachineCard(
                 machine: machine("air", "MacBook Air"), link: .away(since: ago(2 * 3600)),
                 sessions: [
-                    session("old", "zsh", app: "shell", folder: home, state: .idle, kind: .shell)
+                    session("old", "", app: "shell", folder: home, state: .idle, kind: .shell)
                 ],
                 asks: [], apps: apps),
         ]
@@ -416,7 +416,7 @@ enum FakeData {
                 let state: SessionState = n % 5 == 0 ? .working(since: ago(Double(60 * n + 30)))
                     : n % 3 == 0 ? .finished(at: ago(Double(600 * n)), failed: n % 9 == 0) : .idle
                 let agent = n % 4 == 0
-                more.append(session("m\(n)", agent ? "Claude Code" : "zsh", app: agent ? "claude" : "shell",
+                more.append(session("m\(n)", agent ? "Claude Code" : "", app: agent ? "claude" : "shell",
                                     folder: folder, state: state, line: n % 5 == 0 ? "Running 312 tests" : "",
                                     kind: agent ? .agent : .shell))
             }

@@ -386,7 +386,7 @@ final class AppModel {
         if session.isAgent { return session.displayName }
         switch session.state {
         // A command that waits for a password runs as much as one that works.
-        case .working, .needsYou: return session.line.isEmpty ? session.displayName : session.title
+        case .working, .needsYou: return session.displayName
         default: break
         }
         // An editor or other program that waits for the person may hold work that isn't saved.
