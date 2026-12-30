@@ -357,7 +357,7 @@ struct PairView: View {
                     AccessibilityNotification.Announcement(Self.spoken(new)).post()
                 })
                 try? await Task.sleep(for: .milliseconds(900))
-                await finish(machine)
+                finish(machine)
             } catch {
                 failure = Trouble.words(error)
                 if case Trouble.BadCode = error { badCode = true }
@@ -375,13 +375,13 @@ struct PairView: View {
     }
 
     /// The new computer's page comes up, where something can be started on it.
-    private func finish(_ machine: String) async {
+    private func finish(_ machine: String) {
         // Closed while it still paired, or taken away by a tapped notification: nothing moves under
         // the person.
         guard !closed, model.pairing?.id == request.id else { return }
         model.tab = .machines
         model.path = [.machine(machine)]
-        guard await Notifications.status() == .notDetermined else { return dismiss() }
+        guard model.canOffer else { return dismiss() }
         withAnimation(Motion.either(Motion.quick, reduce: reduce)) { offering = true }
     }
 }

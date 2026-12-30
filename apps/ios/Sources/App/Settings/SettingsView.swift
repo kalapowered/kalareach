@@ -70,6 +70,7 @@ struct SettingsView: View {
                     Button("Turn on notifications") {
                         Task {
                             await Notifications.ask()
+                            model.offerAnswered()
                             await check()
                         }
                     }

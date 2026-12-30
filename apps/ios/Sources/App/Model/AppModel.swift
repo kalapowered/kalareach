@@ -55,8 +55,9 @@ final class AppModel {
     /// may end the app before that, and nobody may be left without the question.
     private var offered = UserDefaults.standard.bool(forKey: AppModel.offeredKey)
     private static let offeredKey = "notifications.offered"
-    /// iOS says that it has never asked.
-    private var canOffer = false
+    /// iOS says that it has never asked. Looked up ahead: on a busy phone that can take a minute, and
+    /// the end of pairing would stand still for it.
+    private(set) var canOffer = false
     /// A line that tells what went wrong with the last action.
     var problem: String?
 
@@ -426,6 +427,7 @@ final class AppModel {
     func offerAnswered() {
         offered = true
         UserDefaults.standard.set(true, forKey: Self.offeredKey)
+        Task { canOffer = await Notifications.status() == .notDetermined }
     }
 
     /// Opened from a `kalareach:` link. The person confirms before anything happens.
