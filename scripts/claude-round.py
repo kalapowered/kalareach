@@ -210,6 +210,18 @@ class Round:
         self.main = subprocess.Popen([self.kr, "main"], env=self.env, stdout=log, stderr=log)
         self.wait("the main process", lambda: self.send({"to": "status"}), 10)
 
+    def woken(self):
+        """How often the threads of the plugin have waited for something so far."""
+        count = 0
+        for task in os.scandir(f"/proc/{self.main.pid}/task"):
+            with open(os.path.join(task.path, "comm")) as name:
+                if not name.read().startswith("plugin claude"):
+                    continue
+            with open(os.path.join(task.path, "status")) as status:
+                waits = [line for line in status if line.startswith("voluntary_ctxt")]
+            count += int(waits[0].split()[1])
+        return count
+
     def stop_main(self):
         if WINDOWS:
             windows_round.stop(self.main.pid, os.path.join(self.home, "run", "main"))
@@ -529,6 +541,17 @@ def talk(r):
     said = [i["what"]["text"] for i in r.items() if i["what"]["is"] == "said"]
     whole = "Reply with exactly the word PONG.\nNothing else."
     check(whole in [text.replace("\r\n", "\n") for text in said], f"what I said: {said}")
+
+
+def rest(r):
+    """At rest the plugin looks only now and then: a laptop on battery feels each time that it wakes."""
+    if not sys.platform.startswith("linux"):
+        return print("    (counted on Linux only)")
+    time.sleep(30)
+    before = r.woken()
+    time.sleep(60)
+    woken = r.woken() - before
+    check(woken <= 20, f"the plugin's thread woke {woken} times in a minute at rest")
 
 
 def said_since(r, mark):
@@ -1675,7 +1698,7 @@ def quit(r):
 
 
 # `plan` leaves Claude Code accepting edits, so it comes after the steps that need it to ask.
-STEPS = [start, trust, not_trusted, home_folder, talk, allow, deny, deny_say, desk_yes, desk_no,
+STEPS = [start, trust, not_trusted, home_folder, talk, rest, allow, deny, deny_say, desk_yes, desk_no,
          question, plan_back, edits, background_ask, made_files, no_main, interrupt, queue, queue_while_asked, queue_after, held, no_pushary, attach, restart, plan, resume, stream, pickers, compact,
          own_command, printed, panel, init, new_and_back, web_app, suspend, print_mode, from_make, hooks_off, left_arrow, dialogs,
          autocompact_notice, killed_midway, quit]
