@@ -5,6 +5,7 @@
 
 package to.kala.reach.ui.session
 
+import to.kala.reach.design.startBar
 import to.kala.reach.ui.asks.wanted
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Search
@@ -18,10 +19,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -488,8 +487,7 @@ private fun Command(model: AppModel, store: ConversationStore, item: Item, ran: 
     val p = kala
     val context = LocalContext.current
     val failed = ran.state == RunState.FAILED
-    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
-        if (failed) Box(Modifier.width(3.dp).fillMaxHeight().background(p.danger))
+    Row(Modifier.fillMaxWidth().then(if (failed) Modifier.startBar(p.danger).padding(start = 3.dp) else Modifier)) {
         Column(Modifier.weight(1f).padding(start = if (failed) Space.xs else 0.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 SelectionContainer(Modifier.weight(1f)) {

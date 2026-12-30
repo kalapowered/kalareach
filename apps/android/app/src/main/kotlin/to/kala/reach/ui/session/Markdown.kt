@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -68,6 +67,7 @@ import org.commonmark.node.StrongEmphasis
 import org.commonmark.node.Text as TextNode
 import org.commonmark.node.ThematicBreak
 import org.commonmark.parser.Parser
+import to.kala.reach.design.startBar
 import to.kala.reach.design.CodeBlock
 import to.kala.reach.design.Mono
 import to.kala.reach.design.Radius
@@ -109,11 +109,11 @@ private fun Block(node: Node, onLink: (String) -> Unit) {
         is OrderedList -> ListBlock(node, onLink) { i -> "${(node.markerStartNumber ?: 1) + i}." }
         is FencedCodeBlock -> Source(node.literal)
         is IndentedCodeBlock -> Source(node.literal)
-        is BlockQuote -> Row(Modifier.height(IntrinsicSize.Min)) {
-            Box(Modifier.width(3.dp).fillMaxHeight().background(p.line))
-            Column(Modifier.padding(start = Space.s), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-                for (child in node.children()) Block(child, onLink)
-            }
+        is BlockQuote -> Column(
+            Modifier.startBar(p.line).padding(start = 3.dp + Space.s),
+            verticalArrangement = Arrangement.spacedBy(Space.xs),
+        ) {
+            for (child in node.children()) Block(child, onLink)
         }
         is ThematicBreak -> HorizontalDivider(color = p.line)
         is TableBlock -> Table(node, onLink)
