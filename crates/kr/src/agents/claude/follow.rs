@@ -1073,7 +1073,8 @@ impl Follow {
             let files = pending.files.iter().map(|path| file_ref(path)).collect();
             let send = json!({ "files": pending.files });
             let conversation = conversation.clone();
-            let message = Queued { conversation, text: pending.text, files, send, ..Queued::default() };
+            let message =
+                Queued { conversation, text: pending.text, files, send, ..Queued::default() };
             let row = message.row(true, false);
             self.cx.queue(&id, message);
             self.cx.put(id.clone(), row);

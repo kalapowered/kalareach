@@ -115,11 +115,10 @@ impl Front {
         matches!(self, Front::Screen(screen) if screen.is_codex() || screen.is_opencode())
     }
 
-    /// Tells the shell whether an agent is in front of it, and whether something is that shows its
-    /// own screen, before the output that says.
-    pub fn under(&mut self, agent: bool, covered: bool) {
+    /// Tells the shell whether an agent is in front of it, before the output that says.
+    pub fn under(&mut self, agent: bool) {
         if let Front::Shell(shell) = self {
-            shell.under(agent, covered);
+            shell.under(agent);
         }
     }
 
@@ -314,10 +313,20 @@ impl Front {
     }
 }
 
+/// Whether an instance of its plugin follows this program, and not the code that is still here. That
+/// also goes for a module that somebody who works on it has put into their own folder.
+// Each name goes when its code here does.
+fn is_moved(id: &str) -> bool {
+    let own = || plugins::own_folder().join(format!("{id}.wasm")).exists();
+    !["claude", "codex", "opencode"].contains(&id) || cfg!(debug_assertions) && own()
+}
+
 /// The module for a program that has just come in front, or nothing for a command that only prints.
 pub fn for_program(cx: &Cx, program: &Program, full_screen: bool, shell: u32) -> Option<Front> {
     let app = apps::known(program);
-    if let Some(module) = app.as_ref().and_then(|app| module::with_id(&app.id)) {
+    let module =
+        app.as_ref().filter(|app| is_moved(&app.id)).and_then(|app| module::with_id(&app.id));
+    if let Some(module) = module {
         return Some(Front::Plugin(cx.in_front(&module, program, shell)));
     }
     if app.as_ref().is_some_and(|app| app.id == "claude") {

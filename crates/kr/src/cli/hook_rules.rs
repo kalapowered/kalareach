@@ -25,9 +25,11 @@ pub fn read(rules: &Hooks, id: &str, event: &Value, since: u64) -> Option<(Step,
         false => Step::Pass {
             wait: waits,
             // Nobody but a person answers one that waits.
-            then: rules.fixed.iter().find(|fixed| !waits && fits(fixed, &name, event)).and_then(
-                |fixed| serde_json::from_str(&fixed.print).ok(),
-            ),
+            then: rules
+                .fixed
+                .iter()
+                .find(|fixed| !waits && fits(fixed, &name, event))
+                .and_then(|fixed| serde_json::from_str(&fixed.print).ok()),
         },
     };
     let hook = Hook {

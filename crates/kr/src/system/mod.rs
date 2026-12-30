@@ -75,6 +75,12 @@ pub use wsl::{
 use kr_wire::Os;
 use std::path::{Path, PathBuf};
 
+/// What this process runs in a pane of, whose panes can outlive the session that they name.
+pub fn panes_of() -> Option<&'static str> {
+    let panes = [("TMUX", "tmux"), ("STY", "screen"), ("ZELLIJ", "zellij")];
+    panes.iter().find(|(var, _)| std::env::var_os(var).is_some()).map(|(_, name)| *name)
+}
+
 /// How the terminal reads now, in the words of its holder. None where nobody can say.
 pub fn reads(tty: &str) -> Option<kr_hold::Reads> {
     modes(tty).map(|now| match now {

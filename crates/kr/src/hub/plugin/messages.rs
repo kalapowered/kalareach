@@ -5,8 +5,8 @@
 
 use super::wants::yes;
 use super::{Follower, lock, talk};
-use crate::hub::session::now;
 use crate::agents::SHELL_LINES;
+use crate::hub::session::now;
 use crate::hub::{Owner, Queued, stash};
 use kr_engine::Asked;
 use kr_plugin_api::{Error, Event, Message, Stands, Waits, Want};

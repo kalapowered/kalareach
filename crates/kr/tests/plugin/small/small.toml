@@ -1,0 +1,15 @@
+version = 2
+interface = 1
+name = "Small"
+
+[program]
+commands = ["small"]
+agent = true
+
+[screen]
+events = true
+stop = "esc"
+
+[allow]
+types = true
+config = { SMALL_HOME = "~/.small" }

@@ -64,11 +64,11 @@ pub async fn say(cx: &Cx, shared: &Shared, text: &str, files: &[String], when: W
     }
     let files = shown.iter().map(|path| items::file(path)).collect();
     let message = Queued {
-        ..Queued::default()
         conversation: thread.id.clone(),
         text: text.to_owned(),
         files,
         send: input.into(),
+        ..Queued::default()
     };
     send_new(cx, shared, thread, &message, when).await
 }
@@ -188,11 +188,11 @@ pub async fn run(cx: &Cx, shared: &Shared, command: &str, value: Option<&str>) -
         "new" | "resume" | "compact" | "review" | "init" if thread.turn.is_some() => busy(),
         "init" => {
             let message = Queued {
-                ..Queued::default()
                 conversation: id,
                 text: INIT.to_owned(),
                 files: Vec::new(),
                 send: json!([{ "type": "text", "text": INIT }]),
+                ..Queued::default()
             };
             send_new(cx, shared, thread, &message, When::Queue).await
         }
@@ -268,11 +268,11 @@ async fn use_skill(cx: &Cx, shared: &Shared, thread: &Thread, name: &str, text: 
         input.push(json!({ "type": "text", "text": text }));
     }
     let message = Queued {
-        ..Queued::default()
         conversation: thread.id.clone(),
         text: format!("${name} {text}"),
         files: Vec::new(),
         send: input.into(),
+        ..Queued::default()
     };
     send_new(cx, shared, thread.clone(), &message, When::Queue).await
 }

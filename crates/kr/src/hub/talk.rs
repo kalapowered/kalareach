@@ -591,8 +591,13 @@ mod tests {
     fn message(talk: &mut Talk, id: &str) {
         let conversation = "a".to_owned();
         let send = Value::String(id.to_owned());
-        let message =
-            Queued { conversation, text: id.to_owned(), files: Vec::new(), send, ..Queued::default() };
+        let message = Queued {
+            conversation,
+            text: id.to_owned(),
+            files: Vec::new(),
+            send,
+            ..Queued::default()
+        };
         let what = message.row(true, false);
         talk.queue(id, message);
         talk.put("s", Item { id: id.to_owned(), rev: 0, place: 0, at: 0, what, from: None });
@@ -646,8 +651,13 @@ mod tests {
         let large = |talk: &mut Talk, id: &str, size| {
             let conversation = "a".to_owned();
             let send = Value::String("x".repeat(size));
-            let large =
-                Queued { conversation, text: id.into(), files: Vec::new(), send, ..Queued::default() };
+            let large = Queued {
+                conversation,
+                text: id.into(),
+                files: Vec::new(),
+                send,
+                ..Queued::default()
+            };
             talk.queue(id, large.clone());
             let what = large.row(true, false);
             talk.put("s", Item { id: id.into(), rev: 0, place: 0, at: 0, what, from: None });

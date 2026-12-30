@@ -3,8 +3,8 @@
 //! What a session leaves with its holder, so that the next main process goes on where this one
 //! was. It is one blob, so that its parts always fit each other.
 
-use super::talk::Talk;
 use super::Cx;
+use super::talk::Talk;
 use crate::hold::{Client, Closed};
 use kr_wire::{SessionState, TermSize};
 use serde::{Deserialize, Serialize};

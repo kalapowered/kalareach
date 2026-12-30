@@ -1,24 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! A program whose plugin is a WebAssembly module: the example of the SDK, in a real session.
+//! A program whose plugin is a WebAssembly module, in a real session.
 
 use super::*;
 use std::process::Command;
 
-/// Builds the example and puts it where a person's own plugins are.
+/// Builds the plugin and puts it where a person's own plugins are.
 fn small(home: &Path) {
-    let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    let small = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/plugin/small");
     let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("plugins");
     let build = Command::new(env!("CARGO"))
-        .args(["build", "--release", "--locked", "-p", "kr-plugin", "--example", "small"])
+        .args(["build", "--release", "--locked"])
         .args(["--target", "wasm32-unknown-unknown", "--target-dir"])
         .arg(&target)
-        .current_dir(plugins)
+        .current_dir(small)
         .status();
     assert!(build.unwrap().success());
     let own = home.join(".kalareach/plugins");
     std::fs::create_dir_all(&own).unwrap();
-    let module = target.join("wasm32-unknown-unknown/release/examples/small.wasm");
+    let module = target.join("wasm32-unknown-unknown/release/small.wasm");
     std::fs::copy(module, own.join("small.wasm")).unwrap();
     let program = home.join("work/small");
     std::fs::create_dir_all(home.join("work")).unwrap();
