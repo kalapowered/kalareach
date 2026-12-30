@@ -657,7 +657,7 @@ async fn a_module_that_fails_too_often_is_left_alone() {
         notes.collect::<Vec<_>>()
     };
     // What it saved may be what breaks it, so the last two begin without that.
-    for (life, times) in [0, 1, 2, 0, 1].into_iter().enumerate() {
+    for (life, times) in [0, 1, 2, 0, 0].into_iter().enumerate() {
         // It is started again later each time, at last after half a minute.
         let since = Instant::now();
         while starts().len() == life {
