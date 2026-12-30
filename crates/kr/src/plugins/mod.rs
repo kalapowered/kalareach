@@ -40,7 +40,7 @@ use kr_plugins::MANIFESTS;
 use list::List;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::SystemTime;
 
 /// A plugin file is a page of text.
@@ -57,6 +57,8 @@ struct Loaded {
 }
 
 static LOADED: RwLock<Option<Loaded>> = RwLock::new(None);
+/// One reads them at a time, so that what was read last also counts.
+static READS: Mutex<()> = Mutex::new(());
 
 fn loaded() -> Loaded {
     let read = LOADED.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
@@ -64,10 +66,12 @@ fn loaded() -> Loaded {
 }
 
 fn read_again() -> Loaded {
+    let _turn = READS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let list = list::in_use().map(Arc::new);
     let new = Loaded { all: Arc::new(load(list.as_deref())), list };
-    *LOADED.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(new.clone());
-    module::forget(new.list.as_deref());
+    module::forget(new.list.as_deref(), || {
+        *LOADED.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(new.clone());
+    });
     new
 }
 
