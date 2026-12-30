@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::watch;
-use tokio::time::Instant;
+use tokio::time::{Instant, sleep};
 
 const KEEP_FOR: u64 = 24 * 60 * 60 * 1000;
 // Presses and scrolls count too, and those of one phone must not push out the message that
@@ -56,6 +56,8 @@ struct State {
     file: Option<File>,
     /// When that was tried last in vain.
     failed: Option<Instant>,
+    /// Somebody tries again until the disk takes it.
+    tries: bool,
     /// What is there couldn't be read, so it isn't written over.
     keeps_off: bool,
     lines: usize,
@@ -93,6 +95,7 @@ impl Once {
             path,
             file: None,
             failed: None,
+            tries: false,
             keeps_off: read.is_none(),
             lines: 0,
         };
@@ -138,6 +141,7 @@ impl Once {
                     state.entries.insert(id.clone(), Entry::Done(too_late()));
                     state.order.push_back((at, id.clone()));
                     state.append(&id, at, Some(too_late()));
+                    note_later(&self.state, &mut state);
                     return too_late();
                 }
                 None => {
@@ -146,6 +150,7 @@ impl Once {
                     state.entries.insert(id.clone(), Entry::Running(reply.clone()));
                     state.order.push_back((at, id.clone()));
                     state.append(&id, at, None);
+                    note_later(&self.state, &mut state);
                     let shared = self.state.clone();
                     tokio::spawn(async move {
                         let got = work.await;
@@ -155,6 +160,7 @@ impl Once {
                             *entry = Entry::Done(got.clone());
                         }
                         state.append(&id, at, Some(got.clone()));
+                        note_later(&shared, &mut state);
                         drop(state);
                         done.send_replace(Some(got));
                     });
@@ -178,6 +184,28 @@ fn unsure() -> Got {
 
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
     state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// If the disk didn't take the last notes, tries that again until it does: the next request may come
+/// only after a restart, which would know nothing of them.
+fn note_later(shared: &Arc<Mutex<State>>, state: &mut State) {
+    if state.file.is_some() || state.keeps_off || std::mem::replace(&mut state.tries, true) {
+        return;
+    }
+    let shared = shared.clone();
+    tokio::spawn(async move {
+        loop {
+            sleep(AGAIN).await;
+            let mut state = lock(&shared);
+            if state.file.is_none() {
+                state.rewrite();
+            }
+            if state.file.is_some() {
+                state.tries = false;
+                return;
+            }
+        }
+    });
 }
 
 impl State {
@@ -286,6 +314,16 @@ mod tests {
         // It can't write while it runs.
         lock(&once.state).file = Some(File::open(&file).expect("opened to read"));
         is_noted(&once, &file, "after a failed write").await;
+
+        // The same, and no other request comes before the next main process.
+        lock(&once.state).file = Some(File::open(&file).expect("opened to read"));
+        std::fs::create_dir(&full).expect("a folder");
+        once.run("phone", "last", None, async { Got::Done }).await;
+        std::fs::remove_dir(&full).expect("room again");
+        tokio::time::sleep(2 * AGAIN).await;
+        let next = Once::load(file.clone());
+        let got = next.run("phone", "last", None, async { unreachable!("it ran twice") }).await;
+        assert_eq!(got, Got::Done);
         std::fs::remove_dir_all(&folder).expect("removed");
     }
 
