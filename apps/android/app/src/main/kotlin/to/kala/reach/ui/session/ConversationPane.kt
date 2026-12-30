@@ -120,7 +120,8 @@ fun ConversationPane(
             waited = true
         }
     }
-    val held = starting != null && model.wayIn(store.ref) != null && !waited
+    val coming = model.wayIn(store.ref).takeIf { starting != null }
+    val held = coming != null && !waited
     val announced = starting?.takeIf { cards.isEmpty() }
     // An agent says it works, unless something waits or a card still says "Allowed": never both.
     val since = (session.state as? SessionState.Working)?.since?.takeIf { session.isAgent && cards.isEmpty() }
@@ -262,6 +263,7 @@ fun ConversationPane(
                     working = session.working && session.isAgent,
                     canQueue = session.canQueue,
                     ready = !held,
+                    coming = coming,
                 )
             }
         }

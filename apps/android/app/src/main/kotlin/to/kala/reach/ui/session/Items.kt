@@ -48,6 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -289,15 +290,18 @@ private fun Held(model: AppModel, store: ConversationStore, item: String, text: 
     val delete = stringResource(R.string.delete_this_message)
     Column(Modifier.fillMaxWidth().testTag("held-$item"), horizontalAlignment = Alignment.End) {
         Said(model, store.ref, text, files, stringResource(R.string.not_sent))
-        Row {
-            TextAction(
-                stringResource(R.string.delete), { press("held/delete") },
-                Modifier.semantics { contentDescription = delete }, color = kala.inkSecond, enabled = ready,
-            )
-            TextAction(
-                stringResource(R.string.send), { press("held/send") },
-                Modifier.semantics { contentDescription = send }, enabled = ready,
-            )
+        // By the program in front: a button that is being touched is for that one.
+        key(store.session?.front) {
+            Row {
+                TextAction(
+                    stringResource(R.string.delete), { press("held/delete") },
+                    Modifier.semantics { contentDescription = delete }, color = kala.inkSecond, enabled = ready,
+                )
+                TextAction(
+                    stringResource(R.string.send), { press("held/send") },
+                    Modifier.semantics { contentDescription = send }, enabled = ready,
+                )
+            }
         }
     }
 }
@@ -351,9 +355,12 @@ fun SendingView(store: ConversationStore, sending: Sending) {
             }
         } else if (failed != null) {
             Text(failed.text, style = Type.footnote, color = p.danger, textAlign = TextAlign.End)
-            Row {
-                TextAction(stringResource(R.string.delete), { store.cancel(sending.id) }, color = p.inkSecond)
-                TextAction(stringResource(R.string.send_again), { store.retry(sending.id) })
+            val front = store.session?.front
+            key(front) {
+                Row {
+                    TextAction(stringResource(R.string.delete), { store.cancel(sending.id) }, color = p.inkSecond)
+                    TextAction(stringResource(R.string.send_again), { front?.let { store.retry(sending.id, it) } })
+                }
             }
         }
     }

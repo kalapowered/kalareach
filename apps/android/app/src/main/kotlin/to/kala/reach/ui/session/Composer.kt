@@ -48,6 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -146,15 +147,23 @@ fun Composer(
     ready: Boolean = true,
     /** The program's screen isn't there to be seen. Words are tied to it, and only sending waits. */
     waiting: Boolean = false,
+    /** The program that was started and isn't in front yet: what is typed now is for it. */
+    coming: String? = null,
     problem: (String) -> Unit,
 ) {
     val open = ready && !waiting
     val p = kala
     val context = LocalContext.current
-    val field = rememberSaveable(store.ref, saver = SavedText) { TextFieldState(store.draft) }
+    val written = rememberSaveable(store.ref, saver = saver(store)) { Written(TextFieldState(store.draft)) }
+    val field = written.field
+    // A store that is new, after the system ended the app, has what was kept before anything else
+    // writes to it: a photo that the camera brings back must not take an old one's name.
+    val gone = stringResource(R.string.file_attach_again)
+    remember(store) { store.restore(field.text.toString(), written.meant, written.awaited, written.names, gone) }
     Sync(store, field)
-    LaunchedEffect(store, store.draft.isEmpty(), store.files.isEmpty(), ready, store.session?.isAgent) {
-        store.noteDraft(ready)
+    val session = store.session
+    LaunchedEffect(store, store.draft.isEmpty(), store.files.isEmpty(), ready, coming, session?.app, session?.isAgent) {
+        store.noteDraft(ready, coming)
     }
     Column(Modifier.fillMaxWidth()) {
         Attachments(store)
@@ -234,13 +243,29 @@ fun Composer(
     }
 }
 
+/** The field, with what else was kept of the draft: the program it is for and its files' names. */
+private class Written(
+    val field: TextFieldState,
+    val meant: ULong? = null,
+    val awaited: String? = null,
+    val names: List<String> = emptyList(),
+)
+
 /**
- * The field's text, kept through the end of the process unless it is so long that the system, which
- * has to keep it, would end the app instead.
+ * The draft, kept through the end of the process unless it is so long that the system, which has to
+ * keep it, would end the app instead.
  */
-private val SavedText = Saver<TextFieldState, Any>(
-    save = { if (it.text.length <= SAVED) with(TextFieldState.Saver) { save(it) } else null },
-    restore = { TextFieldState.Saver.restore(it) },
+private fun saver(store: ConversationStore) = Saver<Written, Any>(
+    save = { written ->
+        if (written.field.text.length > SAVED) return@Saver null
+        val text = with(TextFieldState.Saver) { save(written.field) }
+        arrayListOf(text, store.meant?.toLong(), store.awaited, ArrayList(store.files.map { it.name }))
+    },
+    restore = { saved ->
+        val (text, meant, awaited, names) = saved as List<*>
+        val field = TextFieldState.Saver.restore(text!!) ?: TextFieldState()
+        Written(field, (meant as Long?)?.toULong(), awaited as String?, (names as List<*>).map { it as String })
+    },
 )
 
 private const val SAVED = 20_000
@@ -248,10 +273,6 @@ private const val SAVED = 20_000
 /** Keeps the field and the draft the same: the draft outlives the screen. */
 @Composable
 private fun Sync(store: ConversationStore, field: TextFieldState) {
-    // A field that the system brought back after ending the app has what a new store doesn't.
-    LaunchedEffect(store, field) {
-        if (store.draft.isEmpty() && field.text.isNotEmpty()) store.draft = field.text.toString()
-    }
     LaunchedEffect(store, field) {
         snapshotFlow { field.text.toString() }.drop(1).collect { if (it != store.draft) store.draft = it }
     }

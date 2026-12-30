@@ -56,6 +56,7 @@
     <string name="computer_shows_code">To show a code, type kr pair on your computer.</string>
     <string name="connecting">Connecting</string>
     <string name="file_unreadable">This file couldn’t be read.</string>
+    <string name="file_attach_again">Attach it again.</string>
     <string name="connecting_session">Connecting…</string>
     <string name="connecting_terminal">Connecting to the terminal</string>
     <string name="connects_by_itself">It connects by itself after the eighth.</string>

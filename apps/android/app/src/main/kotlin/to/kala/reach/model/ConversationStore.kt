@@ -25,6 +25,12 @@ import uniffi.kr_wire.When
 import java.io.File
 import java.util.UUID
 
+/**
+ * The number of no program. Words typed while a program was on its way are for it: should it never
+ * come, the computer refuses them as sent to another one, and they don't go to the shell unasked.
+ */
+private const val COMING: ULong = 0uL
+
 /** A file on its way to the machine, or there already, and named in the message as [name]. */
 data class PendingFile(val key: String, val name: String, val local: File?, val state: State) {
     sealed interface State {
@@ -98,16 +104,55 @@ class ConversationStore(
     var front: ULong? = session?.front
 
     /** The program that the draft was begun over: it goes there, also once that one has left. */
-    private var begunOver: ULong? = null
+    var meant: ULong? = null
+        private set
+
+    /** The program that was on its way when the draft was begun. */
+    var awaited: String? = null
+        private set
 
     /**
-     * Notes what a draft is written over. While a program that was started isn't [ready] in front,
-     * the draft is for that one and nothing is noted yet.
+     * Notes what a draft is written over. While a program that was started isn't in front yet,
+     * [coming] names it, and the draft is for that one and nothing that runs on the way there.
      */
-    fun noteDraft(ready: Boolean) {
+    fun noteDraft(ready: Boolean, coming: String?) {
         // A file that waits in the bar for its name pins no program.
-        if (draft.isEmpty() && (files.isEmpty() || !takesUnnamed)) begunOver = null
-        else if (begunOver == null && (ready || session?.isAgent == true)) begunOver = front
+        if (draft.isEmpty() && (files.isEmpty() || !takesUnnamed)) {
+            meant = null
+        } else if (meant == null) {
+            if (coming != null) {
+                meant = COMING
+                awaited = coming
+            } else if (ready || session?.isAgent == true) {
+                meant = front
+            }
+        } else if (meant == COMING && hasCome()) {
+            // The front of what was just judged: the list may be a step behind the conversation.
+            meant = session?.front ?: front
+        }
+    }
+
+    /** That program itself is in front. An alias is known only by the agent that it runs. */
+    private fun hasCome(): Boolean {
+        val session = session ?: return false
+        val app = awaited
+        return if (app == null || app.startsWith("alias/")) session.isAgent else session.app == app
+    }
+
+    /** What the system kept of a draft while the app was gone. Its files didn't outlive the app. */
+    /** No field has had this store yet: only then does what the system kept belong in it. */
+    private var fresh = true
+
+    fun restore(text: String, over: ULong?, app: String?, names: List<String>, gone: String) {
+        if (!fresh) return
+        fresh = false
+        if (draft.isNotEmpty() || files.isNotEmpty()) return
+        draft = text
+        meant = over
+        awaited = null
+        for (name in names) {
+            files.add(PendingFile(UUID.randomUUID().toString(), name, null, PendingFile.State.Failed(gone)))
+        }
     }
 
     /**
@@ -123,6 +168,8 @@ class ConversationStore(
         stop()
         ended = false
         handle = core.watchConversation(ref.machine, ref.session, ConversationRelay(::take))
+        // A picture from before may be of a program that has left. The core sends what is there now.
+        screen = null
     }
 
     fun hide() {
@@ -194,8 +241,8 @@ class ConversationStore(
         handle?.seen()
     }
 
-    fun retry(id: String) {
-        val front = front ?: return
+    /** [front] is the program that was in front when the button was touched. */
+    fun retry(id: String, front: ULong) {
         handle?.retry(id, front)
     }
 
@@ -278,6 +325,9 @@ class ConversationStore(
 
     val uploading get() = files.any { it.state is PendingFile.State.Uploading }
 
+    /** Something of the person's that hasn't arrived, and would go with the session. */
+    val unsent get() = draft.isNotBlank() || files.isNotEmpty() || sending.isNotEmpty()
+
     /** How many of the chosen files have no name yet, so that a message can't leave without them. */
     var naming by mutableIntStateOf(0)
 
@@ -311,9 +361,9 @@ class ConversationStore(
      * made seeing what is there now.
      */
     fun send(how: When): Boolean {
-        val front = begunOver ?: front ?: return false
+        val front = meant ?: front ?: return false
         if (!canSend) return false
-        begunOver = null
+        meant = null
         val gone = files.filter(::goes)
         val attached = gone.map { (it.state as PendingFile.State.Ready).attachment }
         val text = if (asTyped) draft else draft.trim()
