@@ -190,7 +190,11 @@ async fn compare(link: &Link, connection: &Connection, mut stream: Stream, first
                      and type kr sign-out."
                 }
                 JoinError::Declined => "The phone showed other digits, or was told no.",
-                _ => "The phone stopped answering, so it wasn't added.",
+                _ => {
+                    "The phone stopped answering, so it wasn't added. If your phone showed \
+                     no number, somebody else asked: change your email password and type kr \
+                     sign-out."
+                }
             };
             let _ = news.send(PairNews::Failed { text: text.to_owned() }).await;
             return;
