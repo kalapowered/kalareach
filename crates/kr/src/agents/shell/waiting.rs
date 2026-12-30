@@ -279,7 +279,7 @@ impl Shell {
             Told::Left if answered => Told::Read { late: false },
             _ if offered.ran => Told::Read { late: false },
             // It asked for one key and has it: only the Enter was left, or the rest of "yes".
-            Told::Part if offered.reader.may_ask && !offered.typed.contains('\n') => {
+            Told::Part if offered.reader.may_ask && is_one_key(&offered.typed) => {
                 Told::Read { late: false }
             }
             told => told,
@@ -498,6 +498,12 @@ fn show(cx: &Cx, line: &Line) {
     let message = Queued { conversation: SHELL_LINES.to_owned(), text, files, send };
     cx.put(line.id.clone(), message.row(true, false));
     cx.queue(&line.id, message);
+}
+
+/// All that a question for one key takes from this answer is its first letter.
+fn is_one_key(answer: &str) -> bool {
+    answer.chars().count() == 1
+        || ["yes", "no"].iter().any(|word| answer.eq_ignore_ascii_case(word))
 }
 
 /// Only the person sends this line now, and what came after it, which may count on it: `rm` behind
