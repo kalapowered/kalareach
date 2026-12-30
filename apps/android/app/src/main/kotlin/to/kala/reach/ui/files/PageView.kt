@@ -9,17 +9,29 @@ package to.kala.reach.ui.files
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Color
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.viewinterop.AndroidView
 import java.io.ByteArrayInputStream
+import to.kala.reach.R
+import to.kala.reach.design.Type
 
 private val OUTSIDE = setOf("http", "https", "mailto")
 /** What the page brings with it. */
@@ -77,6 +89,14 @@ internal fun shut(html: String): String {
 
 @Composable
 fun PageView(html: String) {
+    // The page's process was stopped, as to free memory. Left alone, the system ends the app with it.
+    var lost by remember(html) { mutableStateOf(false) }
+    if (lost) {
+        Box(Modifier.fillMaxSize(), Alignment.Center) {
+            Text(stringResource(R.string.page_not_shown), style = Type.body, textAlign = TextAlign.Center)
+        }
+        return
+    }
     AndroidView(
         factory = { context ->
             WebView(context).apply {
@@ -102,6 +122,11 @@ fun PageView(html: String) {
                             } catch (_: ActivityNotFoundException) {
                             }
                         }
+                        return true
+                    }
+
+                    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                        lost = true
                         return true
                     }
 
