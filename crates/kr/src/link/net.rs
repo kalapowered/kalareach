@@ -20,8 +20,14 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{Notify, watch};
 use tokio::task::{AbortHandle, JoinSet};
-use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
+use tokio::time::{sleep, sleep_until, timeout};
 
+/// How often the endpoint is looked at while something is under way or wrong with it.
+const WRONG: Duration = Duration::from_secs(1);
+/// And while nothing is: seldom, so that a computer where nothing happens isn't woken every
+/// second. What changes with the relay, and a code for pairing, are heard of at once. A sleep
+/// that the relay doesn't tell of is noticed this much later: the timer stands still with it.
+const WELL: Duration = Duration::from_secs(5);
 /// How long a computer must have slept before its connections are surely dead.
 const ASLEEP: Duration = Duration::from_secs(20);
 /// How long the relay may be out of reach before a fresh start is worth trying.
@@ -261,8 +267,8 @@ async fn stale(
     relays: &mut Relays,
     tried: &mut Option<Instant>,
 ) -> bool {
-    let mut tick = interval(Duration::from_secs(1));
-    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut home = endpoint.home_relay_status();
+    let mut due = Instant::now();
     let (mut mono, mut wall) = (Instant::now(), SystemTime::now());
     let mut down: Option<Instant> = None;
     let mut used = Instant::now();
@@ -272,7 +278,9 @@ async fn stale(
     let mut gone = link.inner.net.gone.subscribe();
     loop {
         tokio::select! {
-            _ = tick.tick() => {}
+            () = sleep_until(due.into()) => {}
+            Ok(_) = home.updated() => {}
+            () = link.inner.net.wanted.notified() => {}
             Ok(()) = gone.changed() => {
                 let lost = gone.borrow_and_update().clone();
                 if let Some((lost, next)) = lost
@@ -286,6 +294,7 @@ async fn stale(
         // The monotonic clock stands still while the computer sleeps, the wall clock doesn't.
         let slept = wall.elapsed().unwrap_or_default().saturating_sub(mono.elapsed());
         (mono, wall) = (Instant::now(), SystemTime::now());
+        due = mono + WRONG;
         if wanted(link) {
             used = Instant::now();
         } else if used.elapsed() >= IDLE {
@@ -297,7 +306,8 @@ async fn stale(
             return false;
         }
         // A new endpoint would cut off a phone that is being paired or joined.
-        if link.inner.pairing.is_open() || link.inner.account.is_busy() {
+        let busy = link.inner.pairing.is_open() || link.inner.account.is_busy();
+        if busy {
             looked = Instant::now();
         }
         // Looked at again soon while the answer is awaited or in doubt, seldom once it is yes.
@@ -322,8 +332,14 @@ async fn stale(
             (down, patience) = (None, FIRST);
         }
         let here = relays.current();
-        let status = endpoint.home_relay_status().get();
-        if status.iter().any(|status| status.url() == here && status.is_connected()) {
+        if home.get().iter().any(|status| status.url() == here && status.is_connected()) {
+            if !busy && refused.is_none() && relays.on_first() {
+                due = mono + WELL;
+                // A Mac is asked about its network soon after a phone is paired.
+                if !*direct && !link.inner.phones.is_empty() {
+                    due = due.min(looked + REFUSED);
+                }
+            }
             (down, *tried) = (None, None);
             *link.inner.net.lost() = None;
             patience = DOWN;

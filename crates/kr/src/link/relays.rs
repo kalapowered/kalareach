@@ -36,6 +36,10 @@ impl Relays {
         &self.all[self.at]
     }
 
+    pub(super) fn on_first(&self) -> bool {
+        self.at == 0
+    }
+
     /// A new endpoint starts on the first relay. This puts it where the last one was.
     pub(super) async fn keep_to(&mut self, endpoint: &Endpoint) {
         // What was asked about before the computer slept or changed networks is not acted on.
