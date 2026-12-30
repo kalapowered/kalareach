@@ -239,10 +239,11 @@ private fun keyElsewhere(id: String, editing: Boolean): Boolean {
 }
 
 /**
- * The program's lines with their numbers; the cursor's line is tinted and the cursor shown. A tap
- * puts the cursor there, or opens the web address under the finger. A long press picks the cursor
- * up to be dragged, and pulling past either end scrolls the program. In a file that is being edited
- * a tap on an address puts the cursor there too.
+ * The program's lines; the cursor's line is tinted and the cursor shown. They have no numbers: which
+ * line of a longer file the first one is, only the program knows. A tap puts the cursor there, or
+ * opens the web address under the finger. A long press picks the cursor up to be dragged, and
+ * pulling past either end scrolls the program. In a file that is being edited a tap on an address
+ * puts the cursor there too.
  */
 @Composable
 private fun Rows(
@@ -380,37 +381,33 @@ private fun Rows(
             screen.rows.take(last + 1).forEachIndexed { row, raw ->
                 val cursor = screen.cursor?.takeIf { it.row.toInt() == row }
                 val place = Modifier.onPlaced { if (cursor != null) cursorTop = it.positionInParent().y.toInt() }
-                Row(Modifier.fillMaxWidth().background(if (cursor != null) p.sageTint else p.ground).then(place)) {
-                    Text(
-                        "${row + 1}", Modifier.widthIn(min = 40.dp).padding(end = 8.dp), style = Type.monoSmall,
-                        color = p.inkSecond, textAlign = TextAlign.End,
-                    )
-                    val styled = ansi(raw, p.dark, p.ink, p.ground)
-                    val links = found[row]
-                    lines.links[row] = links
-                    val open = stringResource(R.string.open)
-                    val text = buildAnnotatedString {
-                        append(styled)
-                        links.forEach { (at, _) ->
-                            addStyle(SpanStyle(textDecoration = TextDecoration.Underline), at.first, at.last + 1)
-                        }
-                        if (cursor != null) {
-                            val at = offsetOf(styled.text, cursor.col.toInt())
-                            while (length < at + 1) append(' ')
-                            val end = at + Character.charCount(Character.codePointAt(toAnnotatedString(), at))
-                            addStyle(SpanStyle(background = p.sageText, color = p.ground), at, end)
-                        }
+                val styled = ansi(raw, p.dark, p.ink, p.ground)
+                val links = found[row]
+                lines.links[row] = links
+                val open = stringResource(R.string.open)
+                val text = buildAnnotatedString {
+                    append(styled)
+                    links.forEach { (at, _) ->
+                        addStyle(SpanStyle(textDecoration = TextDecoration.Underline), at.first, at.last + 1)
                     }
-                    Text(
-                        text,
-                        Modifier.weight(1f).heightIn(min = 20.dp).onPlaced { lines.places[row] = it }.semantics {
+                    if (cursor != null) {
+                        val at = offsetOf(styled.text, cursor.col.toInt())
+                        while (length < at + 1) append(' ')
+                        val end = at + Character.charCount(Character.codePointAt(toAnnotatedString(), at))
+                        addStyle(SpanStyle(background = p.sageText, color = p.ground), at, end)
+                    }
+                }
+                Text(
+                    text,
+                    Modifier.fillMaxWidth().background(if (cursor != null) p.sageTint else p.ground).then(place)
+                        .padding(horizontal = Space.s).heightIn(min = 20.dp).onPlaced { lines.places[row] = it }
+                        .semantics {
                             customActions = links.map { (_, address) ->
                                 CustomAccessibilityAction("$open $address") { openLink(model, store.ref, address); true }
                             }
                         },
-                        style = Type.mono, softWrap = false, maxLines = 1, onTextLayout = { lines.layouts[row] = it },
-                    )
-                }
+                    style = Type.mono, softWrap = false, maxLines = 1, onTextLayout = { lines.layouts[row] = it },
+                )
             }
         }
     }
