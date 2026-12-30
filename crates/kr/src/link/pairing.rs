@@ -101,6 +101,9 @@ pub struct Pairing {
     open: AtomicUsize,
     /// Which `kr pair` is which.
     number: AtomicU64,
+    /// Held while a code is given to our server and shown. The server keeps the last code that it got,
+    /// so an older `kr pair` that took over late would show one that is not there.
+    announcing: tokio::sync::Mutex<()>,
     /// The connections that haven't said which code they are for, oldest first.
     unnamed: Mutex<VecDeque<Connection>>,
     /// The `kr pair` that may still compare digits with a phone, once: where its news goes, and
@@ -236,6 +239,7 @@ pub async fn show(link: Link, news: mpsc::Sender<PairNews>, answers: mpsc::Recei
 async fn codes(link: &Link, news: mpsc::Sender<PairNews>) {
     let pairing = &link.inner.pairing;
     let number = pairing.number.fetch_add(1, Ordering::Relaxed) + 1;
+    let newer = || pairing.number.load(Ordering::Relaxed) != number;
     let mut troubled = false;
     let mut used_up = 0;
     loop {
@@ -248,6 +252,11 @@ async fn codes(link: &Link, news: mpsc::Sender<PairNews>) {
         let Some(intro) = intro else { return };
         let offer = Arc::new(Offer::new(link.inner.key.public()));
         let label = offer.code().label().to_owned();
+        let turn = pairing.announcing.lock().await;
+        if newer() {
+            drop(turn);
+            return another(&news).await;
+        }
         match intro.announce(&link.inner.key, &label, LIVES).await {
             Ok(()) => troubled = false,
             Err(error) => {
@@ -257,6 +266,7 @@ async fn codes(link: &Link, news: mpsc::Sender<PairNews>) {
                     let text = "Can't get a code yet. Trying again.".to_owned();
                     let _ = news.send(PairNews::Trouble { text }).await;
                 }
+                drop(turn);
                 tokio::select! {
                     () = sleep(Duration::from_secs(3)) => continue,
                     () = news.closed() => return,
@@ -269,6 +279,7 @@ async fn codes(link: &Link, news: mpsc::Sender<PairNews>) {
         if let Some(before) = before {
             before.offer.end();
         }
+        drop(turn);
         // Before the new phone can get in and pass on what it removed.
         let before = link.inner.phones.names();
         let lately = link.inner.phones.left_lately();
@@ -304,7 +315,6 @@ async fn codes(link: &Link, news: mpsc::Sender<PairNews>) {
         offer.end();
         // Its label stays on the server for five minutes otherwise.
         let _ = timeout(Duration::from_secs(5), intro.withdraw(&link.inner.key, &label)).await;
-        let newer = || pairing.number.load(Ordering::Relaxed) != number;
         match ending {
             Ending::Paired(_) | Ending::Closed => return,
             _ if newer() => return another(&news).await,
