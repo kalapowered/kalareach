@@ -274,6 +274,10 @@ fn more_than_it_can_take_before_its_start_is_told_to_the_host() {
     let (kept, folder) = (Arc::<Kept>::default(), folder("early-much"));
     let start = kept.saved.lock().unwrap();
     let plugin = Plugin::early("much", code(), limits(), may(&folder), kept.clone(), folder);
+    // Too much before the host is even asked costs it no life.
+    while kept.starts.load(Relaxed) == 0 {
+        std::thread::sleep(Duration::from_millis(1));
+    }
     for _ in 0..80 {
         plugin.fault("saved", &vec![0; 1 << 20]);
     }

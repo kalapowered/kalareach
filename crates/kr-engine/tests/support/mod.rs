@@ -63,7 +63,8 @@ pub struct Kept {
     pub asked: Mutex<Vec<Asked>>,
     /// What person 1 wished for is over.
     pub over: AtomicBool,
-    starts: AtomicU32,
+    /// How often the host was asked for a start.
+    pub starts: AtomicU32,
 }
 
 struct Notes {
