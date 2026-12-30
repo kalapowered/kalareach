@@ -53,6 +53,7 @@ from person import (
 FIRST, LAST, STEP = (int(word) for word in [*sys.argv[1:3], *(sys.argv[3:4] or ["1"])])
 # How long a phone stays with what it has sent, in seconds.
 STAYS = "10"
+STILL = "the phone still sends it"
 
 
 def kill_at(write_):
@@ -98,7 +99,7 @@ class Handover:
             if "error" in one or "Failure" in str(one.get("unsent")):
                 return f"the phone: {str(one.get('error') or one['unsent'])[-120:]}"
             if "unsent" in one:
-                return "the phone still sends it"
+                return STILL
         for row in self.of.rows():
             if row["is"] == "said" and f"echo {number} " in row["text"]:
                 if row["held"]:
@@ -239,7 +240,10 @@ def round_(number, version):
             wrong.append(f"{each.name} ran {ran} times")
         elif not ran and not told:
             wrong.append(f"{each.name} was lost without a word: {each.said} {each.of.rows()[-3:]}")
-        elif ran and told and told != "still asks" and "may not have" not in told:
+        elif not ran and "doesn't wait" in told and each.of.asks():
+            wrong.append(f"{each.name} still asks, and yet: {told}")
+        # A phone that has gone without the word back hears it with its next connection.
+        elif ran and told and told not in ("still asks", STILL) and "may not have" not in told:
             wrong.append(f"{each.name} ran, and yet: {told}")
     when = f"at write {number} of a thread, after {len(writes())} in all" if early else "after 5 s"
     expect(f"killed {when}: once, but {not_run}" if not_run else f"killed {when}: each once", not wrong,
