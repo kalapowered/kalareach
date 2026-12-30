@@ -2005,10 +2005,16 @@ impl Task {
                 at.elapsed() < ON_THE_WAY && (started..=self.number).contains(&front)
             });
         if !stops_line && !for_line && !current && !on_the_way {
-            let _ = done.send(agents::no(
-                Why::NotNow,
-                "The program changed before this arrived, so nothing was done.",
-            ));
+            let mut why = "The program changed before this arrived, so nothing was done.";
+            // Stop comes too late for its command, but it means what waits for that to end too.
+            let waits =
+                matches!(&self.shell, Front::Shell(shell) if shell.waits_for_prompt(&self.cx));
+            if ctrl_c && waits {
+                self.shell.hold_waiting(&self.cx);
+                why = "That command had already ended. The lines that waited are not sent. Tap \
+                       Send under one to run it.";
+            }
+            let _ = done.send(agents::no(Why::NotNow, why));
             return;
         }
         // Words for a Codex that this session is starting and that nothing reads yet: typed now

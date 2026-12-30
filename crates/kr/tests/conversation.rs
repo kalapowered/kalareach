@@ -2181,3 +2181,35 @@ async fn what_was_sent_before_a_stop_does_not_run_after_it() {
     let work = machine.home.join("work");
     assert!(!work.join("late").exists() && !work.join("later").exists());
 }
+
+/// Stop is tapped as a command ends by itself and the first line that waited begins. It is too late
+/// for the one and not meant for the other, but nothing more starts by itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_that_comes_too_late_holds_what_waits() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.start_program("sleep 3").await;
+    let seen = shell.now().front;
+    shell.say("sleep 2; echo two", Vec::new());
+    shell.say("touch three", Vec::new());
+    let row = || {
+        shell.items().into_iter().find_map(|item| match item.what {
+            What::Said { text, queued, held, .. } if text == "touch three" => Some((queued, held)),
+            _ => None,
+        })
+    };
+    wait("it waits", || row().filter(|(queued, _)| *queued)).await;
+    wait("the next one", || (shell.now().line == "sleep 2; echo two").then_some(())).await;
+    let (machine_id, session) = (shell.machine.clone(), shell.session.clone());
+    let stop = shell.core.run(machine_id, session, seen, "shell/stop".into(), None).await;
+    let why = format!("{:?}", stop.expect_err("it had ended"));
+    assert!(why.contains("already ended"), "{why}");
+    wait("held", || row().filter(|(_, held)| *held)).await;
+    let done = shell.done("sleep 2; echo two").await;
+    assert_eq!((done.state, done.output.trim()), (RunState::Good, "two"));
+    shell.over("sleep 2; echo two").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!machine.home.join("work/three").exists(), "a held line ran");
+}
