@@ -51,6 +51,9 @@ pub async fn message(
         return Ok(Said::Held);
     }
     let rows = screen.rows();
+    if screen::command_prompt(&rows) {
+        return Ok(Said::Occupied);
+    }
     let mut there = screen::prompt(&rows);
     let ours = lock(&screen.last).clone();
     // Claude Code puts a message back into its prompt when a hook of the person's blocks it, and
@@ -132,7 +135,10 @@ pub async fn message(
         return Ok(Said::Kept);
     }
     let entered = screen::prompt(&rows).filter(|_| held(&rows));
-    lock(&screen.last).clone_from(&entered);
+    // What was put aside comes back once the message is taken, and can look just like it: then
+    // only the notice that goes with it says so, and nothing in the prompt is this message.
+    let marked = aside && stashed(&rows);
+    lock(&screen.last).clone_from(if aside { &None } else { &entered });
     if !screen.type_in(cx, b"\r").await? {
         return Ok(Said::Cut);
     }
@@ -143,7 +149,7 @@ pub async fn message(
             Some(entered) => screen::prompt(rows).as_ref() != Some(entered),
             None => !held(rows),
         };
-        gone || !system::alive(screen.program)
+        gone || marked && !stashed(rows) || !system::alive(screen.program)
     };
     let mut taken = until(screen, TAKE, sent).await;
     // Once more, if the prompt is still exactly that: no dialog is in front then.
@@ -239,13 +245,23 @@ fn footer(rows: &[String]) -> String {
     rows[below..].concat().split_whitespace().collect()
 }
 
-/// Whether Claude Code holds a draft that somebody put aside: it says so below its prompt.
+/// Whether Claude Code holds a draft that somebody put aside. It says so below its prompt, or,
+/// where other notices are there, on the row above it.
 pub(super) fn stashed(rows: &[String]) -> bool {
-    footer(rows).contains("draftstashed")
+    let above = rows
+        .iter()
+        .rev()
+        .skip_while(|row| !row.trim_start().starts_with("────"))
+        .skip(1)
+        .skip_while(|row| !row.trim_start().starts_with("────"))
+        .skip(1)
+        .find(|row| !row.trim().is_empty());
+    let above = above.is_some_and(|row| row.trim_end().ends_with("draft stashed"));
+    above || footer(rows).contains("draftstashed")
 }
 
 /// Whether the footer says that a turn runs.
-pub(super) fn turns(rows: &[String]) -> bool {
+fn turns(rows: &[String]) -> bool {
     footer(rows).contains("esctointerrupt")
 }
 
@@ -315,6 +331,10 @@ mod tests {
         // Only the footer says it, not what the conversation shows above the prompt.
         assert!(!turns(&rows("  manual mode on")));
         assert!(stashed(&rows("  ? for shortcuts      draft stashed ")));
+        assert!(!stashed(&rows("  ? for shortcuts")));
+        let mut above = rows("  ? for shortcuts");
+        above[0] = "              \u{25d0} medium \u{b7} /effort \u{b7} draft stashed".to_owned();
+        assert!(stashed(&above));
         assert!(pasted_in(&screen::prompt(&rows("")).unwrap()));
     }
 }

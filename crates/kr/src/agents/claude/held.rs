@@ -157,20 +157,8 @@ impl Follow {
     /// The stop button.
     pub(super) fn stop(&mut self, done: Done) {
         // An app from before shows a held message as one that waits, with no way to send it.
-        self.press_esc(self.cx.shows_held(), done);
-    }
+        let holds = self.cx.shows_held();
 
-    /// A bare Esc from a phone. An app that sends that for Stop would start at once what waits, so
-    /// at the prompt of a turn that runs it is Stop.
-    pub(super) fn escape(&mut self, done: Done) {
-        // After a restart only the screen may say that a turn runs.
-        let rows = self.screen.rows();
-        let turn = (self.working.is_some() || say::turns(&rows)) && screen::input(&rows);
-        self.press_esc(turn && self.cx.shows_held(), done);
-    }
-
-    /// `holds`: what waits is kept back.
-    fn press_esc(&mut self, holds: bool, done: Done) {
         let (cx, screen, me) = (self.cx.clone(), self.screen.clone(), self.me.clone());
         let keyboard = Arc::clone(&self.keyboard);
         tokio::spawn(async move {

@@ -149,8 +149,8 @@ pub struct Waiting {
     pub coming: bool,
 }
 
-/// A message that waited comes again where it was taken, behind what was written meanwhile, and
-/// its row moves there.
+/// A message that waited comes again where it was taken, behind what was written meanwhile: it
+/// stands there alone, and the hub moves its row.
 fn taken_after_waiting(before: &Entry, now: &Entry) -> bool {
     matches!(before.what, What::Said { queued: true, .. })
         && matches!(now.what, What::Said { queued: false, .. })
@@ -175,8 +175,9 @@ pub struct Kept {
     effort: String,
     mode: String,
     bypass: bool,
-    /// Messages that were shown while they were written and aren't in the transcript yet.
-    unwritten: Vec<live::Message>,
+    /// Messages that were shown while they were written and aren't in the transcript yet. None
+    /// only in what a version from before this field kept.
+    unwritten: Option<Vec<live::Message>>,
 }
 
 /// A message that waits until Claude Code can take it.
@@ -392,7 +393,7 @@ impl Follow {
             Msg::Run { command, value, done } => {
                 self.command(&command, value.as_deref(), done);
             }
-            Msg::Escape { done } => self.escape(done),
+            Msg::Escape { done } => self.stop(done),
             Msg::Output { item, done } => {
                 let _ = done.send(self.output(&item));
             }
@@ -836,11 +837,12 @@ impl Follow {
             let what = What::Note { text: text.to_owned(), bad: false };
             self.cx.put(format!("switch:{}", now()), what);
         }
-        self.load(path.to_owned(), 0);
+        self.load(path.to_owned(), 0, false);
     }
 
     /// Reads a transcript from the start of its end. Lines before `shown` have their items already.
-    fn load(&mut self, path: PathBuf, shown: u64) {
+    /// `knows`: which messages weren't written down then is known.
+    fn load(&mut self, path: PathBuf, shown: u64, knows: bool) {
         let length = std::fs::metadata(&path).map_or(0, |file| file.len());
         // A conversation that is opened anew is read back until there is enough to scroll
         // through: pictures and large results make a few entries of many bytes.
@@ -855,7 +857,7 @@ impl Follow {
         };
         let mut entries = entries.split_off(entries.len().saturating_sub(HISTORY));
         self.path = Some(path);
-        self.keep_ids(&mut entries, shown);
+        self.keep_ids(&mut entries, shown > 0 && knows);
         // Read from the start, the conversation may be there already, or only its newest part: from
         // before a restart or an update. What is older than the first item that is there would be
         // added after the newest. After a restart the rest is read from where it was left, and all of
@@ -874,8 +876,8 @@ impl Follow {
     }
 
     /// Messages that were shown while they were written keep the id that they got then.
-    fn keep_ids(&mut self, entries: &mut [Entry], shown: u64) {
-        if shown > 0 {
+    fn keep_ids(&mut self, entries: &mut [Entry], restarted: bool) {
+        if restarted {
             // After a restart only those that weren't written down when the main process stopped:
             // an earlier reply may have had the same words.
             for entry in entries {
@@ -936,6 +938,10 @@ impl Follow {
                     {
                         entries[known] = entry;
                     } else {
+                        if let Some(waited) = places.get(&entry.id).copied() {
+                            entries.remove(waited);
+                            places.values_mut().filter(|at| **at > waited).for_each(|at| *at -= 1);
+                        }
                         places.insert(entry.id.clone(), entries.len());
                         entries.push(entry);
                     }
@@ -1054,7 +1060,7 @@ impl Follow {
             effort: self.effort.clone(),
             mode: self.mode.clone(),
             bypass: self.bypass,
-            unwritten: self.live.unwritten(),
+            unwritten: Some(self.live.unwritten()),
         };
         *self.kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = kept;
     }
@@ -1070,9 +1076,10 @@ impl Follow {
         self.effort = kept.effort;
         self.mode = kept.mode;
         self.bypass = kept.bypass;
-        self.live.restore(kept.unwritten);
+        let knows = kept.unwritten.is_some();
+        self.live.restore(kept.unwritten.unwrap_or_default());
         if let Some(path) = kept.transcript {
-            self.load(path, kept.read);
+            self.load(path, kept.read, knows);
             self.past = self.path.as_deref().map(past::conversations).unwrap_or_default();
             self.palette();
             // Until the next message no hook would say where it runs, and the buttons for the

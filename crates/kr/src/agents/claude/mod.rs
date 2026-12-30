@@ -169,7 +169,8 @@ impl Claude {
         }
     }
 
-    /// A bare Esc from a phone: the follower knows what it means now.
+    /// A bare Esc from a phone does what Stop does. Unlike that button it is also a key, such as
+    /// the one that leaves a list, so nothing refuses it.
     pub fn escape(&mut self, done: Done) {
         let sent = self.follower.mail.send(Msg::Escape { done });
         if let Err(mpsc::error::SendError(Msg::Escape { done })) = sent {

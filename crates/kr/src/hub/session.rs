@@ -1717,6 +1717,8 @@ impl Task {
             Act::MoveCursor { to } => module.move_cursor(&cx, &self.view, to).await,
             Act::Scroll { rows } => module.scroll(&cx, &self.view, rows).await,
             Act::Press { keys } => match module {
+                // An app without Claude Code's own Stop sends a bare Esc for it, which would
+                // start at once what waits.
                 Front::Claude(claude) if keys == ["esc"] => return claude.escape(done),
                 _ => self.press(&cx, &keys).await,
             },

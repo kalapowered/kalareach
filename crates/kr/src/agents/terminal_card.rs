@@ -325,7 +325,7 @@ fn picture(rows: &[String]) -> u64 {
             while still.get(end).is_some_and(char::is_ascii_digit) {
                 end += 1;
             }
-            let counts_down = still[..start].ends_with(&['i', 'n', ' '])
+            let counts_down = still[..start].ends_with(&[' ', 'i', 'n', ' '])
                 && matches!(still.get(end), Some('s' | 'm' | 'h'))
                 && still.get(end + 1).is_none_or(|c| !c.is_alphanumeric());
             if end > start && (spinning || counts_down) {
@@ -424,6 +424,7 @@ mod tests {
             ("Delete file-12? (y/n)", "Delete file-13? (y/n)"),
             ("Run: sleep 10s? (y/n)", "Run: sleep 90s? (y/n)"),
             ("Delete 5% of rows? (y/n)", "Delete 95% of rows? (y/n)"),
+            ("backup --retain 9h? (y/n)", "backup --retain 1h? (y/n)"),
         ] {
             assert_ne!(picture(&rows(one)), picture(&rows(other)), "{one}");
         }
