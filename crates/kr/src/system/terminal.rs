@@ -72,6 +72,18 @@ fn started_by() -> Option<&'static str> {
     None
 }
 
+/// A terminal inside another of KDE's programs. Dolphin types `cd` and a folder there while the
+/// process that it started is the one in front: in place of the shell, `kr` always is, whatever runs
+/// in the session. Kate and KDevelop are editors, whose terminals are left alone everywhere.
+pub fn in_a_panel() -> bool {
+    #[cfg(target_os = "linux")]
+    return super::linux::above()
+        .find(|program| !super::is_shell(program.trim_start_matches('-')))
+        .is_some_and(|program| ["dolphin", "kate", "kdevelop"].contains(&program.as_str()));
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
 /// What the terminal put in the environment.
 fn told_by() -> Option<&'static str> {
     let env = |name| std::env::var(name).unwrap_or_default();

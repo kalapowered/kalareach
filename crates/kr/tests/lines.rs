@@ -419,6 +419,15 @@ fn some_windows_are_left_alone(home: &Home, shell: &str) {
         no_session_stays(home, shell);
     }
     fs::remove_file(tty).unwrap();
+
+    // Dolphin tells by the process that it started whether something runs in its panel.
+    let mut panel = home.command("/bin/sh", shell);
+    panel.arg0("dolphin").args(["-c", "\"$0\" -i; exit $?", shell]);
+    let mut window = Window::spawn(panel);
+    window.expect("PS> ");
+    assert!(home.sessions().is_empty(), "{shell}: in Dolphin's panel");
+    window.line("exit");
+    window.closed();
 }
 
 /// A login over SSH says what already runs here, also while the window that started it is still

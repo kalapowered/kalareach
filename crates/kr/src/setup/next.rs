@@ -144,7 +144,9 @@ fn left_alone() -> bool {
     let Ok(terminal) = std::io::stdout().as_fd().try_clone_to_owned() else { return false };
     let mut list = std::process::Command::new("sh");
     list.arg(paths::root().join("shell/alone.sh")).stdin(terminal);
-    std::env::var_os("KR_OFF").is_some() || list.status().is_ok_and(|status| status.success())
+    std::env::var_os("KR_OFF").is_some()
+        || list.status().is_ok_and(|status| status.success())
+        || crate::system::in_a_panel()
 }
 
 /// The same as in `shell/scripts/join.ps1`.

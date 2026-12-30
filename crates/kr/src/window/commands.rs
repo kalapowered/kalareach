@@ -231,7 +231,8 @@ pub fn new(args: &[String]) -> ExitCode {
     }
     // The shell reads standard output: a name to open, "@" and a name where this terminal is the
     // window that a phone asked for, "-" for nothing to do, or else why not.
-    if inside() || more_rights_than_usual() || !console_to_show_it() {
+    if inside() || more_rights_than_usual() || !console_to_show_it() || crate::system::in_a_panel()
+    {
         println!("-");
         return ExitCode::SUCCESS;
     }

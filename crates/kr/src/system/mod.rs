@@ -48,8 +48,8 @@ pub use service::{
 #[cfg(windows)]
 pub use task::refresh as refresh_task;
 pub use terminal::{
-    can_open_windows, claim_window, expects_screen, forget_window, open_window, open_window_file,
-    opening_a_window, remember_terminal,
+    can_open_windows, claim_window, expects_screen, forget_window, in_a_panel, open_window,
+    open_window_file, opening_a_window, remember_terminal,
 };
 #[cfg(unix)]
 pub use unix::{
