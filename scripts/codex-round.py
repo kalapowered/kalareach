@@ -346,6 +346,7 @@ class Round:
     def __init__(self, main):
         self.main = main
         self.chosen = None
+        self.no_sandbox = False
 
     def session(self):
         listed = [entry["session"] for entry in self.main.status()["sessions"]]
@@ -866,12 +867,14 @@ def quit(r):
 
 
 def no_sandbox(r):
-    """Windows only: Codex's sandbox isn't set up for these settings, and the phone offers that."""
-    if not WINDOWS:
+    """Windows only: Codex's sandbox isn't set up for these settings, and the phone offers that,
+    until somebody says "Not now"."""
+    if not WINDOWS or r.no_sandbox:
         return
     ask = r.asked("question")
     assert ask["what"]["questions"][0]["id"] == "sandbox", ask
     r.answer(ask, {"is": "replies", "replies": [{"question": "sandbox", "choices": ["not-now"]}]})
+    r.no_sandbox = True
     r.no_asks()
 
 
