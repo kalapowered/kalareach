@@ -306,6 +306,17 @@ def talk(r):
     wait("the conversation at the desk", lambda: "PINEAPPLE" in screen(), 20)
 
 
+def thinks(r):
+    """An answer stands below the thinking that led to it. Some models' servers end the thinking
+    only after the answer, and those are the ones to run this with."""
+    before = len(r.items())
+    r.say("Explain in four sentences why the sea has tides. End with the word LEMON.")
+    r.wrote("LEMON", before)
+    r.idle()
+    rows = [item["is"] for item in r.items()[before:] if item["is"] in ("thought", "wrote")]
+    assert "thought" not in rows[rows.index("wrote"):], rows
+
+
 def told(r):
     """Our one instruction is there, the person's own AGENTS.md too, and the other way of asking is
     gone."""
@@ -730,7 +741,7 @@ def computer_restarts(r):
 
 
 STEPS = [
-    talk, told, phone_allows, phone_denies, desk_allows, desk_shell, question, own_words, files, made,
+    talk, thinks, told, phone_allows, phone_denies, desk_allows, desk_shell, question, own_words, files, made,
     queue, stop, held, interrupt_compact, model, dialog, restart_while_asked, new_and_resume, server_dies, quit, plain,
     left_from_phone, started_from_phone, killed, long_one, computer_restarts,
 ]

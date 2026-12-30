@@ -100,6 +100,9 @@ struct Follow {
     words: String,
     /// The text of the messages that are being written, by item id.
     texts: HashMap<String, String>,
+    /// The thinking of those messages, by item id. Some models' servers end it only after the
+    /// answer, and its row belongs above that.
+    thoughts: HashMap<String, String>,
     dirty: HashSet<String>,
     flush: Option<Instant>,
     calls: HashMap<String, Call>,
@@ -145,6 +148,7 @@ pub async fn follow(
         directory: String::new(),
         words: String::new(),
         texts: HashMap::new(),
+        thoughts: HashMap::new(),
         dirty: HashSet::new(),
         flush: None,
         calls: HashMap::new(),
@@ -436,6 +440,7 @@ impl Follow {
         self.title = info["title"].as_str().unwrap_or_default().to_owned();
         self.directory = info["location"]["directory"].as_str().unwrap_or_default().to_owned();
         self.texts.clear();
+        self.thoughts.clear();
         self.dirty.clear();
         self.calls.clear();
         self.making = None;
@@ -492,6 +497,7 @@ impl Follow {
         }
         // What is still being written is in what was read. Anything else has ended.
         self.texts.clear();
+        self.thoughts.clear();
         self.dirty.clear();
         let mut running_calls = HashSet::new();
         let mut listed = Vec::new();
@@ -578,13 +584,17 @@ impl Follow {
     /// Keeps what the live events of an unfinished message will add to.
     fn going_on(&mut self, message: &Value, running: &mut HashSet<String>) {
         let Some(message_id) = message["id"].as_str() else { return };
-        let mut texts = 0;
+        let (mut texts, mut thoughts) = (0, 0);
         for content in message["content"].as_array().into_iter().flatten() {
+            let text = || content["text"].as_str().unwrap_or_default().to_owned();
             match content["type"].as_str() {
                 Some("text") => {
-                    let text = content["text"].as_str().unwrap_or_default().to_owned();
-                    self.texts.insert(items::part(message_id, 't', texts), text);
+                    self.texts.insert(items::part(message_id, 't', texts), text());
                     texts += 1;
+                }
+                Some("reasoning") => {
+                    self.thoughts.insert(items::part(message_id, 'r', thoughts), text());
+                    thoughts += 1;
                 }
                 // "streaming" while the model still writes what the call gets.
                 Some("tool")
@@ -750,6 +760,7 @@ impl Follow {
                 }
             }
             "session.text.started" => {
+                self.show_thoughts();
                 self.texts.insert(items::part(message, 't', ordinal), String::new());
                 self.cx.line("Writing");
             }
@@ -774,11 +785,20 @@ impl Follow {
                     self.cx.put(id, What::Wrote { text: text.to_owned(), writing: false });
                 }
             }
-            "session.reasoning.ended" if !text.trim().is_empty() => {
+            "session.reasoning.delta" => {
                 let id = items::part(message, 'r', ordinal);
-                self.cx.put(id, What::Thought { text: text.to_owned() });
+                let delta = data["delta"].as_str().unwrap_or_default();
+                self.thoughts.entry(id).or_default().push_str(delta);
+            }
+            "session.reasoning.ended" => {
+                let id = items::part(message, 'r', ordinal);
+                self.thoughts.remove(&id);
+                if !text.trim().is_empty() {
+                    self.cx.put(id, What::Thought { text: text.to_owned() });
+                }
             }
             "session.tool.input.started" => {
+                self.show_thoughts();
                 let id = data["id"].as_str().unwrap_or_default();
                 let name = data["name"].as_str().unwrap_or_default().to_owned();
                 let call = Call {
@@ -877,10 +897,20 @@ impl Follow {
         }
     }
 
+    /// The thinking so far, before what follows it gets a row.
+    fn show_thoughts(&self) {
+        for (id, text) in &self.thoughts {
+            if !text.trim().is_empty() {
+                self.cx.put(id.clone(), What::Thought { text: text.clone() });
+            }
+        }
+    }
+
     /// Text that was cut off stays as far as it came.
     fn finish_texts(&mut self) {
         self.flush = None;
         self.dirty.clear();
+        self.thoughts.clear();
         for (id, text) in self.texts.drain() {
             if !text.trim().is_empty() {
                 self.cx.put(id, What::Wrote { text, writing: false });
