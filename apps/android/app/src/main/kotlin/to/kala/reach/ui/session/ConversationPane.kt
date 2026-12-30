@@ -48,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
@@ -101,6 +102,10 @@ fun ConversationPane(
     var unread by remember { mutableStateOf(false) }
     val cards = model.cards(store.ref)
     val inCard = cards.firstOrNull()?.id
+    // What was sent past the card and failed, or waits: it stands under the card, for with the keyboard up
+    // there is no room above it, and the words would be gone from the field without a trace.
+    val before = remember(inCard) { store.sending.mapTo(HashSet()) { it.id } }
+    val past = store.sending.lastOrNull { it.id !in before && (it.failed != null || it.waiting) }.takeIf { inCard != null }
     val carded = cards.mapTo(HashSet()) { it.ask.id }
     val (rows, asks) = remember(store.items, carded, session.isAgent) { oneRowEach(store.items, carded, session.isAgent) }
     // A program on its way. Not beside a card, which says already what it waits for.
@@ -199,7 +204,7 @@ fun ConversationPane(
                                 item("line-starting") { StartingLine(name, late) { model.wantTerminal = store.ref } }
                             }
                             since?.let { item("line-working") { WorkingLine(Words.name(res, session), it) } }
-                            items(store.sending.asReversed(), key = { "sending-${it.id}" }) { SendingView(store, it) }
+                            items(store.sending.asReversed() - setOfNotNull(past), key = { "sending-${it.id}" }) { SendingView(store, it) }
                             items(items, key = { it.id }, contentType = { it.what::class }) { item ->
                                 ItemView(model, store, item, shell, home, folders[item.id], asks[item.id])
                             }
@@ -227,8 +232,16 @@ fun ConversationPane(
             // A card taller than the room scrolls, so that the field below keeps its place. A new
             // question of a screen starts at its top again. A moved cursor keeps the place.
             val asked = (cards.firstOrNull()?.ask?.what as? AskWhat.InTerminal)?.let { it.text to it.keys }
-            Column(Modifier.verticalScroll(key(inCard, asked) { rememberScrollState() })) {
+            val down = key(inCard, asked) { rememberScrollState() }
+            LaunchedEffect(past?.id, past?.failed) {
+                if (past == null) return@LaunchedEffect
+                // Once it is laid out, and there is an end to go to.
+                withFrameNanos {}
+                if (reduced) down.scrollTo(down.maxValue) else down.animateScrollTo(down.maxValue)
+            }
+            Column(Modifier.verticalScroll(down)) {
                 cards.firstOrNull()?.let { AskCard(model, it, cards.size, Modifier.padding(bottom = Space.xs)) }
+                past?.let { SendingView(store, it) }
             }
         }
         ProblemLine(model)

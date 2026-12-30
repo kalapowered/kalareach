@@ -345,6 +345,11 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
         val listeners = { conversations["$machine/$session"].orEmpty() }
         val sending = Sending("s-${++made}", text, files, null, false)
         later { for (l in listeners()) l.sending(listOf(sending)) }
+        if (text.startsWith("refuse")) {
+            val no = uniffi.kr_wire.Failure(Why.NOT_NOW, "Nothing was sent, because the shell still has the line before this one.")
+            later(500) { for (l in listeners()) l.sending(listOf(sending.copy(failed = no))) }
+            return
+        }
         later(500) {
             for (l in listeners()) l.sending(emptyList())
             val card = cards.firstOrNull { it.machine.id == machine }

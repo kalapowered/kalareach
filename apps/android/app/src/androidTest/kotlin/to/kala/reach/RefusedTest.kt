@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+package to.kala.reach
+
+import android.content.Intent
+import android.os.ParcelFileDescriptor
+import android.view.View
+import android.view.WindowInsets
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Rule
+import org.junit.Test
+import to.kala.reach.fake.FakeCore
+import to.kala.reach.fake.FakeData
+import to.kala.reach.model.Go
+import to.kala.reach.model.Prefs
+import to.kala.reach.model.SessionRef
+
+/** A message that is refused while a question is open, on a made-up computer of the debug build. */
+@OptIn(ExperimentalTestApi::class)
+class RefusedTest {
+    @get:Rule val screen = createEmptyComposeRule()
+
+    private val app = ApplicationProvider.getApplicationContext<ReachApp>()
+
+    private fun shell(command: String): String {
+        val out = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
+        return ParcelFileDescriptor.AutoCloseInputStream(out).bufferedReader().use { it.readText().trim() }
+    }
+
+    @Test
+    fun aRefusedMessageIsInViewBesideTheCardWithTheKeyboardUp() {
+        Prefs(app).askedNotifications = true
+        val keyboard = shell("settings get secure show_ime_with_hard_keyboard")
+        shell("settings put secure show_ime_with_hard_keyboard 1")
+        ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java).putExtra("fake", "held")).use {
+            lateinit var core: FakeCore
+            lateinit var view: View
+            it.onActivity { activity ->
+                view = activity.window.decorView
+                val model = app.model(null)
+                core = (model.core as FakeCore).apply { asks(listOf(FakeData.plan())) }
+                model.go(Go.Open(SessionRef("studio", "claude")))
+            }
+            try {
+                screen.waitUntilAtLeastOneExists(hasTestTag("send"), 10_000)
+                screen.waitUntilAtLeastOneExists(hasContentDescription("Allow: ", substring = true), 10_000)
+                screen.onNode(hasSetTextAction()).performClick()
+                screen.waitUntil("the keyboard is up", 10_000) { view.rootWindowInsets.isVisible(WindowInsets.Type.ime()) }
+                screen.onNode(hasSetTextAction()).performTextInput("refuse this")
+                screen.onNode(hasTestTag("send")).performClick()
+
+                val why = hasText("Nothing was sent", substring = true)
+                screen.waitUntilAtLeastOneExists(why, 10_000)
+                screen.waitForIdle()
+                screen.onNode(why).assertIsDisplayed()
+                screen.onNode(hasText("Send again")).assertIsDisplayed()
+            } finally {
+                it.onActivity {
+                    core.asks(emptyList())
+                    app.model(null).go(Go.Home)
+                }
+                shell("settings put secure show_ime_with_hard_keyboard $keyboard")
+            }
+        }
+    }
+}
