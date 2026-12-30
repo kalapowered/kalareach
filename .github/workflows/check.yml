@@ -81,7 +81,11 @@ jobs:
       # start files of zsh and fish. Linux only: a Mac has zsh and pico, and on the Intel one Homebrew
       # builds the others from source, which takes many minutes.
       - if: matrix.tests && runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -qq -y fzf tmux alpine-pico zsh fish
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq -y fzf tmux alpine-pico zsh fish
+          # Everybody can write into some of zsh's folders on GitHub's machine. It asks about that.
+          zsh -c 'autoload -Uz compaudit && compaudit' | xargs -r sudo chmod go-w
       # Its first start on a new machine has taken longer than the tests wait for it.
       - if: matrix.do == 'test' && runner.os == 'Windows'
         shell: cmd
@@ -237,14 +241,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false, fetch-depth: 0 }
-      - run: scripts/check-headers.sh
-      - run: scripts/check-names.py
-      # The plugins will lie in a repository of their own. What the core needs of them comes out of
-      # their crates, never from a file in their folder.
-      - run: |
-          ! git grep -nE '\.\./plugins["/]' -- 'crates/*.rs' brand apps
-      # On main that is everything since the last run that wasn't dropped, which may be several
-      # pushes ago. Without one, or after a rewrite, it is the whole history.
+      # Before all other checks, so that a run which fails in one of those has still looked at these
+      # commits. On main they are all since the last run that got this far, which may be several pushes
+      # ago. Without one, or after a rewrite, it is the whole history.
       - name: Find the new commits
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
@@ -253,7 +252,7 @@ jobs:
           before=$BASE
           if [ -z "$before" ]; then
               before=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/check.yml/runs?branch=main&status=completed&per_page=100" \
-                  --jq '[.workflow_runs[] | select(.conclusion != "cancelled" and (.event == "push" or .event == "workflow_dispatch"))][0].head_sha // empty')
+                  --jq '[.workflow_runs[] | select((.conclusion == "success" or .conclusion == "failure") and (.event == "push" or .event == "workflow_dispatch"))][0].head_sha // empty')
           fi
           range=HEAD
           [ -n "$before" ] && git merge-base --is-ancestor "$before" HEAD 2>/dev/null && range="$before..HEAD"
@@ -269,6 +268,12 @@ jobs:
         run: |
           printf '%s' "$LIST" | base64 -d >"$RUNNER_TEMP/list"
           scripts/check-commits.py --words "$RUNNER_TEMP/list" --authors "$NEW"
+      - run: scripts/check-headers.sh
+      - run: scripts/check-names.py
+      # The plugins will lie in a repository of their own. What the core needs of them comes out of
+      # their crates, never from a file in their folder.
+      - run: |
+          ! git grep -nE '\.\./plugins["/]' -- 'crates/*.rs' brand apps
       - name: Get the tools, checked against their published sums
         run: |
           cd "$RUNNER_TEMP"
