@@ -28,16 +28,19 @@ struct DiffView: View {
     var body: some View {
         let lines = Self.parse(diff)
         VStack(alignment: .leading, spacing: 0) {
-            let shown = VStack(alignment: .leading, spacing: 0) {
-                ForEach(lines.prefix(most)) { row($0) }
-            }
-            .padding(.vertical, 6)
-            if wraps {
-                shown
+            let rows = ForEach(lines.prefix(most)) { row($0) }
+            // The card measures its few lines, which only an eager stack says rightly.
+            if wraps, most > Self.short {
+                // All of a long change is thousands of lines: built as they come into view.
+                LazyVStack(alignment: .leading, spacing: 0) { rows }.padding(.vertical, 6)
+            } else if wraps {
+                VStack(alignment: .leading, spacing: 0) { rows }.padding(.vertical, 6)
             } else {
                 ScrollView(.horizontal) {
                     // As wide as the longest line, so that every line's colour reaches the same place.
-                    shown.fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading, spacing: 0) { rows }
+                        .padding(.vertical, 6)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
                 .scrollIndicators(.hidden)
