@@ -329,7 +329,9 @@ impl Shared {
         let until = Instant::now() + within;
         let gone = || Trouble::unreachable(&self.model().name_of(machine));
         loop {
-            if let Some(connection) = connection.borrow_and_update().clone() {
+            // One that has closed stays here until its machine's task has seen it.
+            let now = connection.borrow_and_update().clone();
+            if let Some(connection) = now.filter(|now| now.close_reason().is_none()) {
                 return Ok(connection);
             }
             tokio::select! {
