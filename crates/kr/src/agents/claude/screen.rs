@@ -45,12 +45,12 @@ const DIALOGS: [Dialog; 18] = [
         trust: false,
         text: "Choose a text style for Claude Code.",
     },
-    // Older ones end with the preview of the theme.
+    // Older ones end with the preview of the theme, and so does /theme.
     Dialog {
         words: &["choosethetextstyle"],
         end: "todisable)",
         trust: false,
-        text: "Claude Code wants to be set up first.",
+        text: "Choose a text style for Claude Code.",
     },
     Dialog {
         words: &["securitynotes"],
@@ -507,7 +507,7 @@ mod tests {
         // 2.1.286 ends its theme screen with the preview.
         let theme =
             " Choose the text style that looks best\n Syntax theme: Monokai (ctrl+t to disable)";
-        assert_eq!(asks(theme), Some("Claude Code wants to be set up first."));
+        assert_eq!(asks(theme), Some("Choose a text style for Claude Code."));
     }
 
     #[test]
