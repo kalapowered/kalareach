@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-// A full-screen program as its text: a tap moves the cursor there, or opens the web
-// address under the finger. A hold picks the cursor up so that it follows the finger, and pulling past
-// the top or the bottom scrolls the program. The view follows the cursor, unless a hand has just
-// moved it.
+// A full-screen program as its text: a tap moves the cursor there, or opens the web address under the
+// finger. A hold picks the cursor up so that it follows the finger, and pulling past the top or the
+// bottom scrolls the program. The view follows the cursor, unless a hand has just moved it.
 
 import SwiftUI
 
@@ -11,8 +10,6 @@ struct ScreenPane: View {
     let store: ConversationStore
     let screen: ScreenText
     let session: Session?
-    /// A file is being edited, where a tap on an address puts the cursor there as anywhere else.
-    let editing: Bool
     /// Counts what the person did that moves the cursor.
     let acted: Int
 
@@ -125,7 +122,7 @@ struct ScreenPane: View {
     /// The web addresses of each row. A tap in a file being edited puts the cursor there instead.
     private var links: [[(range: Range<Int>, url: URL)]] {
         let rows = screen.rows.map { Ansi.plain($0) }
-        return editing
+        return screen.edits
             ? rows.map { _ in [] } : Links.addresses(inRows: rows, wraps: Set(screen.wraps.map { Int($0) }))
     }
 
@@ -180,7 +177,7 @@ struct ScreenPane: View {
     /// The web address drawn under a point.
     private func address(at point: CGPoint, cell: CGSize) -> URL? {
         let row = Int((point.y / cell.height).rounded(.down))
-        guard !editing, screen.rows.indices.contains(row) else { return nil }
+        guard !screen.edits, screen.rows.indices.contains(row) else { return nil }
         let line = Ansi.plain(screen.rows[row])
         // Measured as drawn: a wide character takes more than a column.
         func x(_ end: Int) -> CGFloat { (String(line.prefix(end)) as NSString).size(withAttributes: [.font: font]).width }

@@ -38,9 +38,7 @@ struct ConversationPane: View {
         Group {
             if let commands {
                 if let screen = store.screen {
-                    // Also a hidden Save says that a file is open: a tap then places the cursor.
-                    let editing = commands.entries.contains { $0.command.id.hasSuffix("/save") }
-                    ScreenPane(store: store, screen: screen, session: session, editing: editing, acted: acted)
+                    ScreenPane(store: store, screen: screen, session: session, acted: acted)
                 } else {
                     ItemList(
                         store: store, session: session, commands: commands, openTerminal: openTerminal,
@@ -114,9 +112,8 @@ struct ConversationPane: View {
     /// Under a full-screen program the arrows are keys of their own, and while a file is being edited
     /// a pull turns the pages, so the row of commands leaves both out.
     private var leftOut: Set<String> {
-        guard let commands, store.screen != nil else { return [] }
-        let editing = commands.entries.contains { $0.command.id.hasSuffix("/save") }
-        let keys = ["up", "down", "left", "right"] + (editing ? ["page-up", "page-down"] : [])
+        guard let commands, let screen = store.screen else { return [] }
+        let keys = ["up", "down", "left", "right"] + (screen.edits ? ["page-up", "page-down"] : [])
         let ids = commands.shown.map(\.command.id)
         return Set(ids.filter { id in keys.contains { id.hasSuffix("/\($0)") } })
     }
