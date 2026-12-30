@@ -58,6 +58,21 @@ impl Home {
         self.holder(session).sender().unwrap().input(0, text.as_bytes()).unwrap();
     }
 
+    /// As after a restart of the computer, with the main process gone: so are the holders, and the
+    /// list is from another start.
+    fn restarts(&self, boot: &str) {
+        for socket in std::fs::read_dir(self.0.join("run/s")).unwrap().flatten() {
+            // One whose place a window took may be going by itself.
+            if let Ok(mut holder) = Conn::connect(&socket.path(), "test", false) {
+                let _ = holder.close();
+            }
+            until("the holder is gone", || !socket.path().exists());
+        }
+        let mut list = self.list();
+        list["boot"] = json!(boot);
+        std::fs::write(self.0.join("sessions.json"), list.to_string()).unwrap();
+    }
+
     fn list(&self) -> Value {
         let json = std::fs::read(self.0.join("sessions.json")).unwrap_or_default();
         serde_json::from_slice(&json).unwrap_or(Value::Null)
@@ -161,6 +176,21 @@ fn start(home: &Home, key: &str) -> String {
     let got = call(home, start, Some(key));
     assert_eq!(got["got"], "started", "{got}");
     got["session"].as_str().unwrap().to_owned()
+}
+
+/// Somebody runs a command in it from a phone.
+fn use_it(home: &Home, id: &str) {
+    let front =
+        status(home).iter().find(|one| one["session"]["id"] == id).unwrap()["session"]["front"]
+            .clone();
+    call(home, json!({ "do": "say", "session": id, "front": front, "text": "true" }), None);
+}
+
+/// Every session on the list has been used.
+fn all_used(home: &Home, count: usize) -> bool {
+    let list = home.list();
+    let sessions = list["sessions"].as_array().map_or(&[][..], Vec::as_slice);
+    sessions.len() == count && sessions.iter().all(|one| one["untouched"] == false)
 }
 
 #[track_caller]
@@ -508,16 +538,10 @@ fn sessions_come_back_after_a_restart_of_the_computer() {
     let home = Home::new("reboot");
     let main = Main::start(&home);
     let ids = [start(&home, "three"), start(&home, "four")];
-    until("both are listed", || home.list()["sessions"].as_array().map_or(0, Vec::len) == 2);
+    ids.iter().for_each(|id| use_it(&home, id));
+    until("both are listed", || all_used(&home, 2));
     drop(main);
-    // As after a reboot: the holders are gone, and the list is from another start of the computer.
-    for id in &ids {
-        home.holder(id).close().unwrap();
-        until("the holder is gone", || !home.socket(id).exists());
-    }
-    let mut list = home.list();
-    list["boot"] = json!("an earlier one");
-    std::fs::write(home.0.join("sessions.json"), list.to_string()).unwrap();
+    home.restarts("an earlier one");
 
     let _main = Main::start(&home);
     until("both are back", || status(&home).len() == 2);
@@ -551,16 +575,8 @@ fn sessions_come_back_after_a_restart_of_the_computer() {
     });
     let mut main = second;
     for (boot, left) in [("two", 2), ("three", 2), ("four", 1)] {
-        let ids: Vec<Value> =
-            status(&home).iter().map(|one| one["session"]["id"].clone()).collect();
         drop(main);
-        for id in ids.iter().filter_map(Value::as_str) {
-            home.holder(id).close().unwrap();
-            until("the holder is gone", || !home.socket(id).exists());
-        }
-        let mut list = home.list();
-        list["boot"] = json!(boot);
-        std::fs::write(home.0.join("sessions.json"), list.to_string()).unwrap();
+        home.restarts(boot);
         main = Main::start(&home);
         until("they are back and written down", || {
             let list = home.list();
@@ -573,6 +589,75 @@ fn sessions_come_back_after_a_restart_of_the_computer() {
     }
     assert_eq!(status(&home)[0]["number"], 1, "the one that was used");
     drop(main);
+}
+
+/// A session comes back after a restart of the computer once somebody has typed into it, at the
+/// desk or on a phone, also after more restarts and with a window in its place. One that nobody
+/// used is gone, whether a phone looked at it or not. Another main process changes nothing of that.
+#[test]
+fn what_nobody_ever_used_does_not_come_back_after_a_restart_of_the_computer() {
+    let home = Home::new("used");
+    let main = Main::start(&home);
+    let [_unused, seen, phones] = ["one", "two", "three"].map(|key| start(&home, key));
+    for id in ["desk01", "desk02"] {
+        home.window_session(id);
+        Socket::open(&home).ask(json!({ "to": "announce", "session": id }));
+    }
+    let window = home.holder_as_window("desk01");
+    until("all are there", || status(&home).len() == 5);
+    call(&home, json!({ "do": "seen", "session": seen }), None);
+    use_it(&home, &phones);
+    // The terminal says that it has the focus, and then somebody types.
+    home.holder_as_window("desk02").sender().unwrap().input(0, b"\x1b[I").unwrap();
+    window.sender().unwrap().input(1, b"true\r").unwrap();
+    let untouched = || {
+        let list = home.list();
+        let sessions = list["sessions"].as_array().unwrap().clone();
+        (sessions.len(), sessions.iter().filter(|one| one["untouched"] == true).count())
+    };
+    until("it is written down who was used", || untouched() == (5, 3));
+    let number = |id: &str| {
+        let all = status(&home);
+        let one = all.iter().find(|one| one["session"]["id"] == id);
+        one.map(|one| one["number"].as_u64().unwrap())
+    };
+    let used = [number(&phones).unwrap(), number("desk01").unwrap()];
+
+    drop(main);
+    let main = Main::start(&home);
+    until("all are found", || status(&home).len() == 5);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(untouched(), (5, 3));
+
+    drop((main, window));
+    home.restarts("two");
+    let main = Main::start(&home);
+    let back = || {
+        let mut numbers: Vec<u64> =
+            status(&home).iter().map(|one| one["number"].as_u64().unwrap()).collect();
+        numbers.sort_unstable();
+        numbers
+    };
+    until("the used ones are back", || back() == used);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(back(), used);
+
+    // A window that the system opens again stands for the one that had a window, and nobody types
+    // in it either.
+    home.window_session("again1");
+    let window = home.holder_as_window("again1");
+    Socket::open(&home).ask(json!({ "to": "announce", "session": "again1" }));
+    until("it has its place", || number("again1") == Some(used[1]) && back() == used);
+    until("that is written down", || {
+        let list = home.list();
+        let mut entries = list["sessions"].as_array().unwrap().iter();
+        untouched() == (2, 0)
+            && entries.any(|one| one["id"] == "again1" && one["number"] == used[1])
+    });
+    drop((main, window));
+    home.restarts("three");
+    let _main = Main::start(&home);
+    until("both are back once more", || back() == used);
 }
 
 /// Terminal apps open their windows again after a restart, all at once. Each takes the place of a
@@ -591,20 +676,18 @@ fn windows_opened_after_a_restart_take_the_places_of_sessions_that_had_one() {
             home.window_session(id);
             announce(&home, id);
         }
-        until("all are listed", || home.list()["sessions"].as_array().map_or(0, Vec::len) == 3);
+        until("all are there", || status(&home).len() == 3);
+        for one in status(&home) {
+            use_it(&home, one["session"]["id"].as_str().unwrap());
+        }
+        until("all are listed", || all_used(&home, 3));
         let desk: Vec<Value> = status(&home)
             .iter()
             .filter(|listed| listed["session"]["id"].as_str().unwrap().starts_with("desk"))
             .map(|listed| listed["number"].clone())
             .collect();
         drop(main);
-        for socket in std::fs::read_dir(home.0.join("run/s")).unwrap().flatten() {
-            Conn::connect(&socket.path(), "test", false).unwrap().close().unwrap();
-            until("the holder is gone", || !socket.path().exists());
-        }
-        let mut list = home.list();
-        list["boot"] = json!("an earlier one");
-        std::fs::write(home.0.join("sessions.json"), list.to_string()).unwrap();
+        home.restarts("an earlier one");
 
         let again = ["again1", "again2"];
         let open = |id: &str| {
@@ -665,20 +748,18 @@ fn the_first_window_after_a_restart_is_told_what_waits() {
             home.window_session(id);
             Socket::open(&home).ask(json!({ "to": "announce", "session": id }));
         }
-        until("all are listed", || home.list()["sessions"].as_array().map_or(0, Vec::len) == 3);
+        until("all are there", || status(&home).len() == 3);
+        for one in status(&home) {
+            use_it(&home, one["session"]["id"].as_str().unwrap());
+        }
+        until("all are listed", || all_used(&home, 3));
         let desk: Vec<u64> = status(&home)
             .iter()
             .filter(|one| one["session"]["id"] != phones.as_str())
             .filter_map(|one| one["number"].as_u64())
             .collect();
         drop(main);
-        for socket in std::fs::read_dir(home.0.join("run/s")).unwrap().flatten() {
-            Conn::connect(&socket.path(), "test", false).unwrap().close().unwrap();
-            until("the holder is gone", || !socket.path().exists());
-        }
-        let mut list = home.list();
-        list["boot"] = json!("an earlier one");
-        std::fs::write(home.0.join("sessions.json"), list.to_string()).unwrap();
+        home.restarts("an earlier one");
 
         let main = Main::start(&home);
         until("all are back", || status(&home).len() == 3);
@@ -728,16 +809,12 @@ fn ten_windows_reopened_after_a_restart_lose_no_terminal() {
         home.window_session(id);
         Socket::open(&home).ask(json!({ "to": "announce", "session": id }));
     }
-    until("all are listed", || home.list()["sessions"].as_array().map_or(0, Vec::len) == 10);
+    until("all are there", || status(&home).len() == 10);
+    before.iter().for_each(|id| use_it(&home, id));
+    until("all are listed", || all_used(&home, 10));
     let numbers: Vec<Value> = status(&home).iter().map(|one| one["number"].clone()).collect();
     drop(main);
-    for id in &before {
-        home.holder(id).close().unwrap();
-        until("the holder is gone", || !home.socket(id).exists());
-    }
-    let mut list = home.list();
-    list["boot"] = json!("an earlier one");
-    std::fs::write(home.0.join("sessions.json"), list.to_string()).unwrap();
+    home.restarts("an earlier one");
 
     let ids: Vec<String> = (0..10).map(|n| format!("new{n:02}")).collect();
     ids.iter().for_each(|id| home.window_session(id));

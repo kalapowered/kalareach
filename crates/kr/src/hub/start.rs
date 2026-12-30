@@ -254,7 +254,7 @@ pub fn due(hub: &Hub, mut saved: list::Saved) -> Vec<list::Entry> {
         saved.boot = system::boot_id();
         saved.told = false;
         // What nobody has looked at since it came back gets two more chances: updates that
-        // restart the computer come in rounds.
+        // restart the computer come in rounds. What nobody ever typed into is just gone.
         saved.sessions.retain_mut(|entry| {
             entry.unused = match (entry.restored, entry.start) {
                 (false, _) => 0,
@@ -262,7 +262,7 @@ pub fn due(hub: &Hub, mut saved: list::Saved) -> Vec<list::Entry> {
                 (true, true) => entry.unused,
                 (true, false) => entry.unused + 1,
             };
-            entry.unused < CHANCES
+            !entry.untouched && entry.unused < CHANCES
         });
         for entry in &mut saved.sessions {
             // Made from the old one, so that a main process that couldn't write it down arrives at

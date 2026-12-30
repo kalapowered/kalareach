@@ -35,6 +35,9 @@ pub struct Entry {
     pub folder: String,
     /// A window has shown it.
     pub had_window: bool,
+    /// Nobody ever typed into it, so there is nothing to come back to after a reboot. An earlier
+    /// version doesn't say, and then it counts as used.
+    pub untouched: bool,
     /// Started again after a reboot and not used since.
     pub restored: bool,
     /// How many restarts it has come back through like that.

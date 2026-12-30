@@ -881,6 +881,7 @@ impl Task {
                         }
                         live.info.active = since;
                         live.restored = false;
+                        live.untouched = false;
                     });
                     self.await_codex(&line);
                     let command_line = line.clone();
@@ -1043,6 +1044,7 @@ impl Task {
             live.info.window = desk.window;
             live.desk = desk;
             live.had_window |= desk.window;
+            live.untouched &= desk.typed == 0;
             // Somebody has a restored session in front of them.
             live.restored &= !desk.window;
             if closed && matches!(live.state, SessionState::Finished { .. }) {
@@ -1174,6 +1176,7 @@ impl Task {
             Ok(info) if info.next <= self.view.offset() => {
                 self.look_for_ask(true);
                 self.waits.typed();
+                self.cx.hub.update(&self.cx.session, |live| live.untouched = false);
             }
             _ => self.waits.turn_away(),
         }
@@ -1226,6 +1229,7 @@ impl Task {
             Err(hold::Closed) => return ended(),
         }
         self.answered_here();
+        self.cx.hub.update(&self.cx.session, |live| live.untouched = false);
         let note = What::Note { text: "Password sent".to_owned(), bad: false };
         self.cx.put(format!("password-{prompt}"), note);
         Got::Done

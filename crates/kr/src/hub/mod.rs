@@ -139,6 +139,8 @@ fn renumber(state: &mut State, window: &str, number: u32) {
     }
     if let Some(live) = state.sessions.get_mut(window) {
         live.number = number;
+        // Only a session that somebody used comes back, and this one is that one now.
+        live.untouched = false;
     }
 }
 
@@ -177,6 +179,9 @@ struct Live {
     /// A window has shown it. A window that opens after a restart takes only such a session's
     /// place: a terminal app opens its own windows again, and nothing else.
     had_window: bool,
+    /// Nobody ever typed into it, at the desk or on a phone, and it was started for no program. A
+    /// look at it changes nothing.
+    untouched: bool,
     /// Started again after a reboot, and not used since.
     restored: bool,
     /// How many restarts it has come back through like that.
@@ -639,6 +644,12 @@ impl Hub {
         self.state().before.iter().find(|entry| entry.id == session).cloned()
     }
 
+    /// Whether nobody had used a session when its holder went without a word, which is newer than
+    /// what the list said at the start.
+    fn lost_untouched(&self, session: &str) -> Option<bool> {
+        self.state().lost.iter().find(|entry| entry.id == session).map(|entry| entry.untouched)
+    }
+
     fn recent(&self) -> Vec<String> {
         self.state().recent.clone()
     }
@@ -654,6 +665,7 @@ impl Hub {
                 number: live.number,
                 folder: live.info.folder.clone(),
                 had_window: live.had_window,
+                untouched: live.untouched,
                 restored: live.restored,
                 unused: live.unused,
                 start: false,
@@ -848,6 +860,7 @@ impl Hub {
             number: live.number,
             folder: live.info.folder,
             had_window: live.had_window,
+            untouched: live.untouched,
             restored: live.restored,
             unused: live.unused,
             start: false,
@@ -900,6 +913,9 @@ impl Hub {
             live.phone_stopped |= stops;
             live.dirty = true;
             live.wake.notify_one();
+            if std::mem::take(&mut live.untouched) {
+                self.list.notify_one();
+            }
         });
     }
 
@@ -914,10 +930,10 @@ impl Hub {
         let State { sessions, asks, .. } = &mut *state;
         let Some(live) = sessions.get_mut(session) else { return };
         let before = live.info.clone();
-        let kept = (live.had_window, live.restored);
+        let kept = (live.had_window, live.untouched, live.restored);
         change(live);
         live.refresh(asks);
-        if (live.had_window, live.restored) != kept {
+        if (live.had_window, live.untouched, live.restored) != kept {
             self.list.notify_one();
         }
         if live.info != before {
@@ -1067,6 +1083,7 @@ impl Hub {
             number: 0,
             from_window: true,
             had_window: true,
+            untouched: false,
             unused: 0,
             restored: false,
             taken_over: false,

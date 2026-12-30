@@ -485,7 +485,8 @@ class Walk:
         self.said("closed from the phone: gone from the phone and the machine", time.time() - start)
 
     def open_two(self):
-        """Sessions to come back: one that the person opened and one that the phone did."""
+        """Sessions to come back: one that the person opened and one that the phone did. And one
+        that nobody uses, which doesn't."""
         print("Two sessions open")
         before = set(self.sessions())
         if self.desktop:
@@ -494,18 +495,20 @@ class Walk:
         else:
             self.login, _ = self.ssh_login()
             self.login.send("cd /usr/lib")
-        self.phone("start", "/var")
+        self.phone("type", self.phone("start", "/var")[0]["started"], "true")
+        self.unused = self.phone("start", "/opt")[0]["started"]
         self.until_sessions(
             "their folders",
             lambda now: sorted(line["folder"] for session, line in now.items()
-                               if session not in before) == ["/usr/lib", "/var"], 30)
-        self.said("one in /usr/lib and one, from the phone, in /var")
+                               if session not in before) == ["/opt", "/usr/lib", "/var"], 30)
+        self.said("one in /usr/lib and one, from the phone, in /var, and an unused one in /opt")
 
     # ------------------------------------------------------------ 3: reboot
 
     def reboot(self):
         print("Restart")
-        before = sorted(line["folder"] for line in self.sessions().values())
+        before = sorted(line["folder"] for session, line in self.sessions().items()
+                        if session != self.unused)
         self.check(before, "nothing is open to come back")
         if self.desktop:
             # As on most desktops: nobody is logged in until the password is typed.

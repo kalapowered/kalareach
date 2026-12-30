@@ -413,12 +413,16 @@ class Check:
         self.install()
         home = self.must("echo $HOME").strip()
         for name in ("Documents", "Downloads"):
-            self.start(f"{home}/{name}")
+            self.typed(self.start(f"{home}/{name}"), "true")
         self.open_terminal()
         for folder in ("/tmp", "/usr/share"):
             self.new_window()
             self.mac.line(f"cd {folder}")
             time.sleep(1)
+        # Nobody uses these two. macOS opens the window again, with a session of its own, and the one
+        # from the phone is gone.
+        self.new_window()
+        self.start("/usr/lib")
         time.sleep(3)
         # The way the Apple menu restarts, so that macOS opens the windows again, with the box
         # "Reopen windows when logging back in" ticked, as it is on a Mac out of the box.
@@ -432,9 +436,9 @@ class Check:
         self.shot("before-restart")
         boot = self.must("sysctl -n kern.bootsessionuuid").strip()
         expected = [(f"{home}/Documents", False), (f"{home}/Downloads", False), (home, True)]
-        expected += [("/tmp", True), ("/usr/share", True)]
+        expected += [("/tmp", True), ("/usr/share", True), (home, True), ("/usr/lib", False)]
         self.holds(
-            "the five sessions are in their folders before the restart",
+            "the seven sessions are in their folders before the restart",
             folders == collections.Counter(expected),
             str(sorted(folders.elements())),
         )
@@ -448,13 +452,14 @@ class Check:
         self.holds("it is a new start of the computer", self.must("sysctl -n kern.bootsessionuuid").strip() != boot)
         # The window that was open before setup was none, and comes back as a session of its own.
         back = folders + collections.Counter({(home, True): 1})
+        back -= collections.Counter({("/usr/lib", False): 1})
         self.until(lambda: len(self.sessions()) >= sum(back.values()), 90, 3)
         took = time.time() - began
         time.sleep(20)
         self.shot("after-restart")
         after = collections.Counter((s["folder"], s["window"]) for s in self.sessions().values())
         self.holds(
-            "after a restart the sessions are back in their folders, once each",
+            "after a restart the used sessions are back in their folders, once each",
             after == back,
             f"{took:.0f} s; before {sorted(folders.elements())}; after {sorted(after.elements())}",
         )
