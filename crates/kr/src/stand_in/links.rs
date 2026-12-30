@@ -105,17 +105,24 @@ impl Main {
 }
 
 /// A task that ends when this is dropped.
-pub struct Task(pub JoinHandle<()>);
+pub struct Task(Option<JoinHandle<()>>);
 
 impl Task {
     pub fn run(work: impl Future<Output = ()> + Send + 'static) -> Task {
-        Task(tokio::spawn(work))
+        Task(Some(tokio::spawn(work)))
+    }
+
+    /// It ends by itself.
+    pub fn let_go(mut self) {
+        self.0 = None;
     }
 }
 
 impl Drop for Task {
     fn drop(&mut self) {
-        self.0.abort();
+        if let Some(task) = &self.0 {
+            task.abort();
+        }
     }
 }
 

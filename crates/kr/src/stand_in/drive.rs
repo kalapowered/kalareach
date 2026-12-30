@@ -7,7 +7,7 @@
 use super::json::{self, shortened};
 use super::kept::Kept;
 use super::links::{self, Came, Main, Out, Shown, Task};
-use super::{Ended, Head, LEAVE, Piped, Place, Proxy, Screen, Stops, Target};
+use super::{Ended, Head, LEAVE, Piped, Place, Proxy, Screen, Stop, Stops, Target};
 use futures_util::FutureExt;
 use kr_plugin_api::Error;
 use kr_plugin_api::stand_in::{Act, Frames, Happened, Side};
@@ -180,12 +180,7 @@ pub async fn drive(
             // plugin wants, or a server that says much would hold it up.
             biased;
             how = stops.next(drive.screen.runs()), if drive.going.is_none() => {
-                drive.going = Some((how.code, Instant::now() + LAST));
-                let left = drive.screen.leave(&how);
-                let broke = beside(&mut drive.server, drive.proxy.as_ref(), left).await;
-                drive.no_screen();
-                drive.tell(Happened::Signal { code: how.code.into(), gone: !how.restore });
-                drive.broke(broke);
+                drive.stopped(&how).await;
             }
             () = at(drive.going.map(|(_, until)| until)) => {
                 break Over::Left(drive.going.map_or(1, |(code, _)| code));
@@ -219,7 +214,7 @@ pub async fn drive(
             }
             Some(asks) = drive.module.asks.recv() => match asks {
                 Asks::Act(id, act, tail, answer) => {
-                    if let Some(over) = drive.act(id, act, tail, answer).await {
+                    if let Some(over) = drive.act(id, act, tail, answer, &mut stops).await {
                         break over;
                     }
                 }
@@ -326,6 +321,25 @@ impl Drive<'_> {
         }
     }
 
+    /// We were asked to go.
+    async fn stopped(&mut self, how: &Stop) {
+        self.going = Some((how.code, Instant::now() + LAST));
+        let left = self.screen.leave(how);
+        let broke = beside(&mut self.server, self.proxy.as_ref(), left).await;
+        self.no_screen();
+        self.tell(Happened::Signal { code: how.code.into(), gone: !how.restore });
+        self.broke(broke);
+    }
+
+    /// Whether we were asked to go while something else took its time.
+    async fn stops(&mut self, stops: &mut Stops) -> bool {
+        let how = stops.next(self.screen.runs()).now_or_never();
+        if let Some(how) = &how {
+            self.stopped(how).await;
+        }
+        how.is_some()
+    }
+
     /// Nothing more comes from this side. If it has ended, the plugin hears that now.
     fn said_all(&mut self, side: Side) {
         let Some(at) = self.rests.iter().position(|rest| rest.side == side) else { return };
@@ -360,11 +374,12 @@ impl Drive<'_> {
                 // One that connected as it was ended, and another may run by now. Or a slow one of
                 // before, behind the one that is there.
                 let ended = self.rests.iter().any(|rest| rest.side == Side::Screen);
-                let newest = self.shown.as_ref().map_or(self.since, |now| now.conn);
-                if !(self.screen.runs() || ended) || shown.conn < newest {
+                let (conn, process) = (shown.conn, shown.process);
+                let runs = self.screen.runs() && process.is_none_or(crate::system::alive);
+                if !(runs || ended) || conn < self.since {
                     return;
                 }
-                let (conn, process) = (shown.conn, shown.process);
+                self.since = conn;
                 // A screen has one at a time, so the last one ends here.
                 self.shown = Some(shown);
                 // Never ourselves: this is what is ended with the screen.
@@ -405,7 +420,11 @@ impl Drive<'_> {
     }
 
     /// `of`: the connection, or the request that started the server.
-    fn message(&mut self, from: Side, of: u64, frames: Frames, bytes: Vec<u8>) {
+    fn message(&mut self, from: Side, of: u64, frames: Frames, mut bytes: Vec<u8>) {
+        if frames == Frames::WebSocket {
+            // It may go on as one line. In JSON a break is only ever space between two words.
+            bytes.iter_mut().filter(|byte| matches!(byte, b'\n' | b'\r')).for_each(|it| *it = b' ');
+        }
         if let Some(rest) = self.rests.iter_mut().find(|rest| rest.side == from) {
             rest.until = Instant::now() + REST;
         }
@@ -430,7 +449,14 @@ impl Drive<'_> {
     }
 
     /// Does one thing, and gives the end if that is it.
-    async fn act(&mut self, id: u64, act: Act, tail: Vec<u8>, answer: Answer) -> Option<Over> {
+    async fn act(
+        &mut self,
+        id: u64,
+        act: Act,
+        tail: Vec<u8>,
+        answer: Answer,
+        stops: &mut Stops,
+    ) -> Option<Over> {
         let refused = |error: Error, words: &str| Err((error, words.to_owned()));
         self.works |= !matches!(act, Act::Go);
         let done = match act {
@@ -478,9 +504,12 @@ impl Drive<'_> {
             }
             Act::Serve { args, set, unset, frames } => {
                 self.end_server(false).await;
-                match self.serve(id, &args, &set, &unset, frames) {
-                    true => Ok(()),
-                    false => refused(Error::Failed, "it couldn't be started"),
+                if self.stops(stops).await {
+                    refused(Error::NotAllowed, "we were asked to go")
+                } else if self.serve(id, &args, &set, &unset, frames) {
+                    Ok(())
+                } else {
+                    refused(Error::Failed, "it couldn't be started")
                 }
             }
             Act::EndServer { leave } => {
@@ -490,11 +519,13 @@ impl Drive<'_> {
             Act::Draw { args, set, unset } => {
                 self.end_screen().await;
                 self.wait_with("");
-                (self.drawn, self.since) = (Some(id), links::number());
-                let command = self.command(&args, &set, &unset);
-                match self.screen.start(command) {
-                    Ok(()) => Ok(()),
-                    Err(why) => Err((Error::Failed, why.to_string())),
+                if self.stops(stops).await {
+                    refused(Error::NotAllowed, "we were asked to go")
+                } else {
+                    (self.drawn, self.since) = (Some(id), links::number());
+                    let command = self.command(&args, &set, &unset);
+                    let started = self.screen.start(command);
+                    started.map_err(|why| (Error::Failed, why.to_string()))
                 }
             }
             Act::EndScreen => {
@@ -512,7 +543,13 @@ impl Drive<'_> {
             Act::Send { to, conn } => self.send(to, conn, tail),
             Act::Pass { message, to, conn, id, around } => {
                 match self.kept.pass(message, id.as_deref(), around.as_ref()) {
-                    Some(bytes) => self.send(to, conn, bytes),
+                    Some(bytes) => {
+                        let sent = self.send(to, conn, bytes);
+                        if sent.is_ok() {
+                            self.kept.went(message);
+                        }
+                        sent
+                    }
                     None => refused(Error::NotFound, "that message isn't kept any more"),
                 }
             }
@@ -610,11 +647,13 @@ impl Drive<'_> {
         let Server { process, input, _reads, _wanted, .. } = server;
         // Closes its input once it has had all that was sent. What it still says is only read.
         drop((input, _wanted));
-        match leave {
-            true => process.let_go(),
-            false => process.stop().await,
+        if leave {
+            process.let_go();
+            // One that prints on its way out must not find its output closed.
+            _reads.let_go();
+        } else {
+            process.stop().await;
         }
-        drop(_reads);
     }
 
     /// Ends the screen, and says nothing about it.

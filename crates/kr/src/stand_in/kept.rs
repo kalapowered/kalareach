@@ -52,6 +52,11 @@ impl Kept {
         self.bytes > BEHIND || had && (self.bytes > BYTES || self.messages.len() > MANY)
     }
 
+    /// It went to another side.
+    pub fn went(&mut self, number: u64) {
+        self.passed = self.passed.max(number);
+    }
+
     /// The message, for another side.
     pub fn pass(
         &mut self,
@@ -66,7 +71,6 @@ impl Kept {
         if message.number != number {
             return None;
         }
-        self.passed = self.passed.max(number);
         let bytes = match id {
             Some(id) => message.head.with_id(&message.bytes, id),
             None => (&message.bytes).into(),
@@ -117,10 +121,14 @@ mod tests {
         }
         assert!(kept.pass(first, None, None).is_some());
         let had = first + 2 * MANY as u64;
+        // It was meant for somebody who had gone, so it doesn't count.
         assert!(kept.pass(had, None, None).is_some());
         keep(&mut kept, "{}");
+        assert!(kept.pass(first, None, None).is_some());
+        kept.went(had);
+        keep(&mut kept, "{}");
         assert!(kept.pass(had, None, None).is_some(), "it goes to another side too");
-        assert!(kept.pass(had + 1, None, None).is_some());
+        kept.went(had + 1);
         keep(&mut kept, "{}");
         assert!(kept.pass(had, None, None).is_none(), "more than {MANY} came behind it");
         assert!(kept.messages.len() >= MANY);

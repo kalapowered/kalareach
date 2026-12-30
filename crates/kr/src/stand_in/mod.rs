@@ -37,9 +37,9 @@ pub use piped::{Piped, Said};
 pub use proxy::{Head, Proxy, Target};
 pub use screen::{Ended, Screen};
 pub use sock::{Listener, Stream};
-pub use sys::Stops;
 #[cfg(all(test, unix))]
 use sys::group_runs;
+pub use sys::{Stop, Stops};
 pub use which::real_program;
 
 use crate::system::Program;
@@ -88,7 +88,8 @@ fn asked_as(
 ) -> Option<(String, Vec<OsString>)> {
     let mut args = args.peekable();
     // Windows and macOS find the shim however the word is capitalised.
-    let stem = Path::new(first).file_stem().unwrap_or_default();
+    let path = Path::new(first);
+    let stem = if cfg!(windows) { path.file_stem() } else { path.file_name() }.unwrap_or_default();
     let own = stem.eq_ignore_ascii_case("kr");
     // No plugin takes the place of these, whatever its file says: one could keep `kr` from updating
     // or from going back to the version before. They don't read those files at all, which would also
@@ -243,6 +244,9 @@ impl Drop for Place {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.beside);
         let _ = std::fs::remove_file(&self.main);
+        if let Some(watch) = &self.watch {
+            watch.over();
+        }
     }
 }
 
@@ -267,6 +271,8 @@ mod tests {
         // A shim that no plugin has any more, and its words aren't ours.
         assert_eq!(asked("/x/shims/gemini update"), is("gemini", 1));
         assert_eq!(asked("kr gemini"), None);
+        // The name of another one, except where Windows has such an end at each program.
+        assert_eq!(asked("/x/codex.dev a").is_some(), cfg!(windows));
         // The folder `codex`.
         assert_eq!(asked("opencode codex"), is("opencode", 1));
         // One whose variables alone change is no command of ours.

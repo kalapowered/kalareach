@@ -51,7 +51,9 @@ impl Test {
         std::fs::write(&program, PROGRAM).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
         // It can't run while another test starts a process that still has it open.
-        while std::process::Command::new(&program).status().is_err() {
+        let end = Instant::now() + Duration::from_secs(10);
+        while let Err(why) = std::process::Command::new(&program).status() {
+            assert!(Instant::now() < end, "{why}");
             std::thread::sleep(Duration::from_millis(10));
         }
         std::fs::remove_file(folder.join("p.pids")).unwrap();
@@ -433,22 +435,22 @@ fn a_server_that_says_too_much_waits_for_the_plugin() {
 #[test]
 fn a_server_that_says_much_as_it_ends_has_the_time_to_save() {
     local(async {
-        for leave in [false, true] {
+        let leave = || Act::Leave { code: 0, text: None };
+        for end in [leave(), Act::EndServer { leave: false }, Act::EndServer { leave: true }] {
+            let leaves = matches!(end, Act::Leave { .. });
             let test = Test::new("chatty");
             test.act(Act::Go).await.unwrap();
             test.serve("chatty").await;
             test.keeps_up(false).await;
             let asked = Instant::now();
-            let end =
-                if leave { Act::Leave { code: 0, text: None } } else { Act::EndServer { leave } };
             test.act(end).await.unwrap();
-            if !leave {
-                test.act(Act::Leave { code: 0, text: None }).await.unwrap();
-            }
             let saved = test.folder.join("p.saved");
             while !saved.exists() {
                 assert!(asked.elapsed() < LEAVE, "it waited for a reader");
                 tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            if !leaves {
+                test.act(leave()).await.unwrap();
             }
             assert_eq!(test.over().await, Ok(0));
         }
@@ -619,6 +621,22 @@ fn a_kill_signal_goes_to_the_plugin_which_then_leaves() {
             }
             assert_eq!(test.over().await, Ok(143), "the person has left");
         }
+        // Nor what was to come in the place of a screen that takes its time.
+        let mut test = Test::new("instead");
+        test.draw("stays").await;
+        test.until("it isn't there", || test.folder.join("p.stays").exists()).await;
+        let (args, set, unset) = Default::default();
+        let draws = test.act(Act::Draw { args, set, unset });
+        let leaves = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            // SAFETY: takes no pointer.
+            unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
+        };
+        assert_eq!(tokio::join!(draws, leaves).0, Err(Error::NotAllowed));
+        assert_eq!(test.pids().len(), 1, "another one started");
+        assert!(matches!(test.next().await.0, H::Signal { code: 143, .. }));
+        test.act(Act::Leave { code: 143, text: None }).await.unwrap();
+        assert_eq!(test.over().await, Ok(143));
         // The plain program doesn't start either, if they leave while the server takes its time.
         let test = Test::new("leaves");
         test.serve("stays").await;

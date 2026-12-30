@@ -40,11 +40,19 @@ impl Watch {
         }
     }
 
+    /// We end by ourselves, and what is there to remove is removed.
+    pub fn over(&self) {
+        self.screen(OVER);
+    }
+
     /// The screen that runs now, or 0 when none does.
     pub fn screen(&self, process: u32) {
         let _ = (&self.0).write_all(&process.to_ne_bytes());
     }
 }
+
+/// Said in the place of a screen's number.
+const OVER: u32 = u32::MAX;
 
 fn wait(pipe: libc::c_int, undo: &[u8], sockets: &[CString]) -> ! {
     // SAFETY: plain system calls on our own buffers, all of them safe after a fork.
@@ -53,16 +61,18 @@ fn wait(pipe: libc::c_int, undo: &[u8], sockets: &[CString]) -> ! {
         for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGHUP, libc::SIGTSTP] {
             libc::signal(signal, libc::SIG_IGN);
         }
-        let mut screen = 0;
+        let mut screen = 0_i32;
         let mut told = [0; 4];
         while libc::read(pipe, told.as_mut_ptr().cast(), told.len()) == 4 {
             screen = i32::from_ne_bytes(told);
         }
-        if screen > 0 {
+        if screen.cast_unsigned() != OVER {
             // At once, before another one of this group can have made its own.
             for socket in sockets {
                 libc::unlink(socket.as_ptr());
             }
+        }
+        if screen > 0 {
             // One that has died too left the terminal as it was. The shell has the terminal by now, so
             // no longer than it takes: the person may start something else in it.
             let mut asked = 0;

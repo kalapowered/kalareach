@@ -32,6 +32,10 @@ impl Watch {
     pub fn screen(&self, _process: u32) {
         match *self {}
     }
+
+    pub fn over(&self) {
+        match *self {}
+    }
 }
 
 pub fn watch(_undo: &'static [u8], _names: &[&Path]) -> Option<Watch> {
