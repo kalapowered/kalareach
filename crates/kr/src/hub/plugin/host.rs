@@ -128,7 +128,11 @@ impl Follower {
         let mut state = self.state();
         let anew = !std::mem::replace(&mut state.runs, true);
         state.down = false;
-        let saved = state.saved.clone().filter(|_| !fresh);
+        if fresh {
+            // Nor does the next main process get it.
+            state.saved = None;
+        }
+        let saved = state.saved.clone();
         let (front, parcel) = (state.front, state.parcel.take());
         let again = anew && state.show.state.is_some();
         drop(state);

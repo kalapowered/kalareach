@@ -311,6 +311,20 @@ fn what_it_saved_comes_back_unless_that_is_what_breaks_it() {
 }
 
 #[test]
+fn what_it_saved_goes_too_if_it_breaks_three_times_after_its_start() {
+    let plugin = Plugin::start("saved-late", limits());
+    *plugin.kept.saved.lock().unwrap() = b"slow poison".to_vec();
+    plugin.fault("panic", &[]);
+    assert_eq!(plugin.told("start 2"), b"slow poison");
+    plugin.fault("saved", b"");
+    assert_eq!(plugin.told("start 3"), b"slow poison", "twice may have other reasons");
+    plugin.fault("saved", b"");
+    assert_eq!(plugin.told("start 4"), b"");
+    plugin.fault("saved", b"well again");
+    assert_eq!(plugin.told("saved"), b"well again");
+}
+
+#[test]
 fn one_that_never_rests_is_slowed_down_and_still_answers() {
     let plugin = Plugin::start("spin", Limits { steady: 1_000_000, ..limits() });
     let rounds = || {

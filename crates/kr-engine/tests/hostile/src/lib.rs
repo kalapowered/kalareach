@@ -23,6 +23,8 @@ thread_local! {
     /// The number of the last one that a test wanted.
     static WANTED: Cell<u64> = const { Cell::new(0) };
     static SPINS: Cell<bool> = const { Cell::new(false) };
+    /// What it saved breaks it, but not before it has something to do.
+    static SLOW_POISON: Cell<bool> = const { Cell::new(false) };
     static KEEPS: RefCell<Vec<Vec<u8>>> = RefCell::default();
 }
 
@@ -65,6 +67,7 @@ extern "C" fn kr_start(at: *mut u8, length: usize) {
     let message = message(at, length);
     let (start, saved) = unpack::<Start>(&message).expect("a start");
     assert!(!saved.starts_with(b"poison"), "it can't read what it saved");
+    SLOW_POISON.set(saved.starts_with(b"slow poison"));
     tell(&format!("start {}", start.host.version), saved);
 }
 
@@ -98,6 +101,7 @@ fn deep(down: u64) -> u64 {
 }
 
 fn fault(name: &str, tail: &[u8]) {
+    assert!(!SLOW_POISON.get(), "it can't use what it saved");
     match name {
         "ask" => {
             let (want, tail) = unpack::<Want>(tail).expect("a want");

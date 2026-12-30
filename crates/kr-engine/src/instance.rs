@@ -33,8 +33,8 @@ const STACK: usize = 4 << 20;
 /// [`Host::lasts`] is called on the plugin's own thread, one after the other.
 pub trait Host: Send + Sync + 'static {
     /// Its first message, asked for before every start, and what was saved. What it is told from
-    /// now on comes after it. `fresh`: the last one didn't get through its first message, so what
-    /// was saved may be the cause and stays out.
+    /// now on comes after it. `fresh`: the last one didn't get through its first message, or it was
+    /// the third in a row that failed. What was saved may be the cause, so it stays out.
     fn start(&self, fresh: bool) -> (Start, Vec<u8>);
     /// It asks for something that isn't a file, a program or a stream.
     fn want(&self, asked: Asked, want: Want, tail: Vec<u8>);
@@ -200,7 +200,6 @@ impl Keeper {
                 let Ok(start) = api::pack(&start, &saved) else { return };
                 let mut started = false;
                 let finish = self.live(number, &start, &mut started);
-                // What was saved may be what breaks it.
                 fresh = !started;
                 finish
             };
@@ -234,6 +233,9 @@ impl Keeper {
             }
             let again = self.limits.again.get(fails).copied();
             fails += 1;
+            // What was saved may be what breaks it, also after a good start. Not sooner: it may say that
+            // an answer was on its way to the program, which nobody else knows.
+            fresh |= fails > 2;
             wait = again.unwrap_or_default();
             self.host.down(Down { why: Some(why), again: again.is_some() });
             if again.is_none() {
