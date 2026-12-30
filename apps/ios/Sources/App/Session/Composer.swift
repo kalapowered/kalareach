@@ -23,10 +23,10 @@ struct Composer: View {
     @State private var choosingFiles = false
 
     private var agent: Bool { session?.isAgent == true }
-    /// The program works and takes more text, so "queue" and "now" both mean something.
     /// Words are tied to the program they were written over also while the screen is awaited. Only
     /// sending waits for it.
     private var open: Bool { ready && !waiting }
+    /// The program works and takes more text, so "queue" and "now" both mean something.
     private var twoButtons: Bool { session?.canQueue == true && store.canSend && open }
 
     private var placeholder: String {
