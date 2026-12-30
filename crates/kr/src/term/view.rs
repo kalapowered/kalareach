@@ -260,13 +260,20 @@ impl View {
         })
     }
 
-    /// Something stands behind the prompt in its own line: somebody has begun to type there. What
-    /// runs shows what it has to say below that.
+    /// Something stands behind the prompt in its own line, wherever the cursor is in it: somebody has
+    /// begun to type there. What runs shows what it has to say below that.
     pub fn begun(&self) -> bool {
         self.prompt_end.as_ref().is_some_and(|(_, cells, shown)| {
-            let (_, now, all) = self.around_cursor();
-            let prompt = shown.trim_end();
-            !prompt.is_empty() && now > *cells && all.starts_with(prompt)
+            let grid = self.emulator.term.grid();
+            let at = grid.cursor.point.line.0;
+            let mut last = at;
+            while last + 1 < grid.screen_lines() as i32 && draw::wrapped(draw::row(grid, last)) {
+                last += 1;
+            }
+            let line = || (draw::first(grid, at)..=last).flat_map(|row| draw::row(grid, row));
+            !shown.is_empty()
+                && text(line().take(*cells)) == *shown
+                && !text(line().skip(*cells)).is_empty()
         })
     }
 

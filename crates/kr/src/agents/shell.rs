@@ -215,9 +215,7 @@ impl Shell {
         let again = (self.seen.saturating_sub(at) as usize).min(bytes.len());
         let (at, bytes) = (at + again as u64, &bytes[again..]);
         self.seen = at + bytes.len() as u64;
-        self.paste = view.bracketed_paste();
-        self.app_cursor = view.app_cursor();
-        self.begun = view.begun() && self.reads().marks() == Marks::Prompts;
+        self.look(view);
         let cols = view.dimensions().cols;
         let place = |offset: u64| (offset.saturating_sub(at) as usize).min(bytes.len());
         // Where the output that belongs to the running command goes on.
@@ -600,8 +598,15 @@ impl Shell {
         }
     }
 
-    pub fn shown(&mut self, cx: &Cx, view: &View) {
+    /// What the screen says about how to type there.
+    fn look(&mut self, view: &View) {
         self.paste = view.bracketed_paste();
+        self.app_cursor = view.app_cursor();
+        self.begun = view.begun() && self.reads().marks() == Marks::Prompts;
+    }
+
+    pub fn shown(&mut self, cx: &Cx, view: &View) {
+        self.look(view);
         if self.live {
             cx.kind(SessionKind::Screen);
         }

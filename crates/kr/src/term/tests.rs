@@ -495,6 +495,15 @@ fn a_prompt_that_something_was_shown_behind_is_left() {
         assert!(!view.left_prompt() && !view.begun());
         view.output(b"set /p x=name: ");
         assert!(view.begun());
+        // With the cursor back at the prompt, and after a restart of the main process.
+        view.output(b"\x1b[5G");
+        assert!(view.begun());
+        let mut later = View::restore(SIZE, 0, &view.snapshot(), "here");
+        later.prompt_end.clone_from(&view.prompt_end);
+        assert!(later.begun());
+        view.output(b"\x1b[K");
+        assert!(!view.begun() && !view.left_prompt());
+        view.output(b"set /p x=name: ");
         view.output(b"\r\nname: ");
         assert!(view.left_prompt() && !view.begun());
         view.output(b"\r\n\r\n");
