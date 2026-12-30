@@ -71,6 +71,10 @@ jobs:
       # from source, which takes many minutes.
       - if: matrix.tests && runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -qq -y fzf tmux alpine-pico
+      # Its first start on a new machine has taken longer than the tests wait for it.
+      - if: matrix.do == 'test' && runner.os == 'Windows'
+        shell: cmd
+        run: powershell -NoProfile -Command exit
       # Without `tests`, all of them. They are compiled in a step of their own, which on a slow Mac
       # takes longer than they do. A test that hangs ends its step, not only the job's time, so that
       # the log stays and names it.
