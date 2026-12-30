@@ -368,7 +368,8 @@ final class AppModel {
     func endQuestion(_ ref: SessionRef, _ session: Session) -> String? {
         let unsure = card(ref.machine)?.link.isConnected == true ? nil : session.displayName
         if let stops = wouldStop(session) ?? unsure { return "End this session? \(stops) stops." }
-        if stores[ref]?.draft.isEmpty == false || unwritten[ref]?.text.isEmpty == false {
+        let failed = card(ref.machine)?.unsent.contains(ref.session) == true
+        if failed || stores[ref]?.draft.isEmpty == false || unwritten[ref]?.text.isEmpty == false {
             return "End this session? What you haven't sent is lost."
         }
         return nil
