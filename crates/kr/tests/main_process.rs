@@ -1540,7 +1540,8 @@ impl StandIn {
         let main = Main::start(&home);
         let id = start(&home, "one");
         std::os::unix::fs::symlink("/bin/bash", Path::new(&home.work()).join("claude")).unwrap();
-        let script = format!("echo $$ > pid\n{script}");
+        // Started once more for the list of its commands, it does nothing.
+        let script = format!("[ $# = 0 ] || exit 0\necho $$ > pid\n{script}");
         std::fs::write(Path::new(&home.work()).join("script"), script).unwrap();
         home.type_into(&id, "./claude script\r");
         until("it is in front", || status(&home)[0]["session"]["app"] == "claude");
