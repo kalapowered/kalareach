@@ -2042,6 +2042,77 @@ async fn a_line_runs_as_written_however_the_desk_left_the_keys() {
     assert_eq!(ran.collect::<Vec<_>>(), expected);
 }
 
+/// What stands half-typed at the prompt makes way for a line from the phone. With key bindings of
+/// somebody else's it never does, and then a line is typed only where nothing stands.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_is_not_typed_behind_what_stands_at_the_prompt() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    let size = TermSize { cols: 80, rows: 24 };
+    let (machine_id, session) = (shell.machine.clone(), shell.session.clone());
+    let terminal = shell.core.terminal(machine_id, session, size, shell.phone.clone());
+    // As it should be: what stands there makes way, and comes back. Before its first prompt, no
+    // shell can tell.
+    shell.run("echo zero").await;
+    terminal.type_in(b"echo half-a".to_vec());
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(shell.run("echo between").await.output.trim(), "between");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    terminal.type_in(b"-line\r".to_vec());
+    assert_eq!(shell.done("echo half-a-line").await.output.trim(), "half-a-line");
+    shell.back().await;
+
+    let nothing = match shell.name.as_str() {
+        "zsh" => r"nothing() { :; }; zle -N nothing; bindkey -M emacs '\e[57999u' nothing",
+        "fish" => r"bind \e\[57999u true",
+        _ => r#"bind -x '"\e[57999u": true'"#,
+    };
+    shell.run(nothing).await;
+    assert_eq!(shell.run("echo first").await.output.trim(), "first");
+
+    terminal.type_in(b"echo rest-of".to_vec());
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    *shell.phone.refused.lock().unwrap() = Some(Vec::new());
+    shell.say("echo second", Vec::new());
+    let refusal = || shell.phone.refused.lock().unwrap().as_ref()?.first().cloned();
+    let (said, why) = wait("the refusal", refusal).await;
+    assert!(why.contains("something half-typed stands at the prompt"), "{why}");
+    talk.cancel(said);
+    wait("the refusal to go", || (*shell.phone.failed.lock().unwrap() == 0).then_some(())).await;
+    *shell.phone.refused.lock().unwrap() = None;
+    // What stands there is as it was, for the desk to go on with.
+    terminal.type_in(b"-the-desk\r".to_vec());
+    assert_eq!(shell.done("echo rest-of-the-desk").await.output.trim(), "rest-of-the-desk");
+    shell.back().await;
+    assert_eq!(shell.run("echo third").await.output.trim(), "third");
+    if shell.name != "zsh" {
+        return;
+    }
+
+    // A line that waited for the prompt keeps its row, for the person to send again.
+    let row = || {
+        shell.items().into_iter().rev().find_map(|item| match item.what {
+            What::Said { text, queued, held, .. } if text == "echo waited" => {
+                Some((item.id, queued, held))
+            }
+            _ => None,
+        })
+    };
+    shell.say("sleep 7; print -z echo of-its-own", Vec::new());
+    wait("sleep runs", || matches!(shell.now().state, SessionState::Working { .. }).then_some(()))
+        .await;
+    shell.say("echo waited", Vec::new());
+    wait("it waits", || row().filter(|row| row.1 && !row.2)).await;
+    let (id, ..) = wait("it is held", || row().filter(|row| row.2)).await;
+    terminal.type_in(b"\r".to_vec());
+    assert_eq!(shell.done("echo of-its-own").await.output.trim(), "of-its-own");
+    shell.back().await;
+    shell.row("held/send", &id).await;
+    assert_eq!(shell.done("echo waited").await.output.trim(), "waited");
+}
+
 /// zsh asks about a misspelled word before it tells of a command. A line from the phone isn't asked
 /// about, as the next one would be the answer, and what is asked at the desk is said on the phone.
 #[tokio::test(flavor = "multi_thread")]

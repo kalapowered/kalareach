@@ -80,7 +80,9 @@ __kr_preexec() {
 }
 
 __kr_line_ready() {
-  print -n "\e]133;B;aid=$KR_SESSION\a" >$TTY
+  # zsh has drawn by now what stands there already, such as a line that was put aside.
+  local typed=$PREBUFFER$BUFFER
+  print -n "\e]133;B;aid=$KR_SESSION;aside=1${typed:+;typed=1}\a" >$TTY
 }
 
 # kr's own claude and codex come first, so that they are connected however they are started.
@@ -93,15 +95,17 @@ __kr_path() {
 
 # Puts the half-typed line aside until the next prompt, for a command that comes from the phone. That
 # one is typed letter by letter, so vi keys must not be left where letters are commands. And zsh asks
-# nothing about its spelling: the next line from the phone would be the answer.
+# nothing about its spelling: the next line from the phone would be the answer. kr types the line only
+# once this has said that nothing else stands there.
 __kr_aside() {
   zle -K main
-  zle push-input
+  [[ -z $PREBUFFER$BUFFER ]] || zle push-input
   local name
   for name in correct correct_all; do
     [[ ! -o $name ]] || __kr_spelling+=($name)
   done
   unsetopt correct correct_all
+  print -n "\e]133;S;aid=$KR_SESSION\a" >$TTY
 }
 
 # Before what was typed runs, which may set these itself.

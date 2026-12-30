@@ -86,7 +86,7 @@ if not set -q __kr_marks
                 # The mark after the prompt has to come from inside it.
                 function fish_prompt
                     __kr_their_prompt
-                    printf '\e]133;B;aid=%s\a' "$KR_SESSION"
+                    printf '\e]133;B;aid=%s;aside=1\a' "$KR_SESSION"
                 end
             end
             # Where installed programs are found from: this shell's PATH, without our own folder.
@@ -119,13 +119,18 @@ if not set -q __kr_marks
     end
 
     # Puts the half-typed line aside until the next prompt, for a command that comes from the phone.
-    # That one is typed letter by letter, so vi keys must not be left where letters are commands.
+    # That one is typed letter by letter, so vi keys must not be left where letters are commands. kr
+    # types it only once this has said that nothing else stands there.
     function __kr_aside
-        set -g __kr_saved (commandline | string collect)
-        set -g __kr_cursor (commandline -C)
-        commandline -r ''
+        set -l line (commandline | string collect)
+        if test -n "$line"
+            set -g __kr_saved $line
+            set -g __kr_cursor (commandline -C)
+            commandline -r ''
+        end
         # Only vi keys type in a mode of that name.
         bind -M insert '' >/dev/null 2>&1; and set fish_bind_mode insert
+        printf '\e]133;S;aid=%s\a' "$KR_SESSION"
     end
     for mode in default insert visual replace replace_one operator
         bind -M $mode \e\[57999u __kr_aside

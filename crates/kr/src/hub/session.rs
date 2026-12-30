@@ -515,6 +515,11 @@ impl Cx {
         stopped.is_some_and(|stopped| stopped > read)
     }
 
+    /// The program that this types into, where that isn't the session's own shell.
+    pub fn program(&self) -> Option<u32> {
+        self.to
+    }
+
     /// Tells the task that follows the session.
     pub async fn mail(&self, mail: Mail) {
         if let Some(sender) = self.hub.mail_of(&self.session) {
@@ -797,7 +802,11 @@ impl Task {
         self.describe();
         loop {
             self.stopped();
-            self.type_waiting();
+            self.type_waiting().await;
+            let answers_by = match &self.shell {
+                Front::Shell(shell) => shell.answers_by(),
+                _ => None,
+            };
             tokio::select! {
                 news = self.news.recv() => match news {
                     Some(News::Output { offset, bytes }) => {
@@ -849,6 +858,8 @@ impl Task {
                 () = at(self.leave) => self.leave().await,
                 () = at(self.late) => self.window_is_late(),
                 () = at(self.startup_at) => self.start_program().await,
+                // `type_waiting` goes on with it.
+                () = at(answers_by) => {}
             }
         }
     }
@@ -892,7 +903,7 @@ impl Task {
         self.shell.output(&self.cx, &self.view, offset, bytes, &marks);
         self.marks(&marks);
         // The shell reads again, so pico is gone and the next one can be started.
-        if marks.iter().any(|marked| marked.mark == Mark::Ready)
+        if marks.iter().any(|marked| matches!(marked.mark, Mark::Ready { .. }))
             && let Some(reopen) = self.cx.take_reopen()
             && let Front::Shell(shell) = &mut self.shell
         {
@@ -1042,7 +1053,7 @@ impl Task {
                     self.at_rest();
                     self.describe();
                 }
-                Mark::Ready => {
+                Mark::Ready { .. } => {
                     self.marked = true;
                     // A program that the first prompt runs, as Git's does, was taken for work: no
                     // mark had said yet that this shell has any.
@@ -1058,6 +1069,7 @@ impl Task {
                         .update(&self.cx.session, |live| live.info.folder.clone_from(folder));
                 }
                 Mark::OutputOver
+                | Mark::Aside
                 | Mark::Title(_)
                 | Mark::Bell
                 | Mark::FullScreen(_)
@@ -1896,6 +1908,8 @@ impl Task {
                 // A line that is being offered to a program has no row yet, and would be lost.
                 if let Front::Shell(shell) = &mut self.shell {
                     shell.show_offered(&cx);
+                    shell.restarts();
+                    shell.go_on(&self.view).await;
                 }
                 self.save().await;
                 let _ = done.send(());
@@ -2141,15 +2155,19 @@ impl Task {
         (program != 0).then_some(agents::Reader { program, front: self.number, asks })
     }
 
-    /// Types a line that waits, once the shell is at its prompt with nothing in front of it.
-    fn type_waiting(&mut self) {
+    /// Types a line that waits, once the shell is at its prompt with nothing in front of it, and
+    /// has said that nothing else stands there.
+    async fn type_waiting(&mut self) {
+        if let Front::Shell(shell) = &mut self.shell {
+            shell.go_on(&self.view).await;
+        }
         if self.command.is_none()
             && self.over.is_none()
             && self.question.open().is_none()
             && !self.view.full_screen()
             && let Front::Shell(shell) = &mut self.shell
         {
-            shell.type_waiting(&self.cx);
+            shell.type_waiting(&self.cx).await;
         }
     }
 

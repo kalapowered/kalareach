@@ -12,8 +12,13 @@ use std::path::Path;
 pub enum Mark {
     /// The shell is about to draw its prompt (OSC 133 A).
     Prompt,
-    /// The prompt is there and the person can type (OSC 133 B).
-    Ready,
+    /// The prompt is there and the person can type (OSC 133 B). `asides`: this shell says when it
+    /// has put aside what stands there.
+    Ready {
+        asides: bool,
+    },
+    /// The shell has put aside what stood at its prompt, for a line from a phone (OSC 133 S).
+    Aside,
     /// A command starts, with its line if the shell gave it (OSC 133 C).
     Started {
         line: Option<String>,
@@ -61,6 +66,8 @@ pub struct ShellMark<'a> {
     pub again: bool,
     /// This shell marks its prompts and nothing of its commands, as cmd.
     pub silent: bool,
+    /// Something stands at the prompt already.
+    pub typed: bool,
 }
 
 /// `133;A`, `133;C;cmdline_url=ls%20-l;aid=ab12`, `133;D;0;aid=ab12`.
@@ -70,6 +77,8 @@ pub fn shell(osc: &str) -> Option<ShellMark<'_>> {
     let mut aid = None;
     let mut again = false;
     let mut silent = false;
+    let mut asides = false;
+    let mut typed = false;
     let mut line = None;
     let mut exit = None;
     for (i, part) in parts.enumerate() {
@@ -77,6 +86,8 @@ pub fn shell(osc: &str) -> Option<ShellMark<'_>> {
             Some(("aid", value)) => aid = Some(value),
             Some(("again", _)) => again = true,
             Some(("said", _)) => silent = true,
+            Some(("aside", _)) => asides = true,
+            Some(("typed", _)) => typed = true,
             // What a shell ran may be typed again from a phone, so no key may hide in it.
             Some(("cmdline_url", value)) => {
                 line = Some(percent(value)).filter(|line| !hides_keys(line, &['\n', '\t']));
@@ -88,13 +99,14 @@ pub fn shell(osc: &str) -> Option<ShellMark<'_>> {
     }
     let mark = match letter {
         "A" => Mark::Prompt,
-        "B" => Mark::Ready,
+        "B" => Mark::Ready { asides },
+        "S" => Mark::Aside,
         "C" => Mark::Started { line },
         "D" => Mark::Ended { exit },
         "E" => Mark::OutputOver,
         _ => return None,
     };
-    Some(ShellMark { mark, aid, again, silent })
+    Some(ShellMark { mark, aid, again, silent, typed })
 }
 
 /// `7;file://host/Users/me/My%20Things`

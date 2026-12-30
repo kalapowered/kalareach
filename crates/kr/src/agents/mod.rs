@@ -164,7 +164,7 @@ impl Front {
         let got = match self {
             Front::Claude(claude) => return claude.say(text, files, when, done),
             Front::Codex(codex) => return codex.say(text, files, when, done),
-            Front::Shell(shell) => shell.say(cx, text, files, when).await,
+            Front::Shell(shell) => return shell.say(cx, text, files, done).await,
             // A Codex that runs without us: its Enter waits for another look at its screen.
             Front::Screen(screen) if screen.is_codex() => {
                 return screen.say_to_codex(cx, text, files, done).await;
@@ -184,7 +184,7 @@ impl Front {
     pub async fn run(&mut self, cx: &Cx, command: &str, value: Option<&str>, done: Done) {
         let got = match self {
             Front::Claude(claude) => return claude.run(command, value, done),
-            Front::Shell(shell) => shell.run(cx, command, value).await,
+            Front::Shell(shell) => return shell.run(cx, command, value, done).await,
             Front::Screen(screen) => return screen.run(cx, command, value, done).await,
             Front::Codex(codex) => return codex.run(cx, command, value, done).await,
             Front::OpenCode(opencode) => opencode.run(cx, command, value).await,

@@ -358,7 +358,7 @@ fn marks_split_over_reads_and_from_elsewhere() {
         \x1b]133;D;130;aid=here\x1b\\\x1b]7;file://here/Users/me/My%20Things\x07";
     let expected = [
         Mark::Prompt,
-        Mark::Ready,
+        Mark::Ready { asides: false },
         Mark::Started { line: Some("ssh box \"x;y\"".into()) },
         Mark::Ended { exit: Some(130) },
         Mark::Folder("/Users/me/My Things".into()),
@@ -406,6 +406,33 @@ fn a_hidden_line_has_no_name() {
     // Typed as `!!`, which bash writes out.
     let written = told(wide, "!!\r\nmake test", "make%20test");
     assert_eq!(written.as_deref(), Some("make test"));
+}
+
+#[test]
+fn knows_whether_something_stands_at_the_prompt() {
+    let wide = TermSize { cols: 40, rows: 5 };
+    let narrow = TermSize { cols: 5, rows: 3 };
+    for screen in [wide, narrow] {
+        let mut view = View::new(screen, 0, "here");
+        assert!(!view.at_prompt());
+        view.output(b"above\r\n\x1b]133;A;aid=here\x07~/work $ ");
+        assert!(!view.at_prompt());
+        let marks = view.output(b"\x1b]133;B;aid=here;aside=1\x07");
+        assert_eq!(marks[0].mark, Mark::Ready { asides: true });
+        assert!(view.at_prompt());
+        view.output("half 名".as_bytes());
+        assert!(!view.at_prompt());
+        // As a shell clears its line.
+        view.output(b"\x08\x08\x08\x08\x08\x08\x08\x1b[J");
+        assert_eq!(view.at_prompt(), screen.cols == 40);
+        assert_eq!(view.output(b"\x1b]133;S;aid=here\x07")[0].mark, Mark::Aside);
+        // A search has a line of its own that is as long as the prompt.
+        view.output(b"\r(search)`");
+        assert!(!view.at_prompt());
+        // zsh tells only once it has drawn a line that comes back.
+        view.output(b"\r\n\x1b]133;A;aid=here\x07$ half\x1b]133;B;aid=here;aside=1;typed=1\x07");
+        assert!(!view.at_prompt());
+    }
 }
 
 #[test]

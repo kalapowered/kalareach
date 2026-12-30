@@ -122,7 +122,7 @@ __kr_last() {
   printf '\033]133;A;aid=%s\007' "$KR_SESSION"
   case ${PS1-} in
     *'133;B'*) ;;
-    *) PS1="${PS1-}"'\[\033]133;B;aid='"$KR_SESSION"'\007\]' ;;
+    *) PS1="${PS1-}"'\[\033]133;B;aid='"$KR_SESSION"';aside=1\007\]' ;;
   esac
   __kr_read_history
   __kr_history=$__kr_number
@@ -144,9 +144,18 @@ __kr_path() {
   PATH=$shims:${rest%:}
 }
 
+# Puts the half-typed line aside until the next prompt, for a command that comes from the phone. kr
+# types that only once this has said that nothing else stands there.
 __kr_aside() {
-  __kr_saved=$READLINE_LINE __kr_point=$READLINE_POINT
-  READLINE_LINE= READLINE_POINT=0
+  if [[ -n $READLINE_LINE ]]; then
+    __kr_saved=$READLINE_LINE __kr_point=$READLINE_POINT
+    READLINE_LINE= READLINE_POINT=0
+  fi
+  __kr_empty
+}
+
+__kr_empty() {
+  printf '\033]133;S;aid=%s\007' "$KR_SESSION"
 }
 
 __kr_back() {
@@ -156,6 +165,7 @@ __kr_back() {
 
 __kr_flag() {
   __kr_saved=1
+  __kr_empty
 }
 
 __kr_unbind() {
@@ -181,16 +191,19 @@ __kr_bind() {
     # bash 3.2 can't change the line from a function: it goes through the kill ring, with a letter
     # behind it so that an empty line kills something too. It runs functions only for keys of two
     # characters. In vi mode the line is only cleared: Ctrl-Y brings it back.
-    bind -x '"\C-x\C-^": __kr_flag'
+    bind -m emacs -x '"\C-x\C-^": __kr_flag'
+    # A key of its own: what a key runs is the same in every map.
+    bind -m vi-insert -x '"\C-x\C-b": __kr_empty'
     bind -x '"\C-x\C-]": __kr_unbind'
     bind -m emacs '"\e[57999u": "\C-e#\C-u\C-x\C-^"'
-    bind -m vi-insert '"\e[57999u": kill-whole-line'
+    bind -m vi-insert '"\e[57999u": "\C-x\C-_\C-x\C-b"'
+    bind -m vi-insert '"\C-x\C-_": kill-whole-line'
     # Not "D", which takes the letter after it here for where to delete to.
-    bind -m vi-command '"\e[57999u": "0d$i"'
+    bind -m vi-command '"\e[57999u": "0d$i\C-x\C-b"'
     # The same behind a lone Esc, which still waits for the key after it.
     bind -m emacs '"\e\e[57999u": "\C-e#\C-u\C-x\C-^"'
-    bind -m vi-command '"\e\e[57999u": "0d$i"'
-    bind -m vi-command '"[57999u": "0d$i"'
+    bind -m vi-command '"\e\e[57999u": "0d$i\C-x\C-b"'
+    bind -m vi-command '"[57999u": "0d$i\C-x\C-b"'
   fi
 } 2>/dev/null
 

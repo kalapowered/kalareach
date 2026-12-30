@@ -136,7 +136,7 @@ impl Screen {
     }
 
     pub fn output(&mut self, cx: &Cx, view: &View, _at: u64, _bytes: &[u8], marks: &[Marked]) {
-        if !self.shell && marks.iter().any(|marked| marked.mark == Mark::Ready) {
+        if !self.shell && marks.iter().any(|marked| matches!(marked.mark, Mark::Ready { .. })) {
             self.shell = true;
             cx.kind(SessionKind::Shell);
         }

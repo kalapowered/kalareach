@@ -4,12 +4,12 @@
 //! that doesn't never gets it: the line waits in the conversation and is typed at the shell's next
 //! prompt, unless the person has taken the terminal back first.
 
-use super::{Shell, Unrun, asks_for_more, run};
+use super::Shell;
+use super::typing::{Of, Typing};
 use crate::agents::{self, NAME_THE_FILE, quoter, unnamed};
 use crate::hold;
 use crate::hub::{Cx, Done, Mail, Queued, now};
 use crate::link::file_ref;
-use crate::shell::set_aside;
 use kr_wire::{Got, What, Why};
 use serde_json::json;
 use std::pin::pin;
@@ -269,13 +269,13 @@ impl Shell {
     }
 
     /// Types the first line that waits, if the shell is at its prompt and reads.
-    pub fn type_waiting(&mut self, cx: &Cx) {
+    pub async fn type_waiting(&mut self, cx: &Cx) {
         // A line that goes on by design brings no prompt: the next one is its rest.
         let goes_on = self
             .unrun
             .as_ref()
             .is_some_and(|line| line.more && line.since.elapsed() >= LATE_EDITOR);
-        let held = self.unrun.is_some() && !goes_on;
+        let held = self.unrun.is_some() && !goes_on || self.asking.is_some();
         let busy = self.run.is_some() || held || self.waiting.offered.is_some();
         let late = self.waiting.prompted.is_some_and(|at| at.elapsed() >= LATE_EDITOR);
         if !(self.ready || late || goes_on) || busy {
@@ -283,26 +283,9 @@ impl Shell {
         }
         let Some(id) = cx.queued(SHELL_LINES).into_iter().next() else { return };
         let Some(message) = cx.waiting(&id) else { return };
-        // Sent from here on, so it is never typed twice.
-        cx.put(id.clone(), message.row(false, false));
-        let line = line(id, &message);
-        let mut bytes = if goes_on { Vec::new() } else { set_aside(&self.reads()) };
-        bytes.extend(self.bytes(&line));
-        let typed = agents::with_files(&line.text, &line.files, quoter(&self.reads()));
-        let typed = typed.trim().to_owned();
-        let more = asks_for_more(&typed);
-        self.waiting.typed = Some((line.id.clone(), typed));
-        let said = run::Output::new(200);
-        self.unrun = Some(Unrun { since: Instant::now(), early: false, more, said });
-        (self.ready, self.waiting.prompted) = (false, None);
-        let cx = cx.clone();
-        tokio::spawn(async move {
-            // As any line at the prompt: what reads there is the shell that drew it.
-            if cx.type_in(&bytes).await.is_err() {
-                cx.queue(&line.id, message);
-                cx.hold(&line.id);
-            }
-        });
+        let Line { id, text, files } = line(id, &message);
+        // As any line at the prompt: what reads there is the shell that drew it.
+        self.type_at_prompt(cx, Typing { text, files, of: Of::Row(id) }).await;
     }
 
     /// Gives the line that is being offered its row, if it has none yet.
@@ -340,7 +323,7 @@ fn show(cx: &Cx, line: &Line) {
 }
 
 /// Only the person sends it now.
-fn keep(cx: &Cx, id: &str) {
+pub(super) fn keep(cx: &Cx, id: &str) {
     // An app from before held messages would show it as waiting for good.
     if cx.shows_held() {
         cx.hold(id);

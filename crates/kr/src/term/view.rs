@@ -243,7 +243,7 @@ impl View {
     }
 
     /// Whether the cursor stands right behind the prompt, so that nothing is typed or shown there.
-    fn at_prompt(&self) -> bool {
+    pub fn at_prompt(&self) -> bool {
         self.prompt_end.as_ref().is_some_and(|(row, cells, before)| {
             let now = self.before_cursor();
             // A change of size may move the row of a prompt at rest, so that only counts where
@@ -286,8 +286,8 @@ impl View {
                             self.extra.running = false;
                             self.prompt_end = None;
                         }
-                        Mark::Ready => {
-                            self.prompt_end = Some(self.before_cursor());
+                        Mark::Ready { .. } => {
+                            self.prompt_end = (!shell.typed).then(|| self.before_cursor());
                             // cmd says nothing of its commands, so it is not followed as a shell
                             // that does.
                             if shell.silent {

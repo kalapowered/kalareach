@@ -8,23 +8,25 @@ mod files;
 pub(super) mod links;
 mod palette;
 mod run;
+mod typing;
 mod waiting;
+use typing::{Of, Typing, answer};
 pub use waiting::{Reader, SHELL_LINES, Told};
 
 use crate::agents::aliases::Alias;
 use crate::agents::{self, NAME_THE_FILE, apps, quoter, screen, to_run, unnamed};
-use crate::hub::Cx;
+use crate::hub::{Cx, Done};
 use crate::paths;
 use crate::plugins;
-use crate::shell::set_aside;
 use crate::system;
 use crate::term::{Mark, Marked, View, key_bytes};
 use data_encoding::BASE64;
-use kr_wire::{Got, PaletteCommand, SessionKind, What, When, Why};
+use kr_wire::{Got, PaletteCommand, SessionKind, What, Why};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
 use std::time::Duration;
+use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 const HISTORY: usize = 50;
@@ -46,6 +48,10 @@ pub struct Shell {
     told: String,
     /// The shell prints our marks, so it can be asked to put a half typed line aside.
     marked: bool,
+    /// It answers that with a mark.
+    asides: bool,
+    /// Lines that wait for that mark.
+    asking: Option<typing::Asking>,
     /// The shell is cmd, which reads quotes and folders in its own way. Once it is known.
     cmd: Option<bool>,
     /// The program that the shell is, such as `zsh`. Once it is known.
@@ -56,8 +62,8 @@ pub struct Shell {
     paste: bool,
     app_cursor: bool,
     unrun: Option<Unrun>,
-    /// The shell has drawn a prompt since the last command.
-    at_prompt: bool,
+    /// The last command has ended, and the shell hasn't begun to draw its prompt yet.
+    between: bool,
     /// Its line editor reads at that prompt.
     ready: bool,
     /// Lines that wait for the prompt while a command runs.
@@ -83,7 +89,7 @@ pub struct Shell {
 #[serde(default)]
 struct Stash {
     marked: bool,
-    at_prompt: bool,
+    asides: bool,
     ready: bool,
     folder: String,
     told: String,
@@ -142,8 +148,6 @@ fn asks_for_more(line: &str) -> bool {
 /// A line that a phone typed at the prompt and that hasn't run.
 struct Unrun {
     since: Instant,
-    /// It was typed before the prompt was drawn, which is then no answer to it.
-    early: bool,
     /// It goes on by design, so what is sent next belongs to it.
     more: bool,
     /// What the shell has printed since.
@@ -214,7 +218,8 @@ impl Shell {
             let before = &bytes[next..place(marked.from).max(next)];
             match &marked.mark {
                 Mark::Started { line } => {
-                    (self.unrun, self.at_prompt, self.ready) = (None, false, false);
+                    (self.unrun, self.between, self.ready) = (None, false, false);
+                    self.not_typed(typing::STARTED);
                     self.waiting.prompted = None;
                     self.add(cx, before, cols);
                     self.end(cx, None);
@@ -227,7 +232,7 @@ impl Shell {
                     }
                 }
                 Mark::Ended { exit } => {
-                    (self.unrun, self.at_prompt, self.ready) = (None, false, false);
+                    (self.unrun, self.between, self.ready) = (None, true, false);
                     self.waiting.prompted = None;
                     self.add(cx, before, cols);
                     self.marked = true;
@@ -237,26 +242,15 @@ impl Shell {
                 }
                 Mark::Prompt => {
                     self.add(cx, before, cols);
-                    self.at_prompt = true;
-                    match &mut self.unrun {
-                        // The shell reads that line only now, at the prompt it has just drawn.
-                        Some(line) if line.early => {
-                            (line.early, line.since) = (false, Instant::now());
-                            line.said.raw.clear();
-                        }
-                        // A line that the shell couldn't read runs nothing, so there is no item of
-                        // it. What the shell said about it is all there is to show.
-                        _ => {
-                            if let Some(line) = self.unrun.take()
-                                && let Some(why) = refusal(&line.said.text(), &self.name)
-                            {
-                                let text = format!("Not run: {why}");
-                                cx.put(
-                                    format!("refused-{}", marked.from),
-                                    What::Note { text, bad: true },
-                                );
-                            }
-                        }
+                    self.between = false;
+                    // A line that the shell couldn't read runs nothing, so there is no item of it.
+                    // What the shell said about it is all there is to show.
+                    if let Some(line) = self.unrun.take()
+                        && let Some(why) = refusal(&line.said.text(), &self.name)
+                    {
+                        let text = format!("Not run: {why}");
+                        let id = format!("refused-{}", marked.from);
+                        cx.put(id, What::Note { text, bad: true });
                     }
                     // cmd marks only its prompts and not its commands, so its screen goes on showing.
                     self.marked |= self.reads() != "cmd";
@@ -271,8 +265,12 @@ impl Shell {
                     self.end(cx, None);
                     cx.commands(self.palette(cx));
                 }
-                Mark::Ready => {
-                    (self.marked, self.ready) = (true, true);
+                Mark::Ready { asides } => {
+                    (self.marked, self.ready, self.asides) = (true, true, *asides);
+                    continue;
+                }
+                Mark::Aside => {
+                    self.aside();
                     continue;
                 }
                 Mark::Folder(folder) => {
@@ -393,7 +391,7 @@ impl Shell {
     /// a new prompt: the shell waits for the rest of it, as after an open quote or a "\" at its end,
     /// or shows what it made of a "!!" before it runs that.
     pub fn unrun(&self) -> Option<(Instant, Option<String>)> {
-        let line = self.unrun.as_ref().filter(|line| !line.early)?;
+        let line = self.unrun.as_ref()?;
         Some((line.since, refusal(&line.said.text(), &self.name)))
     }
 
@@ -401,15 +399,13 @@ impl Shell {
     /// becomes a part of it.
     pub fn stuck(&self) -> bool {
         self.run.is_none()
-            && self
-                .unrun
-                .as_ref()
-                .is_some_and(|line| !line.early && !line.more && line.since.elapsed() >= UNRUN)
+            && self.unrun.as_ref().is_some_and(|line| !line.more && line.since.elapsed() >= UNRUN)
     }
 
     /// Somebody else types at the prompt now, and what stands there is theirs.
     pub fn taken_over(&mut self) {
         self.unrun = None;
+        self.not_typed(typing::TYPED);
     }
 
     /// From here on a shell without a mark says so on its screen.
@@ -563,115 +559,121 @@ impl Shell {
     pub async fn reopen(&mut self, cx: &Cx, command: &str, file: &str) -> String {
         let line = format!("{command} {}", quoter(&self.reads())(file));
         // Nobody waits to hear of it: nano is there to be seen.
-        let _ = self.say(cx, &line, &[], When::Queue).await;
+        self.say(cx, &line, &[], oneshot::channel().0).await;
         line
     }
 
     /// Types the line and submits it. While a command runs, it goes to that command.
-    pub async fn say(&mut self, cx: &Cx, text: &str, files: &[String], _when: When) -> Got {
+    pub async fn say(&mut self, cx: &Cx, text: &str, files: &[String], done: Done) {
         if unnamed(text, files) {
-            return agents::no(Why::Unsupported, NAME_THE_FILE);
+            return answer(cx, done, agents::no(Why::Unsupported, NAME_THE_FILE));
         }
-        let mut bytes = Vec::new();
+        if self.between && self.marked {
+            return self.say_later(cx, None, text, files, done);
+        }
+        let line = Typing { text: text.to_owned(), files: files.to_vec(), of: Of::Phone(done) };
         if self.run.is_none() && self.marked {
-            // What is said after a line that waits for more is the rest of it.
-            if self.unrun.is_none() {
-                bytes.extend(set_aside(&self.reads()));
-            }
-            let early = !self.at_prompt;
-            // Wide enough that nothing the shell says about a line is broken in two.
-            let said = || run::Output::new(200);
-            let line = self.unrun.get_or_insert_with(|| {
-                let since = Instant::now();
-                Unrun { since, early, more: false, said: said() }
-            });
-            line.more = asks_for_more(text);
+            self.type_at_prompt(cx, line).await;
+        } else {
+            self.type_lines(cx, vec![line], b"").await;
         }
-        let write = quoter(&self.reads());
-        bytes.extend(agents::typed(&agents::with_files(text, files, write), self.paste));
-        bytes.push(b'\r');
-        agents::type_in(cx, &bytes).await
     }
 
     /// Types a command at the prompt.
-    async fn submit(&mut self, cx: &Cx, line: &str) -> Got {
+    async fn submit(&mut self, cx: &Cx, line: &str, done: Done) {
         if self.run.is_some() {
-            return agents::no(Why::NotNow, "A command is still running.");
+            return answer(cx, done, agents::no(Why::NotNow, "A command is still running."));
         }
         // A button's command is a line of its own.
         if self.stuck() {
-            return agents::no(Why::NotNow, STUCK);
+            return answer(cx, done, agents::no(Why::NotNow, STUCK));
         }
         self.unrun = None;
-        self.say(cx, line, &[], When::Queue).await
+        self.say(cx, line, &[], done).await;
     }
 
-    pub async fn run(&mut self, cx: &Cx, command: &str, value: Option<&str>) -> Got {
+    pub async fn run(&mut self, cx: &Cx, command: &str, value: Option<&str>, done: Done) {
+        let line = match command {
+            "shell/continue" => match self.stopped_agent_line(cx).await {
+                Ok(line) => Some(line),
+                Err(why) => return answer(cx, done, why),
+            },
+            _ => self.line_of(command, value),
+        };
+        if let Some(line) = line {
+            return self.submit(cx, &line, done).await;
+        }
+        let got = self.press(cx, command).await;
+        answer(cx, done, got);
+    }
+
+    /// The line that a button types at the prompt.
+    fn line_of(&self, command: &str, value: Option<&str>) -> Option<String> {
         match (command, value) {
+            ("shell/history", Some(line)) => return Some(line.to_owned()),
+            ("shell/folder", Some(folder)) => return Some(self.go(folder)),
+            _ => {}
+        }
+        if let Some(app) = command.strip_prefix("start/") {
+            let reads = self.reads();
+            let word = |program: String| to_run(&program, &reads);
+            return apps::start_line(app, value.unwrap_or_default(), word, quoter(&reads));
+        }
+        // Its name and Enter, as if the person had typed it.
+        let name = command.strip_prefix("alias/")?;
+        let known = self.aliases_now().iter().any(|alias| alias.name == name);
+        known.then(|| name.to_owned())
+    }
+
+    /// The line that starts the agent again that a restart of the computer ended.
+    async fn stopped_agent_line(&self, cx: &Cx) -> Result<String, Got> {
+        let agent = cx.stopped_agent().ok_or_else(agents::not_now)?;
+        let here = cx.info().map(|info| info.folder).unwrap_or_default();
+        let there = agent.folder.clone();
+        let same = move || crate::hub::same_folder(&there, &here);
+        if system::aside(same).await != Some(true) {
+            let text = format!("Go to {} first. The conversation is there.", agent.folder);
+            return Err(agents::no(Why::NotNow, &text));
+        }
+        // An alias of the person's may do more than start it.
+        let alias = |alias: &&Alias| alias.name == agent.typed && alias.only_starts(&agent.app);
+        let reads = self.reads();
+        let start = match self.aliases_now().iter().find(alias) {
+            Some(alias) => Some(alias.name.clone()),
+            None => {
+                let word = |program: String| to_run(&program, &reads);
+                apps::start_line(&agent.app, "", word, quoter(&reads))
+            }
+        };
+        let start = start.ok_or_else(agents::not_now)?;
+        Ok(format!("{start} {}", agent.opens))
+    }
+
+    /// A button that presses keys.
+    async fn press(&mut self, cx: &Cx, command: &str) -> Got {
+        match command {
             // They answer what a command asks, and the prompt asks nothing.
-            (
-                "shell/enter" | "shell/yes" | "shell/no" | "shell/stop" | "shell/up" | "shell/down"
-                | "shell/tab" | "shell/escape",
-                _,
-            ) if self.run.is_none() && self.marked => {
+            "shell/enter" | "shell/yes" | "shell/no" | "shell/stop" | "shell/up" | "shell/down"
+            | "shell/tab" | "shell/escape"
+                if self.run.is_none() && self.marked =>
+            {
                 agents::no(Why::NotNow, "That command has ended.")
             }
-            ("shell/up" | "shell/down" | "shell/tab" | "shell/escape", _) => {
+            "shell/up" | "shell/down" | "shell/tab" | "shell/escape" => {
                 match key_bytes(command.trim_start_matches("shell/"), self.app_cursor) {
                     Some(keys) => agents::type_in(cx, &keys).await,
                     None => agents::not_now(),
                 }
             }
-            ("shell/enter", _) => agents::type_in(cx, b"\r").await,
-            ("shell/yes", _) => agents::type_in(cx, b"y\r").await,
-            ("shell/no", _) => agents::type_in(cx, b"n\r").await,
-            ("shell/stop", _) => agents::type_in(cx, b"\x03").await,
-            ("shell/clear", _) if self.run.is_none() => agents::type_in(cx, b"\x0c").await,
-            ("shell/history", Some(line)) => self.submit(cx, line).await,
-            ("shell/folder", Some(folder)) => self.submit(cx, &self.go(folder)).await,
-            ("shell/continue", _) => {
-                let Some(agent) = cx.stopped_agent() else { return agents::not_now() };
-                let here = cx.info().map(|info| info.folder).unwrap_or_default();
-                let there = agent.folder.clone();
-                let same = move || crate::hub::same_folder(&there, &here);
-                if system::aside(same).await != Some(true) {
-                    let text = format!("Go to {} first. The conversation is there.", agent.folder);
-                    return agents::no(Why::NotNow, &text);
-                }
-                // An alias of the person's may do more than start it.
-                let alias =
-                    |alias: &&Alias| alias.name == agent.typed && alias.only_starts(&agent.app);
-                let reads = self.reads();
-                let start = match self.aliases_now().iter().find(alias) {
-                    Some(alias) => Some(alias.name.clone()),
-                    None => {
-                        let word = |program: String| to_run(&program, &reads);
-                        apps::start_line(&agent.app, "", word, quoter(&reads))
-                    }
-                };
-                let Some(start) = start else { return agents::not_now() };
-                self.submit(cx, &format!("{start} {}", agent.opens)).await
-            }
-            _ => {
-                if let Some(app) = command.strip_prefix("start/") {
-                    let value = value.unwrap_or_default();
-                    let reads = self.reads();
-                    let word = |program: String| to_run(&program, &reads);
-                    let line = apps::start_line(app, value, word, quoter(&reads));
-                    let Some(line) = line else { return agents::not_now() };
-                    return self.submit(cx, &line).await;
-                }
-                // Its name and Enter, as if the person had typed it.
-                if let Some(name) = command.strip_prefix("alias/")
-                    && self.aliases_now().iter().any(|alias| alias.name == name)
-                {
-                    return self.submit(cx, name).await;
-                }
-                match screen::screen_keys(command, "", self.app_cursor) {
-                    Some(parts) if self.live.is_some() => screen::type_parts(cx, &parts).await,
-                    _ => agents::not_now(),
-                }
-            }
+            "shell/enter" => agents::type_in(cx, b"\r").await,
+            "shell/yes" => agents::type_in(cx, b"y\r").await,
+            "shell/no" => agents::type_in(cx, b"n\r").await,
+            "shell/stop" => agents::type_in(cx, b"\x03").await,
+            "shell/clear" if self.run.is_none() => agents::type_in(cx, b"\x0c").await,
+            _ => match screen::screen_keys(command, "", self.app_cursor) {
+                Some(parts) if self.live.is_some() => screen::type_parts(cx, &parts).await,
+                _ => agents::not_now(),
+            },
         }
     }
 
@@ -705,7 +707,7 @@ impl Shell {
         });
         serde_json::to_vec(&Stash {
             marked: self.marked,
-            at_prompt: self.at_prompt,
+            asides: self.asides,
             ready: self.ready,
             folder: self.folder.clone(),
             told: self.told.clone(),
@@ -721,8 +723,7 @@ impl Shell {
 
     pub fn restore(&mut self, cx: &Cx, blob: &[u8]) {
         let Ok(stash) = serde_json::from_slice::<Stash>(blob) else { return };
-        self.marked = stash.marked;
-        (self.at_prompt, self.ready) = (stash.at_prompt, stash.ready);
+        (self.marked, self.asides, self.ready) = (stash.marked, stash.asides, stash.ready);
         self.folder = stash.folder;
         self.told = stash.told;
         self.seen = stash.seen;

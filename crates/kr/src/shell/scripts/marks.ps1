@@ -111,7 +111,7 @@ function global:__kr_hook {
         # It may show whether the last command worked.
         if (-not $ok) { Write-Error 'kr' -ErrorAction Ignore }
         $text = & $global:__kr.Prompt
-        "$($text -join '')$(__kr_mark "133;B;aid=$env:KR_SESSION")"
+        "$($text -join '')$(__kr_mark "133;B;aid=$env:KR_SESSION;aside=1")"
     }
 
     # The phone sends this key, which no keyboard has, before a command of its own.
@@ -129,6 +129,8 @@ function global:__kr_hook {
         if ((Get-PSReadLineOption).EditMode -eq 'Vi') {
             [Microsoft.PowerShell.PSConsoleReadLine]::ViInsertMode()
         }
+        # kr types it only once this has said that nothing else stands there.
+        [Console]::Write((__kr_mark "133;S;aid=$env:KR_SESSION"))
     }
     Set-PSReadLineKeyHandler -Chord F24 -ScriptBlock $aside
     switch ((Get-PSReadLineOption).EditMode) {
@@ -159,7 +161,7 @@ function global:__kr_hook {
     __kr_path
 
     # This prompt is drawn already.
-    [Console]::Write("$(__kr_folder)$(__kr_mark "133;B;aid=$env:KR_SESSION")")
+    [Console]::Write("$(__kr_folder)$(__kr_mark "133;B;aid=$env:KR_SESSION;aside=1")")
 }
 
 function global:PSConsoleHostReadLine {
