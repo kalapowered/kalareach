@@ -34,7 +34,8 @@ final class TerminalController {
     @ObservationIgnored var resized: (TermSize) -> Void = { _ in }
     /// Something was drawn, which may reach further down the screen than before.
     @ObservationIgnored var showed: () -> Void = {}
-    /// The computer can be reached. What is pressed while it can't would run later, unseen.
+    /// The computer can be reached: the key row is grey while it can't. What is typed then still goes
+    /// to the core, which holds it for a short while and sends all of it or none, and says so.
     @ObservationIgnored var reachable: () -> Bool = { true }
 
     /// The rows down to the last one in use: the cursor's, or the last with text on it.
@@ -201,7 +202,6 @@ final class TerminalController {
     }
 
     func press(_ arrow: Arrow) {
-        guard reachable() else { return }
         let modifier = 1 + (alt != .off ? 2 : 0) + (ctrl != .off ? 4 : 0)
         let sequence: String
         if modifier > 1 {
