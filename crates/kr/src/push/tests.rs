@@ -302,8 +302,10 @@ async fn a_phone_that_wants_no_word_of_a_finished_turn_still_hears_what_asks() {
     ] {
         test.pusher.changed(&mut seen, session(SessionKind::Agent, state));
     }
+    let ended = Instant::now();
     let push = test.next().await;
     assert_eq!((push.note.what, push.pass), (NoteWhat::Finished, pass_of("p1").pass));
+    assert!(ended.elapsed() < Duration::from_millis(500), "nothing is waited for");
     test.quiet().await;
     let _ticket = test.pusher.hub.ask(ask("a1"));
     let mut rung = [test.next().await.pass, test.next().await.pass];

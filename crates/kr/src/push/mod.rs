@@ -43,8 +43,6 @@ const OPENED: Duration = Duration::from_secs(5);
 const LONG_TURN: Duration = Duration::from_secs(30);
 /// While an ask is open: who has stopped looking, or has only now given a pass.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
-/// An agent says that it finished, and writes its last line just after.
-const LAST_LINE: Duration = Duration::from_secs(1);
 /// How many rung phones the record keeps.
 const RANG: usize = 1000;
 /// After a start, what asks a question connects again, and an agent's follower gets ten seconds for
@@ -291,7 +289,9 @@ impl<O: Out> Pusher<O> {
     }
 
     async fn finished(self: Arc<Self>, session: Session, at: u64, failed: bool) {
-        sleep(if self.at_desk(&session.id) { DESK_WAIT } else { LAST_LINE }).await;
+        if self.at_desk(&session.id) {
+            sleep(DESK_WAIT).await;
+        }
         let session = self.hub.session(&session.id).unwrap_or(session);
         if !matches!(session.state, SessionState::Finished { at: now, .. } if now == at) {
             return;
