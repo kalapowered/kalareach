@@ -612,13 +612,12 @@ async fn act(
                 core.terminal(machine, arg(0)?, TermSize { cols: 100, rows: 32 }, seen.clone());
             tokio::time::sleep(Duration::from_millis(1500)).await;
             // What is there already isn't part of the answer.
-            let before = seen.drawn.lock().unwrap().len();
+            seen.drawn.lock().unwrap().clear();
             screen.type_in(format!("{}\r", arg(1)?).into_bytes());
             let wait = rest.get(2).and_then(|s| s.parse().ok()).unwrap_or(3);
             tokio::time::sleep(Duration::from_secs(wait)).await;
             let drawn = seen.drawn.lock().unwrap();
-            let new = &drawn[before.min(drawn.len())..];
-            say(&json!({ "terminal": String::from_utf8_lossy(new) }));
+            say(&json!({ "terminal": String::from_utf8_lossy(&drawn) }));
             screen.stop();
         }
         "stay" => {
