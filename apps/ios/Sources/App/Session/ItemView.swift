@@ -32,7 +32,7 @@ struct ItemView: View {
             MarkdownView(text: text, writing: writing).linksStart(in: item.from)
         case .thought(let text):
             ThoughtLine(text: text)
-        case .ran(let title, let detail, let state, let output, let more, let exit, let took, let folder, _):
+        case .ran(let title, let detail, let state, let output, let more, let exit, let took, let folder, let icon):
             if session?.kind == .shell {
                 if title.hasPrefix("cd "), output.isEmpty, state == .good {
                     FolderDivider(folder: String(title.dropFirst(3)))
@@ -44,7 +44,7 @@ struct ItemView: View {
             } else {
                 ToolLine(
                     title: title, detail: detail, state: state, asked: asked, output: output, more: more,
-                    took: took, item: item.id, store: store)
+                    took: took, icon: icon, item: item.id, store: store)
             }
         case .edited(let file, let created, let added, let removed, let diff):
             EditedLine(
@@ -337,6 +337,7 @@ private struct ToolLine: View {
     let output: String
     let more: Bool
     let took: UInt64?
+    let icon: String
     let item: String
     let store: ConversationStore
 
@@ -430,15 +431,13 @@ private struct ToolLine: View {
         return Text("\(verb) \(Text(parts[1]).font(Type.monoNote).foregroundStyle(.inkSecond))")
     }
 
-    /// A known verb and its object: then the detail is empty, or says which file or folder. A
-    /// command's row has the command as its detail, or what was said about the command.
+    /// A word and a file or a folder, which the detail then has in full. A command's row has the
+    /// command as its detail, or what was said about the command.
     private var namesAThing: Bool {
         let parts = title.split(separator: " ", maxSplits: 1)
-        guard parts.count == 2, verbSymbol != nil else { return false }
-        let isPath = !detail.contains(" ") && (detail.hasPrefix("/") || detail.dropFirst().hasPrefix(":\\"))
+        guard parts.count == 2, !detail.isEmpty else { return false }
         let name = String(parts[1])
-        let named = detail == name || detail.hasSuffix("/" + name) || detail.hasSuffix("\\" + name)
-        return detail.isEmpty || named || isPath
+        return detail == name || detail.hasSuffix("/" + name) || detail.hasSuffix("\\" + name)
     }
 
     private var metaColor: Color {
@@ -478,28 +477,8 @@ private struct ToolLine: View {
         case .open: OpenMark(size: 12)
         case .failed: Image(systemName: "xmark").font(.footnote.weight(.bold)).foregroundStyle(.danger)
         case .stopped: Image(systemName: "stop.circle").font(.footnote).foregroundStyle(.inkThird)
-        default: Image(systemName: symbol).font(.footnote).foregroundStyle(.inkThird)
-        }
-    }
-
-    private var symbol: String {
-        // A command, whatever its sentence begins with. "server: tool" is not one.
-        if !detail.isEmpty, !namesAThing, title.split(separator: " ").first?.hasSuffix(":") != true {
-            return "terminal"
-        }
-        return verbSymbol ?? "checkmark.circle"
-    }
-
-    private var verbSymbol: String? {
-        let verb = title.split(separator: " ").first.map { $0.lowercased() } ?? ""
-        return switch verb {
-        case "read", "opened", "open": "doc.text"
-        case "edited", "edit", "wrote", "write", "created", "update", "updated": "pencil"
-        case "searched", "search", "grep", "glob", "found", "look": "magnifyingglass"
-        case "fetched", "fetch", "browsed": "globe"
-        case "ran", "run": "terminal"
-        case "asked": "questionmark.circle"
-        default: nil
+        default:
+            Image(systemName: Picture.symbol(icon) ?? "checkmark.circle").font(.footnote).foregroundStyle(.inkThird)
         }
     }
 }

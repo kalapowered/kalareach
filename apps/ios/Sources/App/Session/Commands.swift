@@ -247,9 +247,14 @@ extension PaletteCommand {
         "tab": "⇥", "escape": "Esc",
     ]
 
-    /// The picture for one of the names the machine uses. No picture for a name we don't know.
-    var symbol: String? {
-        switch icon {
+    var symbol: String? { Picture.symbol(icon) }
+}
+
+/// The pictures that the machine has names for, on buttons and in the rows of a conversation.
+enum Picture {
+    /// Nothing for a name we don't know.
+    static func symbol(_ name: String) -> String? {
+        switch name {
         case "model": "cpu"
         case "compact": "arrow.down.right.and.arrow.up.left"
         case "clear": "eraser"
@@ -268,6 +273,10 @@ extension PaletteCommand {
         case "paste": "doc.on.clipboard"
         case "undo": "arrow.uturn.backward"
         case "start": "play.circle"
+        case "command": "terminal"
+        case "edit": "pencil"
+        case "stop": "stop"
+        case "web": "globe"
         default: nil
         }
     }
