@@ -2165,7 +2165,7 @@ async fn a_line_is_not_typed_behind_what_stands_at_the_prompt() {
 
     // What waits behind a message of two lines runs after both, also in a shell that takes them one
     // by one.
-    shell.say("sleep 1", Vec::new());
+    shell.begin("sleep 2").await;
     shell.say("echo o''ne\necho t''wo", Vec::new());
     shell.say("echo three", Vec::new());
     assert_eq!(shell.done("echo three").await.output.trim(), "three");
