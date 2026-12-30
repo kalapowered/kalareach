@@ -191,6 +191,9 @@ fn may(module: &Module, place: &Place, folder: &Path, config: &BTreeMap<String, 
         elsewhere: really::away,
         run: (!allow.run.is_empty()).then(program),
         // The server that we start, and the way through us to it.
-        http: allow.http.then(|| module::serves(std::process::id())).flatten(),
+        http: allow.http.then(|| {
+            let us = std::process::id();
+            module::serves(us, kr_hold::started(us))
+        }),
     }
 }

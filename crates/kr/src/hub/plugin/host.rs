@@ -264,7 +264,10 @@ fn may(follower: &Arc<Follower>) -> May {
         own: module::files(&follower.module().id),
         elsewhere: really::away,
         run: program,
-        http: allow.http.then(|| module::serves(follower.process.pid)).flatten(),
+        http: allow.http.then(|| {
+            let process = &follower.process;
+            module::serves(process.pid, Some(process.started))
+        }),
     }
 }
 

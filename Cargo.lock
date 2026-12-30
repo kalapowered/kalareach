@@ -2100,6 +2100,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tower",
  "wasmi",
  "windows-sys 0.61.2",
 ]

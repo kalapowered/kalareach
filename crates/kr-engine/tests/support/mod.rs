@@ -364,6 +364,7 @@ pub fn local_at(serves: impl Fn(SocketAddr) -> bool + Send + Sync + 'static) -> 
     // It is never used, but no client can be made without one.
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none());
-    Local::new(client.build().unwrap(), serves)
+    let builder =
+        || Some(reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()));
+    Local::new(builder, serves)
 }

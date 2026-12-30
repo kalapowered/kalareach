@@ -9,7 +9,7 @@ use kr_engine::{Limits, May, Stream, Wrong};
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
@@ -460,12 +460,59 @@ fn it_talks_http_to_its_own_program_and_to_nobody_else() {
     assert_eq!(failed(&plugin.get(more, &[]).0), Error::Gone);
 }
 
+/// Serves these in connections that stay open, and counts the requests.
+fn serve_on(answers: &'static [&'static str]) -> (u16, Arc<AtomicU32>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let asked = Arc::new(AtomicU32::new(0));
+    let asks = asked.clone();
+    std::thread::spawn(move || {
+        for mut to in listener.incoming().flatten() {
+            while to.read(&mut [0; 4096]).is_ok_and(|some| some > 0) {
+                let answer = answers[asks.fetch_add(1, Relaxed) as usize];
+                let len = answer.len();
+                let _ = write!(to, "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\n\r\n{answer}");
+                if answer == "bye" {
+                    break;
+                }
+            }
+        }
+    });
+    (port, asked)
+}
+
 #[test]
-fn a_slow_look_for_a_port_has_an_end_and_holds_up_only_its_own() {
-    let port = serve(vec![
-        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\none",
-        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\ntwo",
-    ]);
+fn a_program_that_takes_over_an_address_gets_no_request() {
+    let (port, asked) = serve_on(&["one", "two", "bye", "a secret"]);
+    let (its, looks) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicU32::new(0)));
+    let (whose, looked) = (its.clone(), looks.clone());
+    let may = move |may: &mut kr_engine::May| {
+        may.http = Some(local(move |_| {
+            looked.fetch_add(1, Relaxed);
+            whose.load(Relaxed)
+        }));
+    };
+    let plugin = Plugin::with("taken-over", limits(), may, Default::default());
+    let get = || {
+        let url = format!("http://127.0.0.1:{port}/");
+        plugin.get(Want::Http(Http { method: "GET".into(), url, ..Http::default() }), &[])
+    };
+    assert_eq!(get().1, b"one");
+    // The same connection has the same program at its other end.
+    let before = looks.load(Relaxed);
+    its.store(false, Relaxed);
+    assert_eq!((get().1, get().1), (b"two".to_vec(), b"bye".to_vec()));
+    assert_eq!(looks.load(Relaxed), before);
+    std::thread::sleep(Duration::from_millis(100));
+    // A new one may not, however lately that was seen.
+    assert_eq!(failed(&get().0), Error::NotSent);
+    assert_eq!(failed(&get().0), Error::NotAllowed);
+    assert_eq!(asked.load(Relaxed), 3);
+}
+
+#[test]
+fn a_slow_look_for_a_port_has_an_end_and_holds_up_no_connection() {
+    let (port, _) = serve_on(&["one", "two"]);
     let may = move |may: &mut kr_engine::May| {
         may.http = Some(local(move |asked| {
             if asked != port {
@@ -482,7 +529,7 @@ fn a_slow_look_for_a_port_has_an_end_and_holds_up_only_its_own() {
     assert_eq!(plugin.get(http(port, 0), &[]).1, b"one");
     let since = Instant::now();
     plugin.ask(http(1, 1000), &[]);
-    // This one is known already.
+    // This one has a connection already.
     assert_eq!(plugin.get(http(port, 0), &[]).1, b"two");
     assert_eq!(failed(&plugin.reply().0), Error::NotSent);
     assert!(since.elapsed() < Duration::from_millis(2900), "{:?}", since.elapsed());
@@ -507,7 +554,8 @@ fn a_look_for_a_port_that_took_too_long_is_of_use_for_the_next() {
     };
     assert_eq!(failed(&plugin.get(http(100), &[]).0), Error::NotSent);
     assert_eq!(plugin.get(http(0), &[]).1, b"one");
-    assert_eq!(looks.load(Relaxed), 1);
+    // The other look is for the connection itself.
+    assert_eq!(looks.load(Relaxed), 2);
 }
 
 #[test]

@@ -25,8 +25,8 @@ pub fn local() -> anyhow::Result<reqwest::Client> {
 
 /// For a plugin that speaks to its own program. It follows nothing, because the next server may be
 /// somebody else's.
-pub fn to_program() -> anyhow::Result<reqwest::Client> {
-    Ok(here()?.redirect(reqwest::redirect::Policy::none()).build()?)
+pub fn to_program() -> anyhow::Result<reqwest::ClientBuilder> {
+    Ok(here()?.redirect(reqwest::redirect::Policy::none()))
 }
 
 fn here() -> anyhow::Result<reqwest::ClientBuilder> {

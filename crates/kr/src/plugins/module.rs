@@ -464,7 +464,8 @@ pub fn host(id: &str, config: BTreeMap<String, String>) -> api::Host {
 }
 
 /// What a plugin's program serves on this computer: wherever this process or one below it answers.
-pub fn serves(pid: u32) -> Option<Local> {
-    let client = crate::web::to_program().ok()?;
-    Some(Local::new(client, move |at| system::answers_at(pid, at)))
+/// `started` is of the process, as another one can have its number later.
+pub fn serves(pid: u32, started: Option<u64>) -> Local {
+    let is_its = move |at| system::answers_at(pid, at) && kr_hold::started(pid) == started;
+    Local::new(|| crate::web::to_program().ok(), is_its)
 }

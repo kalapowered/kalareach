@@ -16,6 +16,7 @@ ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+tower.workspace = true
 # The portable dispatch is a loop. In the faster one each instruction calls the next, and it runs out
 # of stack where the compiler doesn't turn these calls into jumps. Nothing promises that it does, and
 # then one plugin ends all of `kr`.
