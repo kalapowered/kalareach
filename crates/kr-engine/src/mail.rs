@@ -67,14 +67,15 @@ pub enum Mail {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Wish {
     Person(u64),
-    Answer(String),
+    /// To an ask, as this request has asked it.
+    Answer(String, u64),
 }
 
 impl Wish {
     pub fn on(&self) -> On {
         match self {
             Wish::Person(person) => On::Person { person: *person },
-            Wish::Answer(ask) => On::Answer { ask: ask.clone() },
+            Wish::Answer(ask, of) => On::Answer { ask: ask.clone(), of: *of },
         }
     }
 }
@@ -114,7 +115,7 @@ impl Post {
         }
         let wish = match event {
             Event::Person { id, .. } => Some(Wish::Person(*id)),
-            Event::Answer { ask, .. } => Some(Wish::Answer(ask.clone())),
+            Event::Answer { ask, of, .. } => Some(Wish::Answer(ask.clone(), *of)),
             _ => None,
         };
         let shared = &self.shared;

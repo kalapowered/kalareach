@@ -223,7 +223,11 @@ impl Follower {
                 return person
                     .is_some_and(|(read, by)| Instant::now() < by && !self.cx.stopped_since(read));
             }
-            On::Answer { ask } => self.state().asks.get(ask).and_then(|ask| ask.answered_at()),
+            On::Answer { ask, of } => {
+                let state = self.state();
+                let open = state.asks.get(ask).filter(|open| open.of == *of);
+                open.and_then(|open| open.answered_at())
+            }
         };
         let lasts = |since: Instant| since.elapsed() < people::ANSWER;
         since.is_some_and(|since| lasts(since) && !self.cx.stopped_since(since))

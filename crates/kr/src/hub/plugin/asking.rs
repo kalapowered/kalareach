@@ -23,6 +23,8 @@ const CHANGED: &str = "The file changed. Look again.";
 pub struct Asking {
     /// In the plugin's words, as its files are looked at once more when a yes comes.
     ask: api::Ask,
+    /// The request of its instance that asked it last.
+    pub of: u64,
     /// What the phones call it, and what they are shown.
     phones: String,
     shown: Vec<u8>,
@@ -101,8 +103,13 @@ impl Follower {
         }
     }
 
+    /// Whether this request asked what is open now.
+    pub(super) fn asked_as(&self, ask: &str, of: u64) -> bool {
+        self.state().asks.get(ask).is_some_and(|open| open.of == of)
+    }
+
     /// Puts it in front of the person, or changes the one that is there.
-    pub(super) fn ask(self: &Arc<Self>, ask: api::Ask) {
+    pub(super) fn ask(self: &Arc<Self>, ask: api::Ask, of: u64) {
         let (card, shown) = self.card_of(&ask);
         let answer = {
             let mut state = self.state();
@@ -110,6 +117,7 @@ impl Follower {
                 None => None,
                 // The last instance asked the same, and perhaps somebody has answered since.
                 Some(open) => {
+                    open.of = of;
                     let left = std::mem::take(&mut open.left);
                     open.ask.hook.clone_from(&ask.hook);
                     let reply = open.reply.as_ref().filter(|_| left);
@@ -118,14 +126,20 @@ impl Follower {
             }
         };
         match answer {
-            None => self.puts(ask, card, shown, None),
+            None => self.puts((ask, of), card, shown, None),
             Some(None) => {}
-            Some(Some(answer)) => self.tell(Event::Answer { ask: ask.id, answer }),
+            Some(Some(answer)) => self.tell(Event::Answer { ask: ask.id, of, answer }),
         }
     }
 
     /// `say`: why the person is asked once more.
-    fn puts(self: &Arc<Self>, ask: api::Ask, mut card: Ask, shown: Vec<u8>, say: Option<&str>) {
+    fn puts(
+        self: &Arc<Self>,
+        (ask, of): (api::Ask, u64),
+        mut card: Ask,
+        shown: Vec<u8>,
+        say: Option<&str>,
+    ) {
         let refused = ask.hook.as_ref().and_then(|hook| self.state().refused.remove(hook));
         if let Some(why) = say.or(refused.as_deref()) {
             // Where the size of the change stands, which every view shows.
@@ -134,6 +148,10 @@ impl Follower {
         let mut phones = self.phones_ask(&ask.id);
         let before = self.state().asks.remove(&ask.id);
         if let Some(before) = before {
+            // It was given to what was asked before, and the module lets it go too.
+            if let Some((reply, _)) = before.reply {
+                reply.refused("The question changed. Look again.".to_owned());
+            }
             // Nobody allows what they haven't seen: a question that reads differently is another.
             phones = name(&[before.phones.as_bytes(), &shown]);
         }
@@ -141,7 +159,7 @@ impl Follower {
         let mut ticket = self.cx.put_ask(card);
         let answers = ticket.answers();
         let id = ask.id.clone();
-        let open = Asking { ask, phones, shown, ticket, reply: None, left: false };
+        let open = Asking { ask, of, phones, shown, ticket, reply: None, left: false };
         self.state().asks.insert(id.clone(), open);
         let follower = Arc::clone(self);
         self.runtime.spawn(async move {
@@ -158,14 +176,11 @@ impl Follower {
         let Some(answer) = talk::answer(&reply.answer) else { return };
         // A yes is for what was on the screen: a file may have changed under it since.
         if !matches!(answer, api::Answer::Deny { .. }) {
-            let Some((ask, shown)) =
-                self.state().asks.get(&id).map(|open| (open.ask.clone(), open.shown.clone()))
-            else {
-                return;
-            };
+            let open = |open: &Asking| ((open.ask.clone(), open.of), open.shown.clone());
+            let Some((ask, shown)) = self.state().asks.get(&id).map(open) else { return };
             let follower = Arc::clone(&self);
             let look = move || {
-                let (card, now) = follower.card_of(&ask);
+                let (card, now) = follower.card_of(&ask.0);
                 (ask, card, now)
             };
             // Reading files takes a moment.
@@ -180,16 +195,16 @@ impl Follower {
                 return self.puts(ask, card, now, Some(CHANGED));
             }
         }
-        let left = match self.state().asks.get_mut(&id) {
+        let (left, of) = match self.state().asks.get_mut(&id) {
             Some(open) => {
                 open.reply = Some((reply, Instant::now()));
-                open.left
+                (open.left, open.of)
             }
             None => return,
         };
         // The next instance gets it once it has asked the same.
         if !left {
-            self.tell(Event::Answer { ask: id, answer });
+            self.tell(Event::Answer { ask: id, of, answer });
         }
     }
 
@@ -272,7 +287,7 @@ impl Follower {
             Taken::Refused { text, over: false } => {
                 reply.refused(text.clone());
                 let (card, shown) = self.card_of(&open.ask);
-                let again = open.ask.clone();
+                let again = (open.ask.clone(), open.of);
                 self.state().asks.insert(ask.to_owned(), open);
                 self.puts(again, card, shown, Some(&text));
             }

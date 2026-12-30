@@ -60,15 +60,19 @@ pub fn want(follower: &Arc<Follower>, asked: Asked, want: Want, tail: Vec<u8>) {
         | Want::Forget { .. } => follower.message(asked, want),
 
         Want::Ask(ask) => {
-            follower.ask(ask);
+            follower.ask(ask, asked.id());
             asked.done();
         }
-        Want::Unask { ask, how } => {
-            follower.unask(&ask, how);
+        Want::Unask { ask, of, how } => {
+            if follower.asked_as(&ask, of) {
+                follower.unask(&ask, how);
+            }
             asked.done();
         }
-        Want::Answered { ask, how } => {
-            follower.answered(&ask, how);
+        Want::Answered { ask, of, how } => {
+            if follower.asked_as(&ask, of) {
+                follower.answered(&ask, how);
+            }
             asked.done();
         }
         Want::Card { card } => {

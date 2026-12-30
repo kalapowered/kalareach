@@ -386,8 +386,8 @@ impl Life {
             other => {
                 match &other {
                     Want::Did { person, .. } => drop(self.wishes.remove(&Wish::Person(*person))),
-                    Want::Answered { ask, .. } => {
-                        self.wishes.remove(&Wish::Answer(ask.clone()));
+                    Want::Answered { ask, of, .. } => {
+                        self.wishes.remove(&Wish::Answer(ask.clone(), *of));
                     }
                     _ => {}
                 }
