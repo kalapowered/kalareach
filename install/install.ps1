@@ -23,9 +23,10 @@ function Start-Setup($program, $words, $forNow) {
         # Also after Ctrl+C on the code for the phone, which stops this script too: `kr` has to be
         # a command in this window.
         $bin = Join-Path $env:LOCALAPPDATA 'Programs\KalaReach\bin'
+        if ($env:KR_HOME) { $bin = Join-Path $env:KR_HOME 'bin' }
         # Installs of earlier versions stay where they are.
-        if (-not (Test-Path (Join-Path $bin 'kr.exe'))) { $bin = Join-Path $HOME '.kalareach\bin' }
-        if ((Test-Path (Join-Path $bin 'kr.exe')) -and $env:Path.Split(';') -notcontains $bin) {
+        elseif (-not (Test-Path -LiteralPath (Join-Path $bin 'kr.exe'))) { $bin = Join-Path $HOME '.kalareach\bin' }
+        if ((Test-Path -LiteralPath (Join-Path $bin 'kr.exe')) -and $env:Path.Split(';') -notcontains $bin) {
             $env:Path = "$env:Path;$bin"
         }
     }
