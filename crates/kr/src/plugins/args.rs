@@ -72,7 +72,10 @@ impl<'a> Args<'a> {
             } else if !short.is_empty() {
                 // One that takes a value takes the rest of the word, or the next word.
                 for (place, letter) in arg.char_indices().skip(1) {
-                    args.letters.push(letter);
+                    // Behind the script they are the script's: `bash plot.sh -n 5`.
+                    if args.command.is_none() {
+                        args.letters.push(letter);
+                    }
                     if short.contains(letter) {
                         at += usize::from(place + letter.len_utf8() == arg.len());
                         break;

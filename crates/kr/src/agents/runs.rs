@@ -71,6 +71,8 @@ mod tests {
             "# don't look\npython3 bot.py",
             "powershell -ExecutionPolicy Bypass -File bot.py",
             "source bot.py",
+            // The option is the script's.
+            "bash bot.py -n 5",
         ] {
             assert!(runs(command), "{command}");
         }
