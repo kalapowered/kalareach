@@ -10,6 +10,9 @@ use std::ops::Range;
 const STRING: usize = 1024;
 /// And an array so many entries, the last ones.
 const ENTRIES: usize = 8;
+/// All of it together can't be much longer than this, whatever it is made of. What is further inside
+/// has less, down to an eighth, so that what stands outside is always there.
+const ALL: usize = 2 << 20;
 
 /// The id and the method of a JSON-RPC message.
 #[derive(Debug, Default, PartialEq)]
@@ -94,6 +97,10 @@ pub fn shortened(message: &[u8]) -> Vec<u8> {
                 to.push(byte);
                 open.push(None);
             }
+            b',' if to.len() > ALL >> open.len().saturating_sub(1).min(3) => {
+                at = end_of_all(message, at).unwrap_or(message.len());
+                continue;
+            }
             b',' => {
                 to.push(byte);
                 if let Some(Some(entries)) = open.last_mut() {
@@ -115,6 +122,15 @@ pub fn shortened(message: &[u8]) -> Vec<u8> {
         at += 1;
     }
     to
+}
+
+/// Where the array or object ends that this comma stands in.
+fn end_of_all(message: &[u8], comma: usize) -> Option<usize> {
+    let mut at = comma;
+    while matches!(message.get(at)?, b',' | b':') {
+        at = space(message, value(message, space(message, at + 1))?);
+    }
+    Some(at)
 }
 
 /// Drops the first entries of an array, but for the last ones.
@@ -214,6 +230,7 @@ fn string(message: &[u8], start: usize) -> Option<usize> {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+    use std::collections::BTreeMap;
 
     fn head(message: &str) -> Option<(Option<String>, Option<String>)> {
         let message = message.as_bytes();
@@ -276,5 +293,16 @@ mod tests {
         }
         let small = br#"{"a":[],"b":[1, 2],"c":"x"}"#;
         assert_eq!(shortened(small), small);
+    }
+    #[test]
+    fn a_shortened_message_has_a_limit_whatever_it_is_made_of() {
+        let many: BTreeMap<String, Value> =
+            (0..1_000_000).map(|at| (format!("field-{at}"), json!([at]))).collect();
+        let message = json!({ "id": 1, "result": { "a": { "b": many }, "z": "last" }, "z": true });
+        let short = shortened(message.to_string().as_bytes());
+        assert!(short.len() < ALL, "{}", short.len());
+        let short: Value = serde_json::from_slice(&short).unwrap();
+        assert_eq!((&short["result"]["z"], &short["z"]), (&json!("last"), &json!(true)));
+        assert!(short["result"]["a"]["b"].as_object().unwrap().len() > 1000);
     }
 }
