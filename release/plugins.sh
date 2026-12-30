@@ -40,7 +40,7 @@ config=${KR_RELEASE_CONFIG:-$HOME/.config/kalareach-release.env}
 export BUILD_HOST BUILD_DIR BUILD_SETUP
 # The settings may move XDG_CONFIG_HOME for another tool. gh keeps its own where it is.
 export GH_CONFIG_DIR="${GH_CONFIG_DIR:-$HOME/.config/gh}"
-downloads=$(sed -n 's/^pub const DOWNLOADS: &str = "\(.*\)";$/\1/p' "$repo/brand/src/lib.rs")
+downloads=${DOWNLOADS_URL:-$(sed -n 's/^pub const DOWNLOADS: &str = "\(.*\)";$/\1/p' "$repo/brand/src/lib.rs")}
 [ -n "$downloads" ] || die "no downloads address in brand/"
 
 public_key() { openssl pkey -in "$SIGNING_KEY" -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n'; }
