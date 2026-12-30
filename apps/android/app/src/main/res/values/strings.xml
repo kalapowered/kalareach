@@ -127,7 +127,6 @@
     <string name="minutes_ago">%1$d min ago</string>
     <string name="more">More</string>
     <string name="more_keys">More keys</string>
-    <string name="most_used">Most used</string>
     <string name="move_down">Move down</string>
     <string name="move_up">Move up</string>
     <string name="needs_you">Needs you</string>
@@ -344,8 +343,6 @@
     <string name="kr_program">kr</string>
     <string name="details">Details</string>
     <string name="ready">Ready</string>
-    <string name="skills">Skills</string>
-    <string name="your_aliases">Your aliases</string>
     <string name="commands">Commands</string>
     <string name="search">Find a command</string>
     <string name="no_curl">No curl? Use wget</string>

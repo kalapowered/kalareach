@@ -171,9 +171,12 @@ fun ScreenPane(
         Unsent(store)
         // While something is being typed on a low screen, the program's text needs the room.
         if (!cramped()) {
-            CommandRow(commands, working = false, bigStarts = false, openPalette) {
-                keyElsewhere(it, editing) || unseen && it.substringAfter('/') == "enter"
-            }
+            // The arrows stand below it too, and with the keyboard up the program needs the room.
+            val most = if (WindowInsets.isImeVisible) 1 else 2
+            CommandRow(
+                commands, working = false, bigStarts = false, openPalette, under = 120.dp, most = most,
+                grey = { unseen && it.substringAfter('/') == "enter" },
+            ) { keyElsewhere(it, editing) }
         }
         // By the program in front: a finger that rests on an arrow is for that one.
         key(front) {

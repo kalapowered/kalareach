@@ -1,19 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-// The palette of one session: the row above the bar, the whole palette, and what running a command
-// needs first (a choice, or a line of text).
+// The palette of one session: the whole list, and what running a command needs first (a choice, or a
+// line of text).
 
 package to.kala.reach.ui.session
 
 import androidx.compose.material.icons.outlined.PushPin
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.runtime.withFrameNanos
-import androidx.compose.foundation.gestures.scrollBy
 import to.kala.reach.design.KalaSheet
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -24,11 +20,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.RadioButtonChecked
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
@@ -61,17 +54,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.dp
 import to.kala.reach.R
-import to.kala.reach.design.Chip
 import to.kala.reach.design.IconAction
 import to.kala.reach.design.SectionLabel
 import to.kala.reach.design.Space
 import to.kala.reach.design.TextAction
 import to.kala.reach.design.Type
-import to.kala.reach.design.fadeEnd
-import to.kala.reach.design.wholeIn
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onPlaced
 import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.SessionRef
@@ -124,6 +113,9 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
     }
 
     val shown get() = entries.filter { !it.hidden }
+
+    /** The program in front. */
+    val front get() = model.session(ref)?.front
 
     /** Whether what is tapped would reach the computer now: without that the buttons are grey. */
     val live get() = model.card(ref.machine)?.link == MachineLink.Connected
@@ -217,25 +209,42 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
         }
     }
 
+    /** Which of the two rows each command stands in, for as long as one of them is still there. */
+    private val rows = HashMap<String, Int>()
+
+    /** The first above, the second under it, and so on. What comes later makes no other change its row. */
+    fun rowOf(shown: List<PaletteCommand>): List<Int> {
+        // Another program's commands start afresh.
+        if (shown.none { it.id in rows }) rows.clear()
+        val so = IntArray(2)
+        return shown.map { command ->
+            rows.getOrPut(command.id) { if (so[0] <= so[1]) 0 else 1 }.also { so[it]++ }
+        }
+    }
+
+    // The person's own order: list and rows agree again.
     fun pin(command: PaletteCommand, pinned: Boolean) {
+        rows.clear()
         model.core.pin(command.id, pinned)
         reload()
     }
 
     fun hide(command: PaletteCommand, hidden: Boolean) {
+        rows.clear()
         model.core.hide(command.id, hidden)
         reload()
     }
 
     /** Moves a pinned command to a place among the pinned ones. */
     fun movePin(command: PaletteCommand, to: Int) {
+        rows.clear()
         model.core.movePin(command.id, to.coerceAtLeast(0).toUInt())
         reload()
     }
 }
 
 /** A Start button, or a shell alias that starts an agent. */
-private val PaletteCommand.starting get() = start || id.startsWith("start/")
+internal val PaletteCommand.starting get() = start || id.startsWith("start/")
 
 internal val PaletteCommand.alias get() = id.startsWith("alias/")
 
@@ -248,80 +257,7 @@ private val PaletteCommand.isKey
         id.substringAfter('/') in
             setOf("up", "down", "left", "right", "word-left", "word-right", "tab", "escape")
 
-/** A skill of an app, "codex/skill/notes". */
-private val PaletteCommand.skill get() = id.split('/').getOrNull(1) == "skill"
-
-/**
- * Stop while something works, then the commands by use, and at the end the whole palette.
- * [bigStarts] says that the Start buttons are on screen, and [elsewhere] which commands have keys
- * of their own there; the row leaves both out.
- */
-@Composable
-fun CommandRow(
-    commands: Commands,
-    working: Boolean,
-    bigStarts: Boolean,
-    openAll: () -> Unit,
-    elsewhere: (String) -> Boolean = { false },
-) {
-    val p = kala
-    val tap = rememberTap(commands)
-    // While something works our own Stop comes first, so the machine's is not shown twice.
-    // What is on its way shows in the row, also when it was tapped in the list and doesn't live here.
-    val sent = commands.sending
-    val chips = commands.shown.filter { it.command.id == sent || it.row && !elsewhere(it.command.id) }
-        .map { it.command }
-        .filter { !(bigStarts && it.starting) && !(working && it.id.endsWith("/stop")) }
-    Row(Modifier.fillMaxWidth().padding(start = Space.xs), verticalAlignment = Alignment.CenterVertically) {
-        if (working) {
-            val haptics = LocalHapticFeedback.current
-            Chip(
-                stringResource(R.string.stop),
-                {
-                    haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                    commands.stop()
-                },
-                Modifier.padding(end = 6.dp).testTag("stop"), icon = Icons.Rounded.Stop, tinted = true,
-                enabled = !commands.stopping && commands.live, busy = commands.stopping,
-            )
-        }
-        val across = rememberLazyListState()
-        var window by remember { mutableStateOf<LayoutCoordinates?>(null) }
-        // Buttons that arrive in front of those already there are not left out of sight.
-        LaunchedEffect(chips.firstOrNull()?.id) { across.scrollToItem(0) }
-        // What is on its way is brought into the row, clear of the fade at its end.
-        val fade = with(LocalDensity.current) { 24.dp.toPx() }
-        LaunchedEffect(sent) {
-            val at = chips.indexOfFirst { it.id == sent }
-            if (at < 0) return@LaunchedEffect
-            withFrameNanos {}
-            val row = across.layoutInfo
-            val chip = row.visibleItemsInfo.firstOrNull { it.index == at }
-            if (chip == null) return@LaunchedEffect across.scrollToItem(at)
-            val over = chip.offset + chip.size - row.viewportEndOffset
-            if (over > -fade) across.scrollBy(over + fade)
-        }
-        LazyRow(
-            Modifier.weight(1f).onPlaced { window = it }.fadeEnd(across), across,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            items(chips, key = { it.id }) { command ->
-                Chip(
-                    command.name, { tap(command, null) }, Modifier.wholeIn { window }.testTag("command-${command.id}"),
-                    enabled = commands.free, busy = commands.sending == command.id, mono = command.alias,
-                )
-            }
-        }
-        IconAction(
-            Icons.Rounded.Apps, stringResource(R.string.all_commands), openAll,
-            Modifier.padding(horizontal = 4.dp).testTag("all-commands"), ground = p.fill, size = 40.dp,
-        )
-    }
-}
-
-private val Int.dp get() = androidx.compose.ui.unit.Dp(toFloat())
-
-/** Every command: pinned first, then by use, then the hidden ones. A long press pins and moves. */
+/** Every command in the order of the row, then the hidden ones. A long press pins and moves. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PaletteSheet(commands: Commands, onDismiss: () -> Unit) {
@@ -332,8 +268,7 @@ fun PaletteSheet(commands: Commands, onDismiss: () -> Unit) {
     val found = commands.entries.filter {
         word.isEmpty() || it.command.name.contains(word, true) || it.command.hint.contains(word, true)
     }
-    val (aliases, others) = found.filter { !it.pinned && !it.hidden }.partition { it.command.alias }
-    val (skills, rest) = others.partition { it.command.skill }
+    val (hidden, shown) = found.partition { it.hidden }
     KalaSheet(
         onDismiss = onDismiss, modifier = Modifier.statusBarsPadding(),
         state = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -349,18 +284,9 @@ fun PaletteSheet(commands: Commands, onDismiss: () -> Unit) {
         )
         // As tall as it can be, so that the field stays put while the search narrows the list.
         LazyColumn(Modifier.weight(1f).navigationBarsPadding()) {
-            fun group(label: Int, list: List<PaletteEntry>) {
-                if (list.isEmpty()) return
-                item(label) { SectionLabel(stringResource(label)) }
-                items(list, key = { "$label-${it.command.id}" }) { entry ->
-                    PaletteRow(commands, entry, pinned, onDismiss)
-                }
-            }
-            group(R.string.pinned, found.filter { it.pinned && !it.hidden })
-            group(R.string.most_used, rest)
-            group(R.string.skills, skills)
-            group(R.string.your_aliases, aliases)
-            group(R.string.hidden, found.filter { it.hidden })
+            items(shown, key = { it.command.id }) { PaletteRow(commands, it, pinned, onDismiss) }
+            if (hidden.isNotEmpty()) item("hidden") { SectionLabel(stringResource(R.string.hidden)) }
+            items(hidden, key = { it.command.id }) { PaletteRow(commands, it, pinned, onDismiss) }
             item("hold") {
                 Text(
                     stringResource(R.string.hold_to_change),
