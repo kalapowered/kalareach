@@ -471,7 +471,7 @@ impl Core {
         done(self.shared.call(&machine, call, TAPPED).await?)?;
         // The message that waited for this has gone in now, so it doesn't show as failed any more.
         if opens {
-            self.shared.drop_held(&machine, &session);
+            self.shared.drop_held(&machine, &session, front);
         }
         Ok(())
     }

@@ -783,11 +783,11 @@ impl Shared {
         self.save_soon();
     }
 
-    pub(crate) fn drop_held(&self, machine: &str, session: &str) {
+    pub(crate) fn drop_held(&self, machine: &str, session: &str, front: u64) {
         let mut model = self.model();
         model.outbox.0.retain(|out| {
             let held = out.failed.as_ref().is_some_and(|failed| failed.why == Why::Held);
-            !(held && out.machine == machine && out.session == session)
+            !(held && out.machine == machine && out.session == session && out.front == front)
         });
         model.tell_sending(machine, session);
         drop(model);
