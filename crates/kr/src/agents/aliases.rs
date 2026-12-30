@@ -274,9 +274,22 @@ fn uses<'a>(
     uses
 }
 
-/// The words of a line that begin its commands: in `cd shop && claude` both.
+/// The words of a line that begin its commands: in `cd shop && claude` both. What stands in
+/// quotes begins none.
 pub fn begins(line: &str) -> impl Iterator<Item = &str> {
-    line.split([';', '|', '&', '(', ')']).filter_map(|command| {
+    let mut quote = None;
+    let ends = move |c: char| match quote {
+        Some(end) => {
+            quote = quote.filter(|_| c != end);
+            false
+        }
+        None if c == '\'' || c == '"' => {
+            quote = Some(c);
+            false
+        }
+        None => matches!(c, ';' | '|' | '&' | '(' | ')'),
+    };
+    line.split(ends).filter_map(|command| {
         command.split_whitespace().find(|word| !word.contains('=') && *word != "sudo")
     })
 }
@@ -319,6 +332,7 @@ mod tests {
         assert_eq!(begins("clc"), "clc");
         assert_eq!(begins("cd ~/shop && FOO=1 clc --model opus; date"), "cd clc date");
         assert_eq!(begins("(cd ~/shop && clc)"), "cd clc");
+        assert_eq!(begins("claude 'Why does make && cc main.c fail?'; date"), "claude date");
     }
 
     fn summary(aliases: &[Alias]) -> Vec<(&str, &str, u32, bool)> {
