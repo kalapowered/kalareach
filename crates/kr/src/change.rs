@@ -8,7 +8,7 @@ use crate::system;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// A name longer than this is not one to look up.
 const LONG: usize = 4096;
@@ -163,6 +163,15 @@ fn soon<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<
     });
     thread.ok()?;
     made.recv_timeout(LOOK).ok()
+}
+
+/// How long a file is and when it was written last, or nothing where none is.
+pub fn stands(path: &str) -> Option<(u64, SystemTime)> {
+    let path = PathBuf::from(path);
+    soon(move || {
+        let about = std::fs::metadata(path).ok()?;
+        Some((about.len(), about.modified().ok()?))
+    })?
 }
 
 /// The lines of a file that an edit of `old` into `new` touches, as they are before and after it,

@@ -11,11 +11,12 @@ use super::follow::{Follow, Msg};
 use super::plugin;
 use super::text::short;
 use super::{Screen, ask};
+use crate::change;
 use crate::hub::{AskTicket, Cx, HookReply, Reply, now};
 use data_encoding::HEXLOWER;
 use kr_wire::{Answer, Ask, AskWhat, What};
 use serde_json::Value;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep};
 
@@ -370,14 +371,20 @@ fn card(cx: &Cx, from: &str, event: &Value, back: &str) -> Ask {
     let mut card = cx.change_ask(&name, what, &files);
     // Which isn't the program in front, if this one has a terminal of its own.
     "claude".clone_into(&mut card.app);
-    card.id = shown_id(from, &card);
+    // A file that is written whole may be another one by now, or one that wasn't there when the
+    // card came, and Claude Code writes over that too. The card can't show it, so its number does.
+    let stands = files.paths.first().filter(|_| tool == "Write").map(|path| change::stands(path));
+    card.id = shown_id(from, &card, stands);
     card
 }
 
 /// 32 hex digits, so that it goes into a push as it is (see `kr_net::ask_id`).
-fn shown_id(from: &str, card: &Ask) -> String {
+fn shown_id(from: &str, card: &Ask, stands: Option<Option<(u64, SystemTime)>>) -> String {
     let all = (from, &card.what, card.partly_shown, card.see_first, &card.changed);
-    let bytes = serde_json::to_vec(&all).expect("wire types always serialise");
+    let mut bytes = serde_json::to_vec(&all).expect("wire types always serialise");
+    if let Some(stands) = stands {
+        bytes.extend(format!("{stands:?}").as_bytes());
+    }
     let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
     HEXLOWER.encode(&digest.as_ref()[..16])
 }

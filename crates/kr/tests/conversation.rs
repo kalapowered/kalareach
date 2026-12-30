@@ -1578,10 +1578,14 @@ home = os.environ["HOME"]
 event = {"hook_event_name": "PermissionRequest", "session_id": "a", "cwd": home + "/work",
          "tool_name": "Edit", "permission_mode": "default",
          "tool_input": {"file_path": home + "/work/price", "old_string": "10", "new_string": "20"}}
-said = subprocess.run([home + "/.kalareach/bin/kr", "hook", "claude"], input=json.dumps(event),
-                      capture_output=True, text=True).stdout
-with open(home + "/decision", "w") as f:
-    f.write(said)
+def ask(decision):
+    said = subprocess.run([home + "/.kalareach/bin/kr", "hook", "claude"], input=json.dumps(event),
+                          capture_output=True, text=True).stdout
+    with open(home + "/" + decision, "w") as f:
+        f.write(said)
+ask("decision")
+event |= {"tool_name": "Write", "tool_input": {"file_path": home + "/work/new", "content": "a\n"}}
+ask("decision-2")
 input()
 "#;
     std::fs::write(&claude, script).unwrap();
@@ -1639,6 +1643,16 @@ input()
         std::fs::read_to_string(&decision).ok().filter(|said| said.contains("\"allow\""))
     })
     .await;
+
+    // A new file, where somebody has made one by now: it isn't written over by a yes for a new one.
+    let new = wait("the question for a new file", || asked(&third.id)).await;
+    let made = machine.home.join("work/new");
+    std::fs::write(&made, "from the desk\n").unwrap();
+    let why = refused(allow(new.id.clone()).await);
+    assert_eq!(why, "The file changed. Look again.");
+    let now = wait("the question once more", || asked(&new.id)).await;
+    assert!(std::fs::read_to_string(machine.home.join("decision-2")).is_err());
+    allow(now.id.clone()).await.expect("allowed");
 }
 
 /// The desk and the phone answer in the same moment, while the file changes under the question. It
