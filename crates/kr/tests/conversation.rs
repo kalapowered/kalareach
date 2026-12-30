@@ -1329,6 +1329,40 @@ async fn tmux_goes_to_the_next_pane_and_shows_it_alone() {
     becomes("2 1 1").await;
 }
 
+/// Many start tmux last in their start file, and no shell of ours comes to its prompt then. What was
+/// sent before is typed in there.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waits_goes_to_the_tmux_of_the_start_file() {
+    if std::process::Command::new("tmux").arg("-V").output().is_err() {
+        return;
+    }
+    for exec in ["", "exec "] {
+        let mut machine = Machine::start();
+        start_files(&machine.home);
+        let tmux = Tmux(machine.home.join("tmux").display().to_string());
+        let starts = format!("{exec}tmux -S {} -f /dev/null new-session", tmux.0);
+        let sh = format!("[ -n \"$TMUX\" ] || {{ touch ~/begun; sleep 1.2; {starts}; }}\n");
+        let fish = format!("set -q TMUX; or begin; touch ~/begun; sleep 1.2; {starts}; end\n");
+        for (file, starts) in
+            [(".zshrc", &sh), (".bashrc", &sh), (".config/fish/config.fish", &fish)]
+        {
+            let file = machine.home.join(file);
+            let ours = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(&file, starts.to_owned() + &ours).unwrap();
+        }
+        let (shell, _talk, _watch) = start(&mut machine).await;
+        let begun = machine.home.join("begun");
+        wait("the start file", || begun.exists().then_some(())).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        for name in ["first", "second"] {
+            shell.say(&format!("touch {name}"), Vec::new());
+            let file = machine.home.join("work").join(name);
+            wait(name, || file.exists().then_some(())).await;
+        }
+        assert_ne!(tmux.says("#{window_panes}"), "", "it ran after tmux");
+    }
+}
+
 /// The pico of this system, which a Mac calls nano. On Linux it comes with Alpine, or `KR_PICO` says
 /// where it is.
 fn pico() -> Option<PathBuf> {
@@ -2790,6 +2824,129 @@ async fn lines_wait_for_a_first_prompt_that_is_slow() {
     shell.say("touch built", Vec::new());
     shell.done("touch built").await;
     assert!(project.join("built").exists());
+}
+
+/// The start file runs programs in front, as many of them do with plugins, and what is sent to the
+/// new session at once is for the shell and not for those.
+#[tokio::test(flavor = "multi_thread")]
+async fn lines_wait_for_the_end_of_the_start_file() {
+    for first in ["line", "button", "app"] {
+        let mut machine = Machine::start();
+        start_files(&machine.home);
+        for file in [".zshrc", ".bashrc", ".config/fish/config.fish"] {
+            let file = machine.home.join(file);
+            let ours = std::fs::read_to_string(&file).unwrap();
+            // Quiet for longer than a shell without our lines at its prompt.
+            let runs = "touch ~/begun\nsleep 0.7\nsleep 0.6\necho starts\nsleep 2\n";
+            std::fs::write(&file, ours + runs).unwrap();
+        }
+        let project = machine.home.join("work/project");
+        std::fs::create_dir_all(&project).unwrap();
+        let app = (first == "app").then_some("python");
+        let (shell, _talk, _watch) = start_app(&mut machine, app).await;
+        let begun = machine.home.join("begun");
+        wait("the start file", || begun.exists().then_some(())).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        match first {
+            "line" => {
+                shell.say("cd project", Vec::new());
+                shell.say("touch built", Vec::new());
+                shell.done("touch built").await;
+                assert!(project.join("built").exists());
+            }
+            "button" => {
+                let front = shell.now().front;
+                let (machine, session) = (shell.machine.clone(), shell.session.clone());
+                let tap = shell.core.run(machine, session, front, "start/python".into(), None);
+                tap.await.expect("tapped");
+                shell.open("python3").await;
+            }
+            _ => shell.open("python3").await,
+        }
+    }
+}
+
+/// The start file asks something after a while. What was sent before that is no answer to it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_is_no_answer_to_what_the_start_file_asks_later() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let asks = "sleep 1\nprintf 'Would you like to update? [Y/n] '\nread -r update\n\
+                printf %s \"$update\" > ~/update\nsleep 1\n";
+    let fish = "sleep 1\nread -P 'Would you like to update? [Y/n] ' update\n\
+                printf %s $update > ~/update\nsleep 1\n";
+    for (file, asks) in [(".zshrc", asks), (".bashrc", asks), (".config/fish/config.fish", fish)] {
+        let file = machine.home.join(file);
+        let ours = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, asks.to_owned() + &ours).unwrap();
+    }
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.say("echo fi''rst", Vec::new());
+    let card = shell.carded("Would you like to update? [Y/n]").await;
+    shell.tap(&card, "n").await;
+    if shell.name == "fish" {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        shell.press("enter");
+    }
+    assert_eq!(shell.done("echo fi''rst").await.output.trim(), "first");
+    assert_eq!(std::fs::read_to_string(machine.home.join("update")).unwrap(), "n");
+}
+
+/// A start file that waits for any key takes the first one that comes, however long it ran before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_waits_while_the_start_file_waits_for_a_key() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    // Longer than a shell without our lines is waited for.
+    let zsh = "sleep 7\nread -rs -k 1 '?Press any key to go on '\n";
+    let bash = "sleep 7\nread -rs -n 1 -p 'Press any key to go on '\n";
+    for (file, asks) in [(".zshrc", zsh), (".bashrc", bash)] {
+        let file = machine.home.join(file);
+        let ours = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, asks.to_owned() + &ours).unwrap();
+    }
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    // fish reads a key in its own editor, which looks as its prompt does.
+    if shell.name == "fish" {
+        return;
+    }
+    shell.say("echo fi''rst", Vec::new());
+    tokio::time::sleep(Duration::from_secs(9)).await;
+    assert!(shell.waits("echo fi''rst").is_some());
+    shell.press("enter");
+    assert_eq!(shell.done("echo fi''rst").await.output.trim(), "first");
+}
+
+/// A shell without our lines never says that it is at its prompt. What waits for it is typed all
+/// the same, and a program that this starts gets what is said to it.
+#[tokio::test(flavor = "multi_thread")]
+async fn lines_wait_for_a_shell_without_marks_too() {
+    let mut machine = Machine::start();
+    std::fs::create_dir_all(machine.home.join(".config/fish")).unwrap();
+    for file in [".zshrc", ".bashrc", ".bash_profile", ".config/fish/config.fish"] {
+        std::fs::write(machine.home.join(file), "touch ~/begun\nsleep 1.2\n").unwrap();
+    }
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    let begun = machine.home.join("begun");
+    wait("the start file", || begun.exists().then_some(())).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let work = machine.home.join("work");
+    let there = |name: &'static str| {
+        let file = work.join(name);
+        wait(name, move || file.exists().then_some(()))
+    };
+    shell.say("touch one", Vec::new());
+    shell.say("sh -c 'touch asks; read -r said; echo $said > said'", Vec::new());
+    there("one").await;
+    there("asks").await;
+    // Until the phones have it in front.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    shell.say("yes", Vec::new());
+    there("said").await;
+    assert_eq!(std::fs::read_to_string(work.join("said")).unwrap(), "yes\n");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    shell.say("touch two", Vec::new());
+    there("two").await;
 }
 
 /// Something stands at the prompt that the shell doesn't put aside, so the line that waited for it

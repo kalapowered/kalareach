@@ -63,6 +63,8 @@ pub struct Shell {
     name: String,
     /// By now a shell with our lines would have printed a mark.
     overdue: bool,
+    /// It isn't at its first prompt yet, so a line waits for that.
+    begins: bool,
     /// From the last output: what typing has to look like.
     paste: bool,
     app_cursor: bool,
@@ -165,6 +167,12 @@ struct Unrun {
 fn kind(name: &str) -> String {
     let name = name.to_ascii_lowercase();
     if name == "pwsh" { "powershell".to_owned() } else { name }
+}
+
+/// Whether this button types a line at the prompt.
+pub fn is_line(command: &str) -> bool {
+    ["shell/continue", "shell/history", "shell/folder"].contains(&command)
+        || ["start/", "alias/"].iter().any(|kind| command.starts_with(kind))
 }
 
 impl Shell {
@@ -435,6 +443,10 @@ impl Shell {
         self.overdue = true;
     }
 
+    pub fn begins(&mut self, begins: bool) {
+        self.begins = begins;
+    }
+
     pub fn shows_screen(&self) -> bool {
         self.live.is_some()
     }
@@ -602,10 +614,12 @@ impl Shell {
 
     /// Types it at the prompt, or has it wait for the next one.
     async fn say_line(&mut self, cx: &Cx, line: Typing) {
-        if self.run.is_some() || !self.marked {
+        let first = !self.marked && self.begins;
+        if self.run.is_some() || !self.marked && !first {
             return self.type_line(cx, line, b"").await;
         }
         let early = match &self.unrun {
+            _ if first => true,
             // The shell still has the line before this one, which this isn't the rest of. Where
             // something was put aside, it comes back in between.
             Some(before) => !before.more,

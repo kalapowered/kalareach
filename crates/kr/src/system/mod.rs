@@ -37,7 +37,10 @@ pub use folders::{aside, ask_for_folders, why_no_folder};
 pub use linux::{name_process, new_groups};
 #[cfg(target_os = "macos")]
 pub use mac::{in_front, name_window, rename, window_name};
-pub use names::{pager as is_pager, picker as is_picker, plain as plain_name, shell as is_shell};
+pub use names::{
+    multiplexer as is_multiplexer, pager as is_pager, picker as is_picker, plain as plain_name,
+    shell as is_shell,
+};
 #[cfg(windows)]
 pub use service::replace_main;
 #[cfg(target_os = "linux")]
@@ -53,9 +56,10 @@ pub use terminal::{
 };
 #[cfg(unix)]
 pub use unix::{
-    Unshown, alive, append_private, folder_of, forget_typed, is_main, is_on_its_own, line_mode,
-    login_shell, make_private, member, modes, on_its_own, picking, private_folder, process,
-    program, random, replace, room_for_files, same_terminal, sudo_asks, unshown,
+    Unshown, alive, append_private, edits, folder_of, forget_typed, has_panes, is_main,
+    is_on_its_own, line_mode, login_shell, make_private, member, modes, on_its_own, picking,
+    private_folder, process, program, random, replace, room_for_files, same_terminal, sudo_asks,
+    unshown,
 };
 #[cfg(windows)]
 pub use windows::{
@@ -95,6 +99,17 @@ pub enum Unshown {
 #[cfg(windows)]
 pub fn unshown(_tty: &str) -> Option<Unshown> {
     None
+}
+
+/// Nor who has it.
+#[cfg(windows)]
+pub fn edits(_tty: &str) -> Option<bool> {
+    None
+}
+
+#[cfg(windows)]
+pub fn has_panes(_group: u32) -> bool {
+    false
 }
 
 /// Nor whether it keeps typing until a line ends.
