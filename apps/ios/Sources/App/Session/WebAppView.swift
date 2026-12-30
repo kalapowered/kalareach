@@ -55,6 +55,10 @@ struct WebAppView: View {
                 if let front {
                     // A link's preview would load it in a view that blocks nothing.
                     WebView(front.page).webViewLinkPreviews(.disabled).id(ObjectIdentifier(front))
+                        .overlay {
+                            // White until the first page arrives, which can take seconds.
+                            if front.page.isLoading, front.page.backForwardList.currentItem == nil { opening }
+                        }
                 } else if let failure {
                     VStack(spacing: Space.m) {
                         Text(failure).font(Type.second).foregroundStyle(.inkSecond).multilineTextAlignment(.center)
@@ -63,7 +67,7 @@ struct WebAppView: View {
                     }
                     .padding(Space.xl)
                 } else {
-                    QuietLine(text: "Opening", busy: true)
+                    opening
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -93,6 +97,12 @@ struct WebAppView: View {
             if front?.page.isLoading == false { front?.asked.loadedAgain = nil } else { notice = nil }
         }
         .onDisappear { close() }
+    }
+
+    private var opening: some View {
+        QuietLine(text: "Opening", busy: true)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.ground)
     }
 
     private var noticeLine: some View {
