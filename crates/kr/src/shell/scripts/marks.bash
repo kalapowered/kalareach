@@ -271,16 +271,21 @@ __kr_wrap() {
   fi
 }
 
-# Whether $1 is one of the commands in $2. bash writes a command with spaces of its own.
+# Whether $1 is one of the commands in $2. bash writes a command with spaces of its own. Our names
+# don't count: `last` is a command too.
 __kr_within() {
-  [[ ${2//[[:space:]]/} == *"${1//[[:space:]]/}"* ]]
+  local all=$2 ours
+  for ours in first boot last; do
+    all=${all//__kr_$ours/}
+  done
+  [[ ${all//[[:space:]]/} == *"${1//[[:space:]]/}"* ]]
 }
 
 # Before a command, $1: a start file that was read again may have set PROMPT_COMMAND anew, without
-# ours. $2 is the status of the command before.
+# ours. $2 is the status of the command before. $3: the function or file that it is in.
 __kr_rewrap() {
   # Not while such a file is still being read.
-  ((${#FUNCNAME[@]} == 2)) || return 0
+  [[ -z $3 ]] || return 0
   local theirs="${PROMPT_COMMAND[*]-}"
   __kr_wrap || return 0
   # What runs now is the first of what it was set to, so the command before has just ended.
@@ -296,7 +301,7 @@ __kr_each() {
   # Looked at here, as this runs before every command of a loop.
   [[ -n $__kr_fixed || ${PROMPT_COMMAND-} == __kr_first* &&
     (${PROMPT_COMMAND-} == *__kr_last || "${PROMPT_COMMAND[*]-}" == *__kr_last) ]] ||
-    __kr_rewrap "$1" "$code"
+    __kr_rewrap "$1" "$code" "$3"
   [[ $1 != *claude* && $1 != *codex* && $1 != *opencode* ]] || __kr_quiet "$1"
 }
 
@@ -342,12 +347,12 @@ __kr_boot() {
 }
 
 # The DEBUG trap: it finds the first command outside every start file, and on bash 3.2, which has
-# no PS0, the start of each command.
+# no PS0, the start of each command. $2: the function or file that the command is in. That can't be
+# told in here: once a Ctrl+C has ended a function, bash 3.2 goes on counting it.
 __kr_debug() {
   local code=$?
   # starship calls this from a function of its own.
-  ((${#FUNCNAME[@]} == 1)) ||
-    [[ -z $__kr_new && ${#FUNCNAME[@]} == 2 && ${FUNCNAME[1]} == starship_preexec_all ]] || return 0
+  [[ -z $2 || -z $__kr_new && $2 == starship_preexec_all ]] || return 0
   if [[ -z $__kr_installed ]]; then
     local replaced=
     [[ "${PROMPT_COMMAND[*]-}" == *__kr_boot* ]] || replaced=1
@@ -355,7 +360,7 @@ __kr_debug() {
     if [[ -n $__kr_new && -n $__kr_prior ]]; then
       eval "$__kr_prior"
     elif [[ -n $__kr_new ]]; then
-      trap '__kr_each "$BASH_COMMAND" "$_"; : "$_"' DEBUG
+      trap '__kr_each "$BASH_COMMAND" "$_" "${FUNCNAME-}"; : "$_"' DEBUG
     fi
     # A start file that set PROMPT_COMMAND anew took __kr_boot out of it, and what runs now is the
     # first of what it set: the last moment for the marks of the first prompt.
@@ -366,7 +371,7 @@ __kr_debug() {
   fi
   if [[ -z $__kr_new ]]; then
     [[ -n $__kr_fixed || ${PROMPT_COMMAND-} == __kr_first*__kr_last ]] ||
-      __kr_rewrap "$BASH_COMMAND" "$code"
+      __kr_rewrap "$BASH_COMMAND" "$code" "$2"
     if [[ -z $__kr_hooked && -n $__kr_waiting && $BASH_COMMAND != __kr_* ]] &&
       ! __kr_within "$BASH_COMMAND" "${PROMPT_COMMAND-}"; then
       __kr_started
@@ -385,7 +390,7 @@ if [[ -n $__kr_prior ]]; then
   __kr_prior_command=${__kr_words[2]-}
   unset __kr_words
 fi
-trap '__kr_debug "$_"; : "$_"' DEBUG
+trap '__kr_debug "$_" "${FUNCNAME-}"; : "$_"' DEBUG
 if __kr_lists; then
   PROMPT_COMMAND+=(__kr_boot)
 else
