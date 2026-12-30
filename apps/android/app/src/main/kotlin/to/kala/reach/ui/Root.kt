@@ -129,10 +129,11 @@ fun Root(model: AppModel) {
             model.newSession == null && !model.offerNotifications
         val join = model.join?.takeIf { !it.offered || calm }
         // No sheet rises over the keyboard, nor over a file or a page that was opened to be looked at:
-        // it comes once that is closed. One that is up stays while its own field is typed into.
+        // it comes once that is closed. One that is up stays while its own field is typed into. The offer
+        // of notifications is answered first too: the two would lie on each other.
         val looking = route.startsWith("file?") || route.startsWith("web/")
         val mayRise = !route.startsWith("pair") && join == null && !WindowInsets.isImeVisible && !looking
-        if (!route.startsWith("pair") && join == null) NeedsYouHost(model, mayRise)
+        if (!route.startsWith("pair") && join == null) NeedsYouHost(model, mayRise && !model.offerNotifications)
         // What rises here by itself needs no banner of the system over it.
         val shown = if (mayRise) model.machines.filter { it.link == MachineLink.Connected }.map { it.machine.id }.toSet() else emptySet()
         LifecycleResumeEffect(shown) {
