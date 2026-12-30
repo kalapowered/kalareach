@@ -97,23 +97,30 @@ pub fn shortened(message: &[u8]) -> Vec<u8> {
                 to.push(byte);
                 open.push(None);
             }
-            b',' if to.len() > ALL >> open.len().saturating_sub(1).min(3) => {
-                at = end_of_all(message, at).unwrap_or(message.len());
-                continue;
-            }
             b',' => {
-                to.push(byte);
+                let most = ALL >> open.len().saturating_sub(1).min(3);
                 if let Some(Some(entries)) = open.last_mut() {
+                    to.push(byte);
                     entries.push(to.len());
                     // Now and then, so that this never holds much more than it keeps.
                     if entries.len() > 2 * ENTRIES {
-                        forget(&mut to, entries);
+                        forget(&mut to, entries, ENTRIES);
                     }
+                    // The last ones count, so earlier ones make room for them.
+                    while entries.len() > 1 && to.len() > most / 2 {
+                        let fewer = entries.len() - 1;
+                        forget(&mut to, entries, fewer);
+                    }
+                } else if to.len() > most {
+                    at = end_of_all(message, at).unwrap_or(message.len());
+                    continue;
+                } else {
+                    to.push(byte);
                 }
             }
             b']' | b'}' => {
                 if let Some(Some(mut entries)) = open.pop() {
-                    forget(&mut to, &mut entries);
+                    forget(&mut to, &mut entries, ENTRIES);
                 }
                 to.push(byte);
             }
@@ -133,9 +140,9 @@ fn end_of_all(message: &[u8], comma: usize) -> Option<usize> {
     Some(at)
 }
 
-/// Drops the first entries of an array, but for the last ones.
-fn forget(to: &mut Vec<u8>, entries: &mut Vec<usize>) {
-    let Some(from) = entries.len().checked_sub(ENTRIES).filter(|&many| many > 0) else { return };
+/// Drops the first entries of an array, but for this many.
+fn forget(to: &mut Vec<u8>, entries: &mut Vec<usize>, most: usize) {
+    let Some(from) = entries.len().checked_sub(most).filter(|&many| many > 0) else { return };
     let (start, keep) = (entries[0], entries[from]);
     to.drain(start..keep);
     entries.drain(..from);
@@ -294,6 +301,26 @@ mod tests {
         let small = br#"{"a":[],"b":[1, 2],"c":"x"}"#;
         assert_eq!(shortened(small), small);
     }
+
+    #[test]
+    fn the_last_turn_is_there_however_much_the_others_hold() {
+        let item = |item: u32| {
+            let field = |at: u32| (format!("f{at}"), json!("x".repeat(5000)));
+            json!({ "id": item, "all": (0..12).map(field).collect::<BTreeMap<_, _>>() })
+        };
+        let turn =
+            |turn: u32| json!({ "id": turn, "items": (0..12).map(item).collect::<Vec<_>>() });
+        let turns: Vec<Value> = (0..40).map(turn).collect();
+        let message = json!({ "id": 1, "result": { "thread": { "turns": turns, "z": 1 } } });
+        let short = shortened(message.to_string().as_bytes());
+        assert!(short.len() < ALL, "{}", short.len());
+        let short: Value = serde_json::from_slice(&short).unwrap();
+        assert_eq!(short["result"]["thread"]["z"], 1);
+        let last = short["result"]["thread"]["turns"].as_array().unwrap().last().unwrap();
+        assert_eq!(last["id"], 39);
+        assert_eq!(last["items"].as_array().unwrap().last().unwrap()["id"], 11);
+    }
+
     #[test]
     fn a_shortened_message_has_a_limit_whatever_it_is_made_of() {
         let many: BTreeMap<String, Value> =
