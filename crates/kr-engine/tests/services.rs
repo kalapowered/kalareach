@@ -253,6 +253,34 @@ fn it_talks_http_to_its_own_program_and_to_nobody_else() {
 }
 
 #[test]
+fn a_slow_look_for_a_port_has_an_end_and_holds_up_only_its_own() {
+    let port = serve(vec![
+        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\none",
+        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\ntwo",
+    ]);
+    let may = move |may: &mut kr_engine::May| {
+        may.http = Some(local(move |asked| {
+            if asked != port {
+                std::thread::sleep(Duration::from_secs(3));
+            }
+            true
+        }));
+    };
+    let plugin = Plugin::with("slow-port", limits(), may, Default::default());
+    let http = |port: u16, within| {
+        let url = format!("http://127.0.0.1:{port}/");
+        Want::Http(Http { method: "GET".into(), url, within, ..Http::default() })
+    };
+    assert_eq!(plugin.get(http(port, 0), &[]).1, b"one");
+    let since = Instant::now();
+    plugin.ask(http(1, 1000), &[]);
+    // This one is known already.
+    assert_eq!(plugin.get(http(port, 0), &[]).1, b"two");
+    assert_eq!(failed(&plugin.reply().0), Error::NotSent);
+    assert!(since.elapsed() < Duration::from_millis(2900), "{:?}", since.elapsed());
+}
+
+#[test]
 fn with_too_many_streams_open_nothing_is_begun() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -328,6 +356,8 @@ fn closed_streams_and_given_up_requests_are_told_apart() {
     // Another one at the same time gets nothing.
     let more = Want::Next { of, most: 10, lines: false, now: true };
     assert_eq!(failed(&plugin.get(more, &[]).0), Error::NotAllowed);
+    let nothing = Want::Next { of, most: 0, lines: false, now: true };
+    assert_eq!(failed(&plugin.get(nothing, &[]).0), Error::NotAllowed);
     plugin.ask(Want::Close { of }, &[]);
     let answer = || {
         plugin.hear("an answer", |heard| match heard {

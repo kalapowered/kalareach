@@ -79,6 +79,9 @@ impl Instance {
         if code.only_answers() {
             return Err(io::Error::other("this plugin only answers questions"));
         }
+        if [limits.memory, limits.open, limits.waiting, limits.streams, limits.lines].contains(&0) {
+            return Err(io::Error::other("a limit is 0"));
+        }
         let (sender, mail) = mpsc::channel();
         let shared = Shared::new(limits.waiting, limits.message());
         let post = Post { mail: sender, shared: Arc::new(shared) };
@@ -404,5 +407,20 @@ impl Credit {
             self.left.saturating_add(earned).min(Credit::most(steady)).saturating_sub(work as i64);
         let owes = self.left.min(0).unsigned_abs();
         Duration::from_secs_f64((owes as f64 / steady.max(1) as f64).min(60.0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whoever_does_too_much_rests_until_it_is_paid() {
+        let mut credit = Credit::new(1000);
+        // What was saved up, and 5 seconds more.
+        let rest = credit.spend(15_000, 1000);
+        assert!((4.5..=5.0).contains(&rest.as_secs_f64()), "{rest:?}");
+        // Without the rest it still owes that.
+        assert!((4.0..=5.0).contains(&credit.spend(0, 1000).as_secs_f64()));
     }
 }

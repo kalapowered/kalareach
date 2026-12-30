@@ -6,7 +6,7 @@
 mod support;
 
 use kr_engine::Program;
-use kr_engine::api::{Error, Run, Want};
+use kr_engine::api::{Error, Reply, Run, Want};
 use std::time::{Duration, Instant};
 use support::{Plugin, all, failed, limits, next, stream};
 
@@ -22,6 +22,12 @@ const LONG: &str = "sleep 300 & echo $!; wait";
 const LONG: &str = "$p = Start-Process ping -ArgumentList '-n 300 127.0.0.1' -WindowStyle Hidden \
                     -PassThru; $p.Id; Wait-Process $p.Id";
 
+/// Leaves a file behind in its folder.
+#[cfg(unix)]
+const MARKS: &str = "touch started";
+#[cfg(windows)]
+const MARKS: &str = "New-Item started";
+
 fn shell(plugin: &str) -> Plugin {
     let run = |may: &mut kr_engine::May| {
         let (path, before): (_, &[&str]) = if cfg!(windows) {
@@ -32,8 +38,15 @@ fn shell(plugin: &str) -> Plugin {
         may.run = Some(Program {
             path: path.into(),
             before: before.iter().map(Into::into).collect(),
-            lines: vec![vec![SHORT.into()], vec![LONG.into()]],
+            lines: vec![vec![SHORT.into()], vec![LONG.into()], vec![MARKS.into()]],
         });
+        may.elsewhere = |path| {
+            // A disk that hardly answers any more.
+            if path.ends_with("slow") {
+                std::thread::sleep(Duration::from_secs(13));
+            }
+            false
+        };
     };
     Plugin::with(plugin, limits(), run, Default::default())
 }
@@ -73,6 +86,37 @@ fn a_program_ends_with_its_plugin() {
     assert!(runs(pid.trim().parse().unwrap()));
     plugin.fault("panic", &[]);
     gone(&pid);
+}
+
+#[test]
+fn a_disk_that_hangs_starts_nothing_later_and_holds_up_no_one_for_long() {
+    let plugin = shell("hangs");
+    let run = |folder: String| Run { args: vec![MARKS.into()], folder, ..Run::default() };
+    let slow = plugin.theirs("slow");
+    std::fs::create_dir(&slow).unwrap();
+    // It works where the disk answers.
+    let of = stream(&plugin.get(Want::Run(run(plugin.theirs(""))), &[]).0);
+    all(&plugin, of);
+    assert!(std::fs::exists(plugin.theirs("started")).unwrap());
+
+    let since = Instant::now();
+    plugin.ask(Want::Run(run(slow.clone())), &[]);
+    // All other places for a look are taken too, and one more waits.
+    for _ in 0..15 {
+        plugin.ask(Want::Look { path: slow.clone() }, &[]);
+    }
+    plugin.ask(Want::Look { path: plugin.theirs("") }, &[]);
+    for _ in 0..17 {
+        assert_eq!(failed(&plugin.reply().0), Error::TimedOut);
+    }
+    assert!((9..13).contains(&since.elapsed().as_secs()), "{:?}", since.elapsed());
+    std::thread::sleep(Duration::from_secs(16).saturating_sub(since.elapsed()));
+    assert!(!std::fs::exists(plugin.folder.join("theirs/slow/started")).unwrap());
+    // And then there is room again.
+    assert!(matches!(
+        plugin.get(Want::Look { path: plugin.theirs("") }, &[]).0,
+        Reply::File { .. }
+    ));
 }
 
 /// Waits until a process has ended.

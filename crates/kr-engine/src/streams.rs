@@ -108,7 +108,7 @@ impl Stream {
     /// What has come, at most so many bytes, or whole lines: then a line that is longer than that
     /// comes alone.
     pub(crate) fn take(&self, most: usize, lines: bool) -> (Piece, Vec<u8>) {
-        lock(&self.waiting).take(most.max(1), lines)
+        lock(&self.waiting).take(most, lines)
     }
 
     /// Sends bytes to the other side, after all that was sent before, and only if what they are for

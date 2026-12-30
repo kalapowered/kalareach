@@ -250,6 +250,10 @@ impl Life {
                 What::Sleep(keeper.runtime.spawn(done).abort_handle())
             }
             Want::Next { of, most, lines, now } => match self.streams.get(&of).cloned() {
+                Some(_) if most == 0 => {
+                    asked.failed(Error::NotAllowed, "it asks for nothing");
+                    What::Sent
+                }
                 Some(_) if self.takes_from(of) => {
                     asked.failed(Error::NotAllowed, "it already waits for this stream");
                     What::Sent
