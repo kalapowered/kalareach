@@ -41,6 +41,7 @@ from person import (
     keys,
     lines,
     main_pid,
+    main_runs,
     must,
     open_agent,
     pair,
@@ -160,7 +161,7 @@ def newest():
 def look():
     """Every session is as it was, for the computer and for each phone."""
     time.sleep(3)
-    seen = buttons()
+    seen, new = buttons(), main_runs() == newest()
     for one in Open.every.values():
         now = one.now()
         if not expect(f"{one.name}: the session is there", now):
@@ -181,7 +182,8 @@ def look():
         had, rows = ([row["id"] for row in rows if row["is"] != "link"] for rows in (one.had, one.rows()))
         expect(f"{one.name}: its conversation, {len(had)} rows", [row for row in rows if row in had] == had
                and len(set(rows)) == len(rows), [had, rows])
-        if links := [row for row in one.rows() if row["is"] == "link"]:
+        # The old kr takes the port of any OpenCode in the folder for one.
+        if new and (links := [row for row in one.rows() if row["is"] == "link"]):
             expect(f"{one.name}: no web app that nobody started", False, links)
         for name in PHONES:
             offers, before = ids(seen[name][one.name]), one.buttons[name]
