@@ -1106,26 +1106,73 @@ fn words_for_a_program_that_has_ended_never_reach_the_shell() {
     assert_eq!(got["got"], "done", "{got}");
 }
 
+/// A stand-in for Claude Code in a session of its own, a shell that goes by its name, whose
+/// conversation a hook has named.
+struct StandIn {
+    home: Home,
+    id: String,
+    transcript: PathBuf,
+}
+
+impl StandIn {
+    /// `records`: what the conversation holds when the hook names it.
+    fn start(name: &str, records: &[Value]) -> (StandIn, Main) {
+        let home = Home::new(name);
+        let main = Main::start(&home);
+        let id = start(&home, "one");
+        std::os::unix::fs::symlink("/bin/bash", Path::new(&home.work()).join("claude")).unwrap();
+        home.type_into(&id, "./claude -c 'read -r line; :'\r");
+        until("it is in front", || status(&home)[0]["session"]["app"] == "claude");
+        let transcript = home.0.join("conversation.jsonl");
+        let claude = StandIn { home, id, transcript };
+        claude.write(records);
+        claude.hook(json!({ "hook_event_name": "SessionStart", "source": "startup" }));
+        (claude, main)
+    }
+
+    fn write(&self, records: &[Value]) {
+        let mut file =
+            std::fs::OpenOptions::new().create(true).append(true).open(&self.transcript).unwrap();
+        for record in records {
+            writeln!(file, "{record}").unwrap();
+        }
+    }
+
+    fn hook(&self, mut event: Value) {
+        event["session_id"] = "s".into();
+        event["transcript_path"] = json!(self.transcript);
+        let mut hook = self.home.kr(&["hook", "claude"]);
+        hook.env("KR_SESSION", &self.id);
+        hook.env_remove("CLAUDE_PID").env_remove("CLAUDE_CODE_ENTRYPOINT");
+        let mut hook = hook.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        hook.stdin.take().unwrap().write_all(event.to_string().as_bytes()).unwrap();
+        assert!(hook.wait().unwrap().success());
+    }
+
+    /// The conversation as a phone gets it.
+    fn shown(&self) -> Vec<Value> {
+        let older = json!({ "do": "older", "session": self.id, "before": 1u64 << 62, "limit": 50 });
+        call(&self.home, older, None)["items"].as_array().cloned().unwrap_or_default()
+    }
+
+    fn until_shown(&self, what: &str, text: &str) {
+        until(what, || self.shown().iter().any(|item| item["what"]["text"] == text));
+    }
+}
+
+fn wrote(uuid: &str, text: &str) -> Value {
+    json!({ "type": "assistant", "uuid": uuid, "message": { "content":
+        [{ "type": "text", "text": text }] } })
+}
+
+fn asked(uuid: &str, text: &str) -> Value {
+    json!({ "type": "user", "uuid": uuid, "message": { "content": text } })
+}
+
 /// Claude Code goes on while the main process is away for an update: a sentence, then a task is
 /// ticked. The task's line was shown before, and the sentence must not get lost behind that.
 #[test]
 fn what_claude_code_wrote_while_the_main_process_was_away_is_shown() {
-    let home = Home::new("away");
-    let main = Main::start(&home);
-    let id = start(&home, "one");
-    // A stand-in for Claude Code: a shell that goes by its name.
-    std::os::unix::fs::symlink("/bin/bash", Path::new(&home.work()).join("claude")).unwrap();
-    home.type_into(&id, "./claude -c 'read -r line; :'\r");
-    until("it is in front", || status(&home)[0]["session"]["app"] == "claude");
-
-    let transcript = home.0.join("conversation.jsonl");
-    let write = |records: &[Value]| {
-        let mut file =
-            std::fs::OpenOptions::new().create(true).append(true).open(&transcript).unwrap();
-        for record in records {
-            writeln!(file, "{record}").unwrap();
-        }
-    };
     let tool = |id: &str, name: &str, input: Value| {
         json!({ "type": "assistant", "uuid": format!("a{id}"), "message": { "content":
             [{ "type": "tool_use", "id": id, "name": name, "input": input }] } })
@@ -1134,33 +1181,71 @@ fn what_claude_code_wrote_while_the_main_process_was_away_is_shown() {
         json!({ "type": "user", "uuid": format!("r{id}"), "toolUseResult": result, "message":
             { "content": [{ "type": "tool_result", "tool_use_id": id, "content": "done" }] } })
     };
-    write(&[
-        json!({ "type": "user", "uuid": "u1", "message": { "content": "Do both" } }),
-        tool("t1", "TaskCreate", json!({ "subject": "The tests" })),
-        result("t1", json!({ "task": { "id": "1" } })),
-    ]);
-    let event = json!({ "hook_event_name": "SessionStart", "source": "startup",
-                        "session_id": "s", "transcript_path": transcript });
-    let mut hook = home.kr(&["hook", "claude"]);
-    hook.env("KR_SESSION", &id).env_remove("CLAUDE_PID").env_remove("CLAUDE_CODE_ENTRYPOINT");
-    let mut hook = hook.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
-    hook.stdin.take().unwrap().write_all(event.to_string().as_bytes()).unwrap();
-    assert!(hook.wait().unwrap().success());
-    let shown = || {
-        let older = json!({ "do": "older", "session": id, "before": 1u64 << 62, "limit": 50 });
-        call(&home, older, None)["items"].to_string()
-    };
-    until("the list of tasks is shown", || shown().contains("The tests"));
+    let (claude, main) = StandIn::start(
+        "away",
+        &[
+            asked("u1", "Do both"),
+            tool("t1", "TaskCreate", json!({ "subject": "The tests" })),
+            result("t1", json!({ "task": { "id": "1" } })),
+        ],
+    );
+    let shows = |words: &str| Value::Array(claude.shown()).to_string().contains(words);
+    until("the list of tasks is shown", || shows("The tests"));
 
     main.stop();
-    write(&[
-        json!({ "type": "assistant", "uuid": "a2", "message": { "content":
-            [{ "type": "text", "text": "Tests pass, now the docs" }] } }),
+    claude.write(&[
+        wrote("a2", "Tests pass, now the docs"),
         tool("t2", "TaskUpdate", json!({ "taskId": "1", "status": "completed" })),
         result("t2", json!({ "success": true })),
     ]);
-    let _main = Main::start(&home);
-    until("what was written meanwhile is shown", || shown().contains("Tests pass, now the docs"));
+    let _main = Main::start(&claude.home);
+    until("what was written meanwhile is shown", || shows("Tests pass, now the docs"));
+}
+
+/// A message waits and is taken, both while the main process is away: it stands where it was
+/// taken, behind what was written while it waited.
+#[test]
+fn a_message_that_waited_while_the_main_process_was_away_stands_where_it_was_taken() {
+    let (claude, main) = StandIn::start("waited", &[asked("u1", "Do both")]);
+    claude.until_shown("the first message is shown", "Do both");
+
+    main.stop();
+    let queue = |operation: &str, text: Value| {
+        json!({ "type": "queue-operation", "operation": operation, "content": text,
+                "timestamp": "2030-01-01T10:00:00.000Z" })
+    };
+    claude.write(&[
+        queue("enqueue", json!("and the docs")),
+        wrote("a1", "Tests pass"),
+        queue("dequeue", Value::Null),
+        asked("u2", "and the docs"),
+        wrote("a2", "Docs done"),
+    ]);
+    let _main = Main::start(&claude.home);
+    claude.until_shown("what was written meanwhile is shown", "Docs done");
+    let texts: Vec<Value> =
+        claude.shown().iter().map(|item| item["what"]["text"].clone()).collect();
+    assert_eq!(texts, ["Do both", "Tests pass", "and the docs", "Docs done"]);
+}
+
+/// A reply with the same words as one that was shown while it was written is another reply.
+#[test]
+fn the_same_words_again_after_a_restart_are_another_reply() {
+    let (claude, main) = StandIn::start("again", &[asked("u1", "Say it twice")]);
+    claude.until_shown("the first message is shown", "Say it twice");
+    claude.hook(json!({ "hook_event_name": "MessageDisplay", "message_id": "m1",
+                        "index": 0, "delta": "Done.", "final": true }));
+    claude.until_shown("the reply is shown as it is written", "Done.");
+    claude.write(&[wrote("a1", "Done."), wrote("a2", "Once more")]);
+    claude.until_shown("the transcript is read", "Once more");
+
+    main.stop();
+    claude.write(&[wrote("a3", "Done."), wrote("a4", "That was twice")]);
+    let _main = Main::start(&claude.home);
+    claude.until_shown("what was written meanwhile is shown", "That was twice");
+    let texts: Vec<Value> =
+        claude.shown().iter().map(|item| item["what"]["text"].clone()).collect();
+    assert_eq!(texts, ["Say it twice", "Done.", "Once more", "Done.", "That was twice"]);
 }
 
 #[test]

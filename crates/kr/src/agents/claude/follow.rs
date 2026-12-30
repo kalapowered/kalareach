@@ -7,7 +7,7 @@ use super::asking::Open;
 use super::catalog::{self, Catalog};
 use super::lines;
 use super::links::Links;
-use super::live::Live;
+use super::live::{self, Live};
 use super::moved::Moved;
 use super::text::{end_of, first_words, short};
 use super::transcript::{Entry, Reading, STOPPED, Typed};
@@ -149,6 +149,13 @@ pub struct Waiting {
     pub coming: bool,
 }
 
+/// A message that waited comes again where it was taken, behind what was written meanwhile, and
+/// its row moves there.
+fn taken_after_waiting(before: &Entry, now: &Entry) -> bool {
+    matches!(before.what, What::Said { queued: true, .. })
+        && matches!(now.what, What::Said { queued: false, .. })
+}
+
 /// What a follower of a later main process needs.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -168,6 +175,8 @@ pub struct Kept {
     effort: String,
     mode: String,
     bypass: bool,
+    /// Messages that were shown while they were written and aren't in the transcript yet.
+    unwritten: Vec<live::Message>,
 }
 
 /// A message that waits until Claude Code can take it.
@@ -846,19 +855,7 @@ impl Follow {
         };
         let mut entries = entries.split_off(entries.len().saturating_sub(HISTORY));
         self.path = Some(path);
-        // Messages that were shown while they were written keep the id that they got then. The
-        // newest first: of two with the same words, the older one may be gone.
-        let mut streamed: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for (text, id) in self.cx.written("live:") {
-            streamed.entry(text).or_default().push(id);
-        }
-        for entry in entries.iter_mut().rev() {
-            if let What::Wrote { text, .. } = &entry.what
-                && let Some(id) = streamed.get_mut(text).and_then(Vec::pop)
-            {
-                entry.id = id;
-            }
-        }
+        self.keep_ids(&mut entries, shown);
         // Read from the start, the conversation may be there already, or only its newest part: from
         // before a restart or an update. What is older than the first item that is there would be
         // added after the newest. After a restart the rest is read from where it was left, and all of
@@ -874,6 +871,36 @@ impl Follow {
         self.reading.started.clear();
         self.read = end;
         self.keep();
+    }
+
+    /// Messages that were shown while they were written keep the id that they got then.
+    fn keep_ids(&mut self, entries: &mut [Entry], shown: u64) {
+        if shown > 0 {
+            // After a restart only those that weren't written down when the main process stopped:
+            // an earlier reply may have had the same words.
+            for entry in entries {
+                if let What::Wrote { text, .. } = &entry.what
+                    && let Some(id) = self.live.taken(text)
+                {
+                    entry.id = id;
+                }
+            }
+            return;
+        }
+        // A conversation that is read from its end again: by their words, the newest first, as of
+        // two the older one may be gone. A record that has a row of its own stays with that.
+        let mut streamed: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (text, id) in self.cx.written("live:") {
+            streamed.entry(text).or_default().push(id);
+        }
+        for entry in entries.iter_mut().rev() {
+            if let What::Wrote { text, .. } = &entry.what
+                && !self.cx.has(&entry.id)
+                && let Some(id) = streamed.get_mut(text).and_then(Vec::pop)
+            {
+                entry.id = id;
+            }
+        }
     }
 
     /// What the lines from `start` on make, and where they end.
@@ -904,7 +931,9 @@ impl Follow {
                         if let Some(output) = entry.output_at {
                             self.outputs.insert(entry.id, output);
                         }
-                    } else if let Some(&known) = places.get(&entry.id) {
+                    } else if let Some(&known) = places.get(&entry.id)
+                        && !taken_after_waiting(&entries[known], &entry)
+                    {
                         entries[known] = entry;
                     } else {
                         places.insert(entry.id.clone(), entries.len());
@@ -1025,6 +1054,7 @@ impl Follow {
             effort: self.effort.clone(),
             mode: self.mode.clone(),
             bypass: self.bypass,
+            unwritten: self.live.unwritten(),
         };
         *self.kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = kept;
     }
@@ -1040,6 +1070,7 @@ impl Follow {
         self.effort = kept.effort;
         self.mode = kept.mode;
         self.bypass = kept.bypass;
+        self.live.restore(kept.unwritten);
         if let Some(path) = kept.transcript {
             self.load(path, kept.read);
             self.past = self.path.as_deref().map(past::conversations).unwrap_or_default();

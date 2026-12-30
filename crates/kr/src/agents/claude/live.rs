@@ -4,13 +4,16 @@
 //! a message only once it is done, and by then the item is there, under the same id.
 
 use kr_wire::What;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// How many messages are kept to match the transcript with.
 const KEPT: usize = 16;
 
-struct Message {
+/// One message as far as it has come.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Message {
     id: String,
     parts: BTreeMap<u64, String>,
     writing: bool,
@@ -85,6 +88,28 @@ impl Live {
                 None
             }
         }
+    }
+
+    /// What the transcript doesn't have yet, for a later main process to go on with.
+    pub fn unwritten(&self) -> Vec<Message> {
+        let unwritten = self.messages.iter().filter(|message| !message.done);
+        unwritten.filter(|message| !message.text().is_empty()).cloned().collect()
+    }
+
+    /// Goes on with what an earlier main process had. Pieces that came here already join theirs.
+    pub fn restore(&mut self, mut earlier: Vec<Message>) {
+        for new in self.messages.drain(..) {
+            match earlier.iter_mut().find(|old| old.id == new.id) {
+                Some(old) => {
+                    old.parts.extend(new.parts);
+                    old.whole |= new.whole;
+                    old.writing &= new.writing;
+                    old.done |= new.done;
+                }
+                None => earlier.push(new),
+            }
+        }
+        self.messages = earlier;
     }
 
     /// The turn is over, so nothing is being written any more.
