@@ -74,7 +74,7 @@ fun KalaTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> 
                 large = RoundedCornerShape(Radius.block),
                 extraLarge = RoundedCornerShape(Radius.sheet),
             ),
-            content = content,
+            content = { AsTyped(content) },
         )
     }
 }
