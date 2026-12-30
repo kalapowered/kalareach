@@ -593,6 +593,17 @@ async fn a_phone_follows_a_real_shell() {
     shell.run("true API_KEY=abc").await;
     ran("").await;
 
+    // What a full-screen program draws is not what the command printed, also when it draws so much
+    // that where it began is no longer kept.
+    let line = r"printf '\033[?1049h'; seq 1 200000; printf '\033[?1049l'; echo after";
+    let done = shell.run(line).await;
+    assert_eq!(done.output.trim(), "after");
+    assert_eq!(talk.output(done.id).await.expect("all of it").trim(), "after");
+    // Nor is anything lost when a command starts on that screen, left there by the one before it.
+    shell.run(r"printf '\033[?1049h'").await;
+    let done = shell.run(r"printf '\033[?1049hdrawn\033[?1049l'; echo left").await;
+    assert_eq!(done.output.trim(), "left");
+
     // Each part of this line is a new program in front. Stop ends the line, also with what the
     // phone saw a program ago.
     let line = "sleep 0.7; sleep 0.7; sleep 0.7; sleep 0.7; sleep 0.7; sleep 0.7; sleep 0.7";

@@ -160,25 +160,25 @@ impl Shell {
             let before = &bytes[next..place(marked.from).max(next)];
             match &marked.mark {
                 Mark::Started { line } => {
-                    self.add(before, cols);
+                    self.add(cx, before, cols);
                     self.end(cx, None);
                     self.begin(cx, marked.at, line.as_deref(), cols);
                 }
                 Mark::OutputOver => {
-                    self.add(before, cols);
+                    self.add(cx, before, cols);
                     if let Some(run) = &self.run {
                         run.close();
                     }
                 }
                 Mark::Ended { exit } => {
-                    self.add(before, cols);
+                    self.add(cx, before, cols);
                     self.marked = true;
                     self.end(cx, *exit);
                     // It may have installed something.
                     apps::look_again();
                 }
                 Mark::Prompt => {
-                    self.add(before, cols);
+                    self.add(cx, before, cols);
                     self.marked = true;
                     self.end(cx, None);
                     cx.commands(self.palette(cx));
@@ -198,7 +198,14 @@ impl Shell {
                     }
                     continue;
                 }
-                Mark::Title(_) | Mark::Bell | Mark::FullScreen(_) => continue,
+                Mark::FullScreen(drawing) => {
+                    self.add(cx, before, cols);
+                    if let Some(run) = &self.run {
+                        let reset = bytes[..place(marked.at)].ends_with(b"c");
+                        run.draws(*drawing, reset);
+                    }
+                }
+                Mark::Title(_) | Mark::Bell => continue,
             }
             next = place(marked.at);
         }
@@ -209,7 +216,7 @@ impl Shell {
             run.command().agent = true;
             self.live = None;
         }
-        self.add(&bytes[next..], cols);
+        self.add(cx, &bytes[next..], cols);
         // The first mark says that this shell has them after all.
         if self.marked && self.run.is_none() && self.live.take().is_some() {
             cx.kind(SessionKind::Shell);
@@ -327,11 +334,11 @@ impl Shell {
         says
     }
 
-    fn add(&self, bytes: &[u8], cols: u16) {
+    fn add(&self, cx: &Cx, bytes: &[u8], cols: u16) {
         if let Some(run) = &self.run
             && !bytes.is_empty()
         {
-            run.add(bytes, cols);
+            run.add(cx, &self.links, bytes, cols);
         }
     }
 

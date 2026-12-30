@@ -36,11 +36,15 @@ pub struct Output {
     /// The start was dropped.
     pub trimmed: bool,
     pub cols: u16,
+    /// A full-screen program draws. That isn't what the command printed, and it would read as if it
+    /// were once the switch to its screen is no longer kept.
+    #[serde(skip)]
+    pub drawing: bool,
 }
 
 impl Output {
     pub fn new(cols: u16) -> Output {
-        Output { raw: Vec::new(), trimmed: false, cols }
+        Output { raw: Vec::new(), trimmed: false, cols, drawing: false }
     }
 
     fn add(&mut self, bytes: &[u8]) {
@@ -51,6 +55,18 @@ impl Output {
             self.raw.drain(..drop);
             self.trimmed = true;
         }
+    }
+
+    /// A full-screen program came, or went by the switch back or by a reset. The switch is kept, in
+    /// its usual spelling and whole however it arrived, so that what is kept reads as it showed.
+    fn draws(&mut self, drawing: bool, reset: bool) {
+        self.add(match (drawing, reset) {
+            // A switch that came in two pieces has left its first one here.
+            (true, _) => b"\x18\x1b[?1049h",
+            (false, true) => b"\x1bc",
+            (false, false) => b"\x1b[?1049l",
+        });
+        self.drawing = drawing;
     }
 
     /// The last `most` bytes, from the start of a line when some are left out and a line starts
@@ -311,9 +327,16 @@ impl Run {
         self.command().asks
     }
 
-    pub fn add(&self, bytes: &[u8], cols: u16) {
+    pub fn add(&self, cx: &Cx, links: &Links, bytes: &[u8], cols: u16) {
         let mut command = self.command();
         if command.over {
+            return;
+        }
+        // What a full-screen program draws isn't kept, but an address that it shows still counts.
+        if command.output.drawing {
+            if !command.hidden() {
+                links.look(cx, &String::from_utf8_lossy(bytes));
+            }
             return;
         }
         command.output.cols = cols;
@@ -322,6 +345,13 @@ impl Run {
         command.unshown = Some(now());
         if !command.hidden() {
             self.changed.notify_one();
+        }
+    }
+
+    pub fn draws(&self, drawing: bool, reset: bool) {
+        let mut command = self.command();
+        if !command.over {
+            command.output.draws(drawing, reset);
         }
     }
 
