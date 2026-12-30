@@ -167,6 +167,9 @@ fn line(seen: &Seen) -> Option<Asked> {
         choices = vec!["y".to_owned(), "n".to_owned()];
     }
     let unsure = last == ':' && choices.is_empty();
+    // A question that a program drew itself may take one key, and some of those do.
+    let drawn = MARKS.iter().any(|mark| text.starts_with(mark));
+    let says_line = !drawn && read_as_line(text);
     let text = question.unwrap_or_else(|| headline(text));
     // "#?" and ">" say nothing to somebody who doesn't see the screen.
     let text = match text.chars().any(char::is_alphabetic) {
@@ -176,7 +179,10 @@ fn line(seen: &Seen) -> Option<Asked> {
     };
     let mut keys = choices.clone();
     keys.push("enter".to_owned());
-    let whole = seen.modes.is_some_and(|modes| modes.lines && modes.echo);
+    let whole = match seen.modes {
+        Some(modes) => modes.lines && modes.echo,
+        None => says_line,
+    };
     Some(Asked { text, keys, typed: choices, enter: whole, above: false, unsure, from, own: false })
 }
 
@@ -258,8 +264,8 @@ fn presses(text: &str, previous: Option<&str>) -> bool {
 }
 
 /// Yes or no with the default marked, or spelled out. Such a question is read as a line, so it gets
-/// its Enter also where the terminal can't tell: sudo and its like give what they run a terminal of
-/// its own.
+/// its Enter also where the terminal can't tell: on Windows, and where sudo and its like give what
+/// they run a terminal of its own.
 pub fn read_as_line(text: &str) -> bool {
     let forms = ["[Y/n]", "[y/N]", "(Y/n)", "(y/N)", "yes/no", "[default="];
     forms.iter().any(|form| text.contains(form))
@@ -565,6 +571,31 @@ mod tests {
         let typed = see("Continue? [y/N] y", 0, EDITOR).expect("asks");
         assert_eq!(typed.keys, ["enter"]);
         assert_eq!(typed.text, "Continue? [y/N]");
+    }
+
+    #[test]
+    fn on_windows_the_words_say_that_a_line_is_read() {
+        let enter = |text: &str| {
+            let screen = rows(text);
+            let end = text.chars().count();
+            let seen = Seen {
+                rows: &screen,
+                wraps: &[],
+                cols: 80,
+                cursor: (0, end + 1),
+                end,
+                cursor_shown: true,
+                reads_lines: false,
+                modes: None,
+            };
+            let asked = asked(&seen).expect("asks");
+            assert_eq!(asked.typed, ["y", "n"]);
+            asked.enter
+        };
+        assert!(enter("Start Codex now? [y/N]:"));
+        assert!(!enter("Go on? [y,n]"));
+        // Some that draw their question take the "y" alone, and the next one would get the Enter.
+        assert!(!enter("? Can I go on? » (y/N)"));
     }
 
     #[test]
