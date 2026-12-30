@@ -196,7 +196,9 @@ fn trusted(rows: &[String]) -> Option<(Vec<&str>, Vec<&str>)> {
     let asks = |row: &String| {
         ["trustthisfolder?", "trustthisrepository?"].contains(&packed_each(&[row]).as_str())
     };
-    let below = rows[rows.iter().rposition(asks)? + 1..].iter().map(|row| row.trim());
+    // A path that is broken over two rows has a bar in front of each.
+    let below = rows[rows.iter().rposition(asks)? + 1..].iter();
+    let below = below.map(|row| row.trim().trim_start_matches(['│', ' ']));
     let below: Vec<&str> = below.skip_while(|row| row.is_empty()).collect();
     // A long path goes on in the next row. In a worktree the row after it says which one it is.
     let path = |row: &&&str| !row.is_empty() && !row.starts_with("Opened from ");
@@ -785,6 +787,11 @@ mod tests {
             trust_facts(&worktree),
             " Opened from /tmp/shop-2. Files here can run code without asking."
         );
+        let narrow = rows(
+            " Trust this repository?\n\n │ /tmp/a-long-name/sh\n │ op\n │ Opened from /tmp/a-long-na\n \
+             │ me/shop-2\n\n Files here can run code without asking.\n\n \u{276f} No, exit",
+        );
+        assert_eq!(repository(&narrow).as_deref(), Some("/tmp/a-long-name/shop"));
         // The screen begins below the name.
         assert!(dialog(&all[5..]).is_none());
         let home = rows(
