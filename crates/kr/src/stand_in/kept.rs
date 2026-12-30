@@ -24,7 +24,8 @@ pub struct Kept {
     bytes: usize,
     /// The number of the last one.
     last: u64,
-    /// The newest that the module has passed on, so it has had all before that.
+    /// The newest that the module has passed on, so it is done with all before that. This one it may
+    /// still pass on to another side.
     passed: u64,
 }
 
@@ -47,7 +48,7 @@ impl Kept {
     }
 
     fn full(&self) -> bool {
-        let had = self.messages.front().is_some_and(|first| first.number <= self.passed);
+        let had = self.messages.front().is_some_and(|first| first.number < self.passed);
         self.bytes > BEHIND || had && (self.bytes > BYTES || self.messages.len() > MANY)
     }
 
@@ -118,8 +119,10 @@ mod tests {
         let had = first + 2 * MANY as u64;
         assert!(kept.pass(had, None, None).is_some());
         keep(&mut kept, "{}");
-        assert!(kept.pass(had, None, None).is_none(), "more than {MANY} came behind it");
+        assert!(kept.pass(had, None, None).is_some(), "it goes to another side too");
         assert!(kept.pass(had + 1, None, None).is_some());
+        keep(&mut kept, "{}");
+        assert!(kept.pass(had, None, None).is_none(), "more than {MANY} came behind it");
         assert!(kept.messages.len() >= MANY);
     }
 }
