@@ -190,7 +190,14 @@ async fn a_phone_that_comes_back_gets_all_of_many_long_questions() {
     shell.start_program(&format!("KR={kr} python3 -u ./small")).await;
     shell.kind(SessionKind::Agent).await;
     shell.say("ask much", Vec::new());
-    wait("the questions", || (shell.questions().len() == 24).then_some(())).await;
+    let come = async || {
+        // Each has a while of its own, for they are long.
+        for number in 1..=18 {
+            let come = || shell.phone.cards.lock().unwrap()[0].asks.len() >= number;
+            wait("a question", || come().then_some(())).await;
+        }
+    };
+    come().await;
 
     let connected = |yes: bool| {
         let cards = shell.phone.cards.lock().unwrap();
@@ -200,9 +207,9 @@ async fn a_phone_that_comes_back_gets_all_of_many_long_questions() {
     wait("the phone to go", || connected(false)).await;
     shell.core.active(true);
     wait("the phone to come back", || connected(true)).await;
-    wait("the questions again", || (shell.questions().len() == 24).then_some(())).await;
+    come().await;
     assert!(shell.questions().iter().all(|ask| !ask.partly_shown));
-    let ask = shell.questions().swap_remove(23).id;
+    let ask = shell.questions().swap_remove(17).id;
     let no = Answer::Deny { say: None };
     shell.core.answer(shell.machine.clone(), ask, no).await.expect("answered");
 

@@ -53,13 +53,15 @@ def run(command):
 def works(words):
     show("* working")
     if words.startswith("run "):
-        allowed = ask(command=words[4:])
-        write({True: "ran it", False: "didn't run it", b"": "nobody said"}[allowed])
+        write(run(words[4:]))
     elif words == "ask much":
         # Quotes take twice their space on the way to a phone.
-        for number in range(24):
-            about = {"command": str(number) + ' "' * 120_000}
+        for number in range(18):
+            about = {"command": str(number) + '"' * 240_000}
             threading.Thread(target=ask, kwargs=about, daemon=True).start()
+    elif words.startswith("inside "):
+        # Another one, in this one's shell and without a screen of its own.
+        subprocess.run([sys.executable, sys.argv[0], "--ask", words[7:]])
     elif words == "edit":
         path = os.path.abspath("tea.txt")
         allowed = ask(path=path, old="black", new="green")
