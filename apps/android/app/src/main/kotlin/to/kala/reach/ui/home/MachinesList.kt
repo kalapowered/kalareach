@@ -33,7 +33,6 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
@@ -41,6 +40,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,6 +57,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import to.kala.reach.R
 import to.kala.reach.design.IconAction
 import to.kala.reach.design.KalaButton
@@ -347,14 +348,14 @@ private fun MachineHeader(model: AppModel, card: MachineCard, now: Long) {
 @Composable
 private fun Swipeable(onEnd: () -> Unit, content: @Composable () -> Unit) {
     val p = kala
+        // Once the row has settled, or the finger's own movement would end the way back.
+        onDismiss = {
+            onEnd()
+            scope.launch { state.reset() }
+        },
     val state = rememberSwipeToDismissBoxState()
     val end = stringResource(R.string.end_session)
-    LaunchedEffect(state.currentValue) {
-        if (state.currentValue == SwipeToDismissBoxValue.EndToStart) {
-            onEnd()
-            state.reset()
-        }
-    }
+    val scope = rememberCoroutineScope()
     SwipeToDismissBox(
         state = state,
         enableDismissFromStartToEnd = false,
