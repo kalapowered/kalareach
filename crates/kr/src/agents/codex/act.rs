@@ -159,7 +159,12 @@ pub async fn run(cx: &Cx, shared: &Shared, command: &str, value: Option<&str>) -
         if !shared.state().quits {
             return no(Why::Unsupported, "Quit Codex at the computer.");
         }
-        return tell_the_terminal(shared, Down::Quit).await;
+        let told = tell_the_terminal(shared, Down::Quit).await;
+        // Codex itself doesn't say so, as it does when `/quit` ends it at the desk.
+        if matches!(told, Got::Done) {
+            cx.nothing_to_open();
+        }
+        return told;
     }
     let thread = match conversation(shared) {
         Ok(thread) => thread,

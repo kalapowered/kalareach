@@ -292,6 +292,7 @@ impl Follow {
                 self.switched = true;
             }
             self.shared.state().thread = None;
+            self.cx.nothing_to_open();
             self.since = None;
             self.ended = SessionState::Idle;
             self.publish();
@@ -299,6 +300,8 @@ impl Follow {
         };
         let new = self.thread.as_deref() != Some(&thread.id);
         if new {
+            // Until something was said in it. Codex keeps no other.
+            self.cx.nothing_to_open();
             self.let_go_of_the_history();
             if self.thread.is_some() {
                 self.switched = true;
@@ -339,6 +342,14 @@ impl Follow {
             self.look_at_sandbox();
         }
         self.publish();
+    }
+
+    /// So that a phone can open the conversation again after a restart of the computer.
+    fn goes_on(&self) {
+        let plain = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-';
+        if let Some(thread) = self.thread.as_deref().filter(|id| id.bytes().all(plain)) {
+            self.cx.goes_on("codex", "Codex", &format!("resume {thread}"));
+        }
     }
 
     /// The history that was being read isn't wanted. What the server asked in the meantime is.
@@ -443,6 +454,9 @@ impl Follow {
             News::History { thread, items, made } => {
                 if self.thread.as_deref() != Some(&thread) {
                     return;
+                }
+                if !items.is_empty() {
+                    self.goes_on();
                 }
                 if std::mem::take(&mut self.note) {
                     let name = self
@@ -759,6 +773,7 @@ impl Follow {
                 self.links(item["aggregatedOutput"].as_str().unwrap_or_default());
             }
             "userMessage" => {
+                self.goes_on();
                 self.answered_in_passing(item);
                 self.plan_answered(item);
             }

@@ -1530,6 +1530,91 @@ fn a_conversation_goes_on_after_a_restart_of_the_computer() {
     }
 }
 
+/// A stand-in for `kr codex`: a program in front that goes by Codex's name, and its socket, on
+/// which this answers. Codex keeps a conversation once something was said in it.
+#[test]
+fn a_codex_conversation_goes_on_once_it_has_a_message() {
+    let home = Home::new("codex-goes-on");
+    let _main = Main::start(&home);
+    let id = start(&home, "one");
+    let work = PathBuf::from(home.work());
+    std::os::unix::fs::symlink("/bin/bash", work.join("codex")).unwrap();
+    // Codex is looked for by its socket when it comes in front, so the socket is there first.
+    let script = "echo $$ > new; mv new group; until [ -e go ]; do sleep 0.1; done
+                  exec ./codex -c 'read -r line; :'";
+    std::fs::write(work.join("script"), script).unwrap();
+    home.type_into(&id, "/bin/sh script\r");
+    until("it runs", || work.join("group").exists());
+    let group = std::fs::read_to_string(work.join("group")).unwrap();
+    let sockets = home.0.join("run/codex");
+    std::fs::create_dir_all(&sockets).unwrap();
+    let socket = UnixListener::bind(sockets.join(group.trim())).unwrap();
+    std::fs::write(work.join("go"), "").unwrap();
+
+    socket.set_nonblocking(true).unwrap();
+    let mut came = None;
+    until("kr comes to it", || {
+        came = socket.accept().ok();
+        came.is_some()
+    });
+    let mut codex = came.unwrap().0;
+    codex.set_nonblocking(false).unwrap();
+    let read = codex.try_clone().unwrap();
+    let (heard, quit) = std::sync::mpsc::channel();
+    let mut answers = codex.try_clone().unwrap();
+    std::thread::spawn(move || {
+        for line in std::io::BufRead::lines(std::io::BufReader::new(read)).map_while(Result::ok) {
+            let down: Value = serde_json::from_str(&line).unwrap();
+            if down["kind"] == "quit" {
+                let _ = heard.send(());
+            }
+            let call = &down["message"];
+            let said = json!({ "turnId": "turn", "item": { "type": "userMessage", "id": "said",
+                               "content": [{ "type": "text", "text": "Make a file" }] } });
+            let result = match call["method"].as_str() {
+                Some("thread/items/list") if call["params"]["threadId"] == "old-1" => {
+                    json!({ "data": [said] })
+                }
+                Some("thread/read") => json!({ "thread": { "historyMode": "paginated" } }),
+                _ => json!({ "data": [] }),
+            };
+            let reply = json!({ "id": call["id"], "result": result });
+            let _ = writeln!(answers, "{}", json!({ "kind": "reply", "message": reply }));
+        }
+    });
+    let mut says = |what: Value| writeln!(codex, "{what}").unwrap();
+    let opens = || home.list()["sessions"][0]["agent"]["opens"].clone();
+    let front = || status(&home)[0]["session"].clone();
+
+    says(json!({ "kind": "hello", "instance": "a", "quits": true }));
+    says(json!({ "kind": "thread", "thread": { "id": "new-1" } }));
+    until("it is followed", || front()["commands"].to_string().contains("codex/quit"));
+    // The list is written a second after a change.
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(opens(), Value::Null, "nothing was said in it");
+    let said = json!({ "method": "item/completed", "params": { "threadId": "new-1",
+        "turnId": "turn", "item": { "type": "userMessage", "id": "first",
+        "content": [{ "type": "text", "text": "Make a file" }] } } });
+    says(json!({ "kind": "server", "message": said }));
+    until("it can be opened again", || opens() == "resume new-1");
+
+    says(json!({ "kind": "thread", "thread": { "id": "new-2" } }));
+    until("the next one can't", || opens().is_null());
+    says(json!({ "kind": "thread", "thread": { "id": "old-1" } }));
+    until("one with a history can", || opens() == "resume old-1");
+    // `/quit` at the desk leaves the conversation first.
+    says(json!({ "kind": "thread", "thread": null }));
+    until("it was left", || opens().is_null());
+
+    says(json!({ "kind": "thread", "thread": { "id": "old-1" } }));
+    until("it is there again", || opens() == "resume old-1");
+    let run = json!({ "do": "run", "session": id, "front": front()["front"],
+                      "command": "codex/quit" });
+    assert_eq!(call(&home, run, Some("quit"))["got"], "done");
+    quit.recv_timeout(Duration::from_secs(5)).expect("Codex is told to quit");
+    until("the phone has quit it", || opens().is_null());
+}
+
 /// Claude Code goes on while the main process is away for an update: a sentence, then a task is
 /// ticked. The task's line was shown before, and the sentence must not get lost behind that.
 #[test]
