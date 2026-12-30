@@ -11,7 +11,8 @@ struct ProblemLine: View {
 
     var body: some View {
         ZStack {
-            if let message = model.problem {
+            // A failure comes first. A computer that keeps a tap waiting is said until that is over.
+            if let message = model.problem ?? model.slow.last.map({ "\($0) hasn’t answered yet." }) {
                 Text(message)
                     .font(Type.noteStrong)
                     .foregroundStyle(.ink)
@@ -21,10 +22,13 @@ struct ProblemLine: View {
                     .glassEffect(.regular, in: RoundedRectangle(cornerRadius: Radius.block, style: .continuous))
                     .padding(.horizontal, Space.m)
                     .transition(reduce ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-                    .onTapGesture { model.problem = nil }
+                    .onTapGesture {
+                        if model.problem != nil { model.problem = nil } else { model.slow = [] }
+                    }
                     .accessibilityIdentifier("problem")
                     .task(id: message) {
                         AccessibilityNotification.Announcement(message).post()
+                        guard model.problem != nil else { return }
                         try? await Task.sleep(for: .seconds(4))
                         if !Task.isCancelled { model.problem = nil }
                     }

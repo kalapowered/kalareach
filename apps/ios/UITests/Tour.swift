@@ -665,6 +665,26 @@ class Screens: XCTestCase {
         item.tap()
     }
 
+    /// The system ends the app behind the person's back: what was half written is still there.
+    func testHalfWrittenMessageOutlivesTheApp() {
+        open("demo", extra: ["-keeps"])
+        notNow()
+        tap("session-claude")
+        tap("message-field")
+        app.typeText("Half of a thought")
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 2)
+        app.terminate()
+        app.launch()
+        let field = app.textViews["message-field"]
+        XCTAssertTrue(field.waitForExistence(timeout: 8), "not back in the session")
+        XCTAssertEqual(field.value as? String, "Half of a thought")
+        field.tap()
+        app.typeText(", and the rest")
+        XCTAssertEqual(field.value as? String, "Half of a thought, and the rest")
+        shot("19-after-the-app-ended")
+    }
+
     /// Claude Code's session, opened from the question sheet over the one that is there.
     private func openOverIt() {
         XCUIDevice.shared.press(.home)
@@ -711,24 +731,19 @@ class Screens: XCTestCase {
         shot("21-one-back")
     }
 
-    /// The system ends the app behind the person's back: what was half written is still there.
-    func testHalfWrittenMessageOutlivesTheApp() {
-        open("demo", extra: ["-keeps"])
+    /// A tap that the computer hasn't answered after a while says so, and stops saying it.
+    func testLateAnswerSaysSo() {
+        open("late")
         notNow()
-        tap("session-claude")
-        tap("message-field")
-        app.typeText("Half of a thought")
-        XCUIDevice.shared.press(.home)
-        Thread.sleep(forTimeInterval: 2)
-        app.terminate()
-        app.launch()
-        let field = app.textViews["message-field"]
-        XCTAssertTrue(field.waitForExistence(timeout: 8), "not back in the session")
-        XCTAssertEqual(field.value as? String, "Half of a thought")
-        field.tap()
-        app.typeText(", and the rest")
-        XCTAssertEqual(field.value as? String, "Half of a thought, and the rest")
-        shot("19-after-the-app-ended")
+        tap("session-codex")
+        tap("command-codex/review")
+        let line = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "answered yet")).firstMatch
+        XCTAssertTrue(line.waitForExistence(timeout: 8), "nothing was said")
+        // A failure's line goes after four seconds. This one is true for longer than that.
+        Thread.sleep(forTimeInterval: 5)
+        XCTAssertTrue(line.exists, "it went while the computer still hadn't answered")
+        shot("22-not-answered-yet")
+        XCTAssertTrue(line.waitForNonExistence(timeout: 10), "it stayed")
     }
 
     func testCards() {

@@ -72,6 +72,8 @@ final class AppModel {
     var answering: [String: Answering] = [:]
     /// By the ask's `mark`.
     @ObservationIgnored var drafts: [String: AnswerDraft] = [:]
+    /// The computers that keep a tap waiting, until they answer or it has failed.
+    var slow: [String] = []
     /// How each ask that ended did so, so that a screen showing it can say who was faster.
     private(set) var ended: [String: AskOver] = [:]
     /// The session on screen, whose asks show in its conversation already.

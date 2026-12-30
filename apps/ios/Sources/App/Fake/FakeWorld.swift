@@ -332,6 +332,7 @@ final class FakeWorld {
     }
 
     func run(_ machine: String, _ session: String, _ command: String, _ value: String?) async throws {
+        if scenario == "late" { try await Task.sleep(for: .seconds(14)) }
         if scenario == "errors" {
             try await Task.sleep(for: .seconds(2))
             let name = card(machine).map { cards[$0].machine.name } ?? "The computer"
@@ -350,6 +351,7 @@ final class FakeWorld {
             try await unhold(machine, session, value, send: command == "held/send")
             return
         }
+        if command.hasSuffix("/stop") { return press(machine, session, ["ctrl+c"]) }
         add(machine, session, .note(text: "\(command)\(value.map { " \($0)" } ?? "")", bad: false))
     }
 

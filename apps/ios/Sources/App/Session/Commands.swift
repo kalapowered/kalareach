@@ -81,8 +81,10 @@ final class Commands {
         Task { [model, ref] in
             let tapped = ContinuousClock.now
             do {
-                try await model.core.run(
-                    machine: ref.machine, session: ref.session, front: front, command: command.id, value: value)
+                try await answered {
+                    try await model.core.run(
+                        machine: ref.machine, session: ref.session, front: front, command: command.id, value: value)
+                }
                 // Long enough that a second tap can't be taken for the first.
                 try? await Task.sleep(until: tapped + .seconds(1))
                 // What was said about one that failed is over.
@@ -102,12 +104,32 @@ final class Commands {
     private func key(_ command: PaletteCommand, _ front: UInt64) {
         Task { [model, ref] in
             do {
-                try await model.core.run(
-                    machine: ref.machine, session: ref.session, front: front, command: command.id, value: nil)
+                try await answered {
+                    try await model.core.run(
+                        machine: ref.machine, session: ref.session, front: front, command: command.id, value: nil)
+                }
             } catch {
                 model.problem = Trouble.words(error)
             }
         }
+    }
+
+    /// Says that a computer hasn't answered, from 5 s after a tap until the answer or the failure:
+    /// the call has left the phone, so the core waits for it far longer than a person does.
+    private func answered(_ call: () async throws -> Void) async throws {
+        let name = model.card(ref.machine)?.machine.name ?? "The computer"
+        let late = Task { [model] in
+            guard (try? await Task.sleep(for: .seconds(5))) != nil else { return false }
+            model.slow.append(name)
+            return true
+        }
+        defer {
+            late.cancel()
+            Task { [model] in
+                if await late.value, let i = model.slow.firstIndex(of: name) { model.slow.remove(at: i) }
+            }
+        }
+        try await call()
     }
 
     /// Only the tap that greyed the palette may bring it back.
@@ -127,9 +149,13 @@ final class Commands {
             stopping = false
         }
         model.interrupt(ref)
-        // The agent's own Stop keeps back what waits. A bare Esc would start it at once.
-        let palette = model.core.palette(machine: ref.machine, session: ref.session)
-        guard session.isAgent, let own = palette.first(where: { $0.command.id == "\(session.app ?? "")/stop" }) else {
+        // The Stop of what runs, where it has one: the computer says what became of it, and an agent's
+        // also keeps back what waits, which a bare Esc would start at once. A skill may be called
+        // "stop" too, so it goes by the whole name. A shell takes its own all the time and leaves it
+        // out of its list for the sake of this button.
+        let listed = model.core.palette(machine: ref.machine, session: ref.session).map(\.command.id)
+        let id = session.isAgent ? "\(session.app ?? "")/stop" : "screen/stop"
+        guard let own = session.kind == .shell ? "shell/stop" : listed.contains(id) ? id : nil else {
             model.core.press(
                 machine: ref.machine, session: ref.session, front: session.front,
                 keys: [session.isAgent ? "esc" : "ctrl+c"])
@@ -137,9 +163,11 @@ final class Commands {
         }
         Task { [model, ref] in
             do {
-                try await model.core.run(
-                    machine: ref.machine, session: ref.session, front: session.front,
-                    command: own.command.id, value: nil)
+                try await answered {
+                    try await model.core.run(
+                        machine: ref.machine, session: ref.session, front: session.front,
+                        command: own, value: nil)
+                }
             } catch {
                 model.problem = Trouble.words(error)
             }
