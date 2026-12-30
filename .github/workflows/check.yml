@@ -74,6 +74,13 @@ jobs:
         run: |
           cargo fmt --check
           cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
+      # What a plugin can do wrong, in the engine as a release builds it: it can work differently from
+      # the one of a build for tests, as the compiler does more. Beside the lints there is time for it.
+      - if: matrix.do == 'lint'
+        run: cargo test --release --locked -p kr-engine --no-run
+      - if: matrix.do == 'lint'
+        timeout-minutes: 5
+        run: cargo test --release --locked -p kr-engine --no-fail-fast
       # A test follows the account's own shell, which on a person's Mac is zsh.
       - if: runner.os == 'macOS'
         run: sudo chsh -s /bin/zsh "$USER"
