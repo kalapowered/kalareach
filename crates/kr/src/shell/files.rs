@@ -41,8 +41,8 @@ fn filled(shell: &Shell, script: &str, root: &Path, kr: &Path) -> io::Result<Str
         }
     }
     if text.contains("{hides}") {
-        let words = plugins::hides().iter().map(|one| word(shell, one)).collect::<io::Result<_>>();
-        text = text.replace("{hides}", &Vec::join(&words?, " "));
+        let words: io::Result<Vec<_>> = plugins::hides().iter().map(|it| word(shell, it)).collect();
+        text = text.replace("{hides}", &words?.join(" "));
     }
     Ok(text)
 }
