@@ -311,10 +311,31 @@ fn what_isnt_a_plugin_is_refused_with_a_reason() {
     let half = &module()[..module().len() / 2];
     println!("{}", why(half));
     // One that wants something else than we have: the name of an import is changed.
-    let mut other = module().to_vec();
-    let at = other.windows(8).position(|part| part == b"\x02kr\x04send").unwrap();
-    other[at + 4..at + 8].copy_from_slice(b"exec");
+    let other = renamed(&[("send", "exec")]);
     assert_eq!(why(&other), "it wants kr.exec, which kr doesn't have");
+}
+
+/// The hostile module with another name for one of its functions, or for one of ours.
+fn renamed(changes: &[(&str, &str)]) -> Vec<u8> {
+    let mut module = module().to_vec();
+    for (name, other) in changes {
+        let name = [&[u8::try_from(name.len()).unwrap()], name.as_bytes()].concat();
+        let mut places = module.windows(name.len()).enumerate();
+        let (at, _) = places.find(|(_, part)| *part == name).unwrap();
+        module[at + 1..at + name.len()].copy_from_slice(other.as_bytes());
+    }
+    module
+}
+
+#[test]
+fn one_that_only_answers_questions_needs_nothing_else() {
+    let code = Code::new(&renamed(&[("kr_start", "xx_start"), ("kr_handle", "xx_handle")]));
+    let code = Arc::new(code.unwrap());
+    let call = Call::Quote { shell: "sh".into(), word: "a".into() };
+    assert_eq!(code.ask(&call, b""), Ok(Answer::Text { text: "'a' 0".into() }));
+    assert!(code.only_answers() && !support::code().only_answers());
+    let half = Code::new(&renamed(&[("kr_handle", "xx_handle")]));
+    assert_eq!(half.err().unwrap(), "it has no kr_handle");
 }
 
 #[test]

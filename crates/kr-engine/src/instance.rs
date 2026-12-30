@@ -62,7 +62,8 @@ pub struct Instance {
 }
 
 impl Instance {
-    /// Starts it, on a thread of its own.
+    /// Starts it, on a thread of its own. Fails if it only answers questions, or no thread can be
+    /// had.
     pub fn new(
         name: &str,
         code: Arc<Code>,
@@ -71,6 +72,9 @@ impl Instance {
         runtime: Handle,
         host: impl Host,
     ) -> io::Result<Instance> {
+        if code.only_answers() {
+            return Err(io::Error::other("this plugin only answers questions"));
+        }
         let (sender, mail) = mpsc::channel();
         let post = Post { mail: sender, shared: Arc::new(Shared::new(limits.waiting)) };
         let keeper = Keeper {

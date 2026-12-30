@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use wasmi::errors::LimiterError;
 use wasmi::{
-    Caller, CompilationMode, Config, Engine, Error, ExternType, Func, Instance, Linker, Memory,
-    Module, ResourceLimiter, Store, TypedFunc, TypedResumableCall, ValType,
+    Caller, CompilationMode, Config, Engine, Error, ExternType, Linker, Memory, Module,
+    ResourceLimiter, Store, TypedFunc, TypedResumableCall, ValType,
 };
 
 /// A plugin that is larger is not one.
@@ -80,6 +80,11 @@ impl Code {
         Ok(answer.0)
     }
 
+    /// It has no instances, and only answers questions.
+    pub fn only_answers(&self) -> bool {
+        only_answers(&self.module)
+    }
+
     /// The names and texts of the files that it brings.
     pub fn files(&self) -> &[(String, String)] {
         &self.files
@@ -89,6 +94,11 @@ impl Code {
     pub fn section(&self, name: &str) -> Option<&[u8]> {
         self.module.custom_sections().find(|section| section.name() == name).map(|one| one.data())
     }
+}
+
+/// A plugin of a shell has no instances, so its module can leave out what those need.
+fn only_answers(module: &Module) -> bool {
+    module.get_export("kr_start").is_none() && module.get_export("kr_handle").is_none()
 }
 
 /// That it has what we call, and asks for nothing that we don't have.
@@ -101,6 +111,9 @@ fn check(module: &Module) -> Result<(), String> {
         ("kr_call", &[I32, I32], &[I64]),
     ];
     for (name, takes, gives) in wanted {
+        if ["kr_start", "kr_handle"].contains(&name) && only_answers(module) {
+            continue;
+        }
         match module.get_export(name) {
             Some(ExternType::Func(is)) if is.params() == takes && is.results() == gives => {}
             Some(_) => return Err(format!("its {name} isn't the function that kr calls")),
@@ -187,8 +200,9 @@ pub struct Machine {
     store: Store<Inside>,
     memory: Memory,
     alloc: TypedFunc<u32, u32>,
-    start: TypedFunc<(u32, u32), ()>,
-    handle: TypedFunc<(u32, u32), ()>,
+    /// These two are for instances, and a plugin that only answers questions has none.
+    start: Option<TypedFunc<(u32, u32), ()>>,
+    handle: Option<TypedFunc<(u32, u32), ()>>,
     call: TypedFunc<(u32, u32), u64>,
 }
 
@@ -225,27 +239,25 @@ impl Machine {
         })?;
         let memory = instance.get_memory(&store, "memory").ok_or(Wrong::Broke(String::new()))?;
         store.data_mut().memory = Some(memory);
-        let function = |name| function(&instance, &store, name);
-        let (start, handle) = (function("kr_start"), function("kr_handle"));
-        let (alloc, call) = (function("kr_alloc"), function("kr_call"));
+        let named = |name| instance.get_typed_func(&store, name);
         Ok(Machine {
             memory,
-            alloc: alloc.typed(&store).map_err(broken)?,
-            start: start.typed(&store).map_err(broken)?,
-            handle: handle.typed(&store).map_err(broken)?,
-            call: call.typed(&store).map_err(broken)?,
+            alloc: instance.get_typed_func(&store, "kr_alloc").map_err(broken)?,
+            start: named("kr_start").ok(),
+            handle: named("kr_handle").ok(),
+            call: instance.get_typed_func(&store, "kr_call").map_err(broken)?,
             store,
         })
     }
 
     /// Its first message.
     pub fn start(&mut self, message: &[u8], stop: &AtomicBool) -> Result<Left, Wrong> {
-        let start = self.start;
+        let start = self.start.ok_or(Wrong::NotAllowed)?;
         contained(|| self.run(start, message, stop))?.map(|((), left)| left)
     }
 
     pub fn handle(&mut self, message: &[u8], stop: &AtomicBool) -> Result<Left, Wrong> {
-        let handle = self.handle;
+        let handle = self.handle.ok_or(Wrong::NotAllowed)?;
         contained(|| self.run(handle, message, stop))?.map(|((), left)| left)
     }
 
@@ -369,11 +381,6 @@ fn wrong(store: &mut Store<Inside>, why: &Error) -> Wrong {
     // A panic logs its words before it traps.
     let said = inside.lines.last().map(|(_, line)| format!(": {line}")).unwrap_or_default();
     Wrong::Broke(format!("{why}{said}"))
-}
-
-fn function(instance: &Instance, store: &Store<Inside>, name: &str) -> Func {
-    // `check` found it.
-    instance.get_func(store, name).expect("a checked plugin has it")
 }
 
 /// What a plugin can call.
