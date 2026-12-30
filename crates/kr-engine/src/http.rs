@@ -111,7 +111,9 @@ impl Local {
     }
 
     /// The program may end at any moment, and another one take its address. So who is there counts
-    /// only once we are connected: a connection stays with whoever took it.
+    /// only once we are connected: a connection stays with whoever took it. We can see who listens
+    /// there then, and not who took it. So one that took it and left the address to the program again
+    /// within that moment would pass.
     fn client(&self, at: SocketAddr, shared: &Arc<Shared>) -> Option<Client> {
         let mut clients = lock(&self.clients);
         if let Some(client) = clients.get(&at) {
