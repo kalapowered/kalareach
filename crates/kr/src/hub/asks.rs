@@ -11,7 +11,7 @@ use crate::agents::no;
 use crate::change::{self, Files};
 use crate::{paths, really};
 use kr_net::hidden;
-use kr_wire::{Answer, Ask, AskOver, AskWhat, Event, Got, Why};
+use kr_wire::{Answer, Ask, AskOver, AskWhat, Event, Got, Question, Why};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -319,6 +319,9 @@ impl Hub {
                 drop(state);
                 return self.too_late(id, &from);
             };
+            if open.to.is_some() && !suits(&open.ask.what, &answer) {
+                return no(Why::NotNow, "That is no answer to what is asked now. Look again.");
+            }
             match open.to.take() {
                 Some(asker) => {
                     open.from.clone_from(&from);
@@ -403,6 +406,29 @@ async fn ended(mut changes: broadcast::Receiver<Event>, id: &str) {
     }
 }
 
+/// Whether this answers what is asked, with nothing that was not offered. A question that is left
+/// out, or has an empty answer, was passed over.
+fn suits(what: &AskWhat, answer: &Answer) -> bool {
+    match (what, answer) {
+        (_, Answer::Deny { .. }) | (AskWhat::Unknown, _) => true,
+        (AskWhat::Permission { always, .. }, Answer::Allow { always: how }) => {
+            how.as_ref().is_none_or(|how| always.iter().any(|one| one.id == *how))
+        }
+        (AskWhat::Question { questions }, Answer::Replies { replies }) => {
+            let mut open: Vec<&Question> = questions.iter().collect();
+            replies.iter().all(|reply| {
+                let at = open.iter().position(|question| question.id == reply.question);
+                let Some(question) = at.map(|at| open.swap_remove(at)) else { return false };
+                let offered = |id: &String| question.choices.iter().any(|one| one.id == *id);
+                reply.choices.iter().all(offered)
+                    && (question.many || reply.choices.len() <= 1)
+                    && (question.free || question.choices.is_empty() || reply.text.is_none())
+            })
+        }
+        _ => false,
+    }
+}
+
 /// The questions whose answers nobody else is to see.
 fn secrets(what: &AskWhat) -> Vec<String> {
     let AskWhat::Question { questions } = what else { return Vec::new() };
@@ -435,7 +461,7 @@ fn in_words(answer: &Answer, secret: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kr_wire::{AskWhat, DetailIs, Machine, MachineSettings, Os, QuestionReply};
+    use kr_wire::{Choice, Machine, MachineSettings, Os, QuestionReply};
 
     fn hub() -> Arc<Hub> {
         Hub::new(Machine {
@@ -539,6 +565,50 @@ mod tests {
         };
         let answer = Answer::Replies { replies: vec![reply("name", "x"), reply("token", "hush")] };
         assert_eq!(in_words(&answer, &["token".to_owned()]), "x, •••");
+    }
+
+    #[test]
+    fn only_what_was_offered_is_an_answer() {
+        let choice = |id: &str| Choice { id: id.into(), name: id.into(), detail: String::new() };
+        let question = |id: &str, many, free| Question {
+            id: id.into(),
+            text: "Which?".into(),
+            choices: vec![choice("a"), choice("b")],
+            many,
+            free,
+            secret: false,
+        };
+        let asked = AskWhat::Question {
+            questions: vec![question("one", false, false), question("many", true, true)],
+        };
+        let says = |replies: &[(&str, &[&str], Option<&str>)]| {
+            let reply = |(question, choices, text): &(&str, &[&str], Option<&str>)| QuestionReply {
+                question: (*question).into(),
+                choices: choices.iter().map(|id| (*id).into()).collect(),
+                text: text.map(Into::into),
+            };
+            suits(&asked, &Answer::Replies { replies: replies.iter().map(reply).collect() })
+        };
+        assert!(says(&[("one", &["a"], None), ("many", &["a", "b"], Some("and"))]));
+        assert!(says(&[("one", &[], None)]), "one that was passed over");
+        assert!(!says(&[("one", &["c"], None)]), "a choice that nobody offered");
+        assert!(!says(&[("one", &["a", "b"], None)]), "two of one");
+        assert!(!says(&[("one", &["a"], Some("x"))]), "words where only a choice counts");
+        assert!(!says(&[("two", &["a"], None)]), "another question");
+        assert!(!says(&[("many", &["a"], None), ("many", &["b"], None)]), "two answers to one");
+        assert!(!suits(&asked, &ALLOW));
+
+        let permission = AskWhat::Permission {
+            title: String::new(),
+            detail: String::new(),
+            why: None,
+            diff: None,
+            always: vec![choice("day")],
+        };
+        let always = |id: &str| Answer::Allow { always: Some(id.into()) };
+        assert!(suits(&permission, &ALLOW) && suits(&permission, &DENY));
+        assert!(suits(&permission, &always("day")) && !suits(&permission, &always("ever")));
+        assert!(!suits(&permission, &Answer::Replies { replies: Vec::new() }));
     }
 
     #[tokio::test(flavor = "current_thread")]
