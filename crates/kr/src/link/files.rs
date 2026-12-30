@@ -193,11 +193,12 @@ fn own_folder(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The last part of the name, without anything that a path or a terminal reads as more than text.
+/// The last part of the name, without anything that a path, a terminal or a shell reads as more than
+/// text: a person may put it between quotes of their own.
 fn safe_name(name: &str) -> String {
     let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let clean: String =
-        last.chars().filter(|c| !c.is_control() && !"<>:\"|?*".contains(*c)).collect();
+        last.chars().filter(|c| !c.is_control() && !"<>:\"|?*$`!".contains(*c)).collect();
     // Not hidden, and not taken for an option by a command.
     let hides = |c: char| c.is_whitespace() || c == '.' || c == '-';
     let clean = clean.trim_start_matches(hides).trim_end();
@@ -219,7 +220,7 @@ fn safe_name(name: &str) -> String {
 /// Windows takes these names for devices, whatever the folder.
 fn is_device(stem: &str) -> bool {
     let stem = stem.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
-    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || (stem.len() == 4
             && (stem.starts_with("COM") || stem.starts_with("LPT"))
             && stem.ends_with(|c: char| c.is_ascii_digit()))

@@ -1351,6 +1351,21 @@ async fn a_phone_follows_a_real_shell() {
     assert_eq!(done.0, format!("cat '{uploaded}' '[other]'"));
     assert!(done.1.contains("from the phone"), "{done:?}");
     let _ = std::fs::remove_file(&uploaded);
+    // Its name says nothing to the shell, also between quotes of the person's own.
+    let file = shell.upload(&photo, "a$(touch ran)`touch ran`!b.txt").await;
+    let uploaded = file.file.path.clone();
+    shell.say(&format!("echo \"[{}]\"", file.file.name), vec![file]);
+    let echoed = || {
+        shell.items().into_iter().find_map(|item| match item.what {
+            What::Ran { output, state: RunState::Good, .. } => {
+                plain(&output).contains(&uploaded).then_some(())
+            }
+            _ => None,
+        })
+    };
+    wait("its path", echoed).await;
+    assert!(!work.join("ran").exists(), "the name ran something");
+    let _ = std::fs::remove_file(&uploaded);
 
     // A program that a plugin file calls an agent is given the path of a file that the text
     // doesn't name, and takes it as it is shown as its screen.
