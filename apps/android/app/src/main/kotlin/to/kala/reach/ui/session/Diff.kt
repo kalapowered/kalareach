@@ -43,6 +43,8 @@ internal fun parse(diff: String, under: String): List<Line> {
     // no such lines, and then "++count;" is a line that was added, not a name.
     val hunks = all.any { it.startsWith("@@") }
     var header = hunks
+    // Git puts "a/" and "b/" before a file's old and new name.
+    val git = all.any { it.startsWith("diff --git ") }
     // The lines that the hunk still has on each side, by its header.
     var left = 0
     var right = 0
@@ -52,9 +54,12 @@ internal fun parse(diff: String, under: String): List<Line> {
     for ((i, raw) in all.withIndex()) {
         when {
             raw.startsWith("diff ") -> header = true
-            header && !raw.startsWith("@@") -> if (raw.startsWith("--- ") || raw.startsWith("+++ ")) {
-                val name = raw.substring(4)
-                if (name != "/dev/null") file = name
+            header && !raw.startsWith("@@") -> if (raw.startsWith("--- ")) {
+                file = raw.substring(4).takeIf { it != "/dev/null" }?.let { if (git) it.removePrefix("a/") else it }
+            } else if (raw.startsWith("+++ ")) {
+                val name = raw.substring(4).let { if (git) it.removePrefix("b/") else it }
+                // A file that is moved has two names.
+                if (name != "/dev/null") file = file?.takeIf { it != name }?.let { "$it -> $name" } ?: name
             } else if (raw.startsWith("+") || raw.startsWith("-")) {
                 // A hunk that says it has less than it does: nothing that is changed is left out.
                 lines.add(Line(null, raw[0], raw.substring(1)))
@@ -70,6 +75,9 @@ internal fun parse(diff: String, under: String): List<Line> {
                 else if (lines.isNotEmpty()) lines.add(Line(null, '@', "⋯"))
                 named = file
             }
+            // The next file of a change may begin with a line of its own, underlined.
+            hunks && left <= 0 && right <= 0 && raw.startsWith("Index: ") &&
+                all.getOrNull(i + 1)?.startsWith("====") == true -> header = true
             // The next file of a change that has no "diff" line: its two names, after the hunk.
             hunks && left <= 0 && right <= 0 && raw.startsWith("--- ") &&
                 all.getOrNull(i + 1)?.startsWith("+++ ") == true -> {
@@ -98,8 +106,17 @@ internal fun parse(diff: String, under: String): List<Line> {
     // A single file that stands above the change already isn't named a second time.
     val files = lines.filter { it.mark == 'f' }
     // Alone it is all there is of an empty file, and then it is what has to be seen.
-    if (files.size == 1 && lines.size > 1 && files[0].text in under) lines.removeAll { it.mark == 'f' }
+    if (files.size == 1 && lines.size > 1 && names(under, files[0].text)) lines.removeAll { it.mark == 'f' }
     return lines
+}
+
+/** Whether the words name this file, whole or by the end of its path: "a.rs" isn't named by "data.rs". */
+private fun names(words: String, file: String): Boolean {
+    val at = words.indexOf(file)
+    if (at < 0) return false
+    val before = words.getOrNull(at - 1)
+    val after = words.getOrNull(at + file.length)
+    return (before == null || before.isWhitespace() || before in "/\\") && (after == null || after.isWhitespace())
 }
 
 /** As much of a line as is drawn in one piece. */
