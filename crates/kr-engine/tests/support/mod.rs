@@ -225,9 +225,21 @@ impl Plugin {
         kept: Arc<Kept>,
         folder: PathBuf,
     ) -> Plugin {
+        Plugin::on(runtime(), name, code, limits, may, kept, folder)
+    }
+
+    pub fn on(
+        runtime: tokio::runtime::Handle,
+        name: &str,
+        code: Arc<Code>,
+        limits: Limits,
+        may: May,
+        kept: Arc<Kept>,
+        folder: PathBuf,
+    ) -> Plugin {
         let (heard, hears) = mpsc::channel();
         let notes = Notes { heard: Mutex::new(heard), kept: kept.clone() };
-        let instance = Instance::new(name, code, limits, may, runtime(), notes).unwrap();
+        let instance = Instance::new(name, code, limits, may, runtime, notes).unwrap();
         Plugin { instance: Some(instance), heard: hears, kept, folder }
     }
 

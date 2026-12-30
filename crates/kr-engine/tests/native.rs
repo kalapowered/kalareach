@@ -10,6 +10,8 @@ use kr_engine::api::{Event, Request, Start, Want, pack, unpack};
 use kr_engine::{Code, Level, Native, Wrong};
 use std::cell::Cell;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use support::{Heard, Plugin, folder, limits, may};
 
 thread_local! {
@@ -113,4 +115,48 @@ fn one_that_is_linked_in_runs_like_a_module() {
     plugin.instance.take().unwrap().end();
     plugin.told("ended");
     assert!(!plugin.down().again);
+}
+
+/// It sleeps, and goes on to sleep whatever wakes it. It counts how often it did.
+struct Sleeper(Arc<AtomicU64>);
+
+impl Sleeper {
+    fn sleeps(&self) -> Vec<u8> {
+        let id = 10 + self.0.fetch_add(1, Ordering::Relaxed);
+        pack(&Request { id, want: Want::Sleep { ms: 60_000 } }, &[]).unwrap()
+    }
+}
+
+impl Native for Sleeper {
+    fn start(&mut self, _: &[u8]) -> Vec<Vec<u8>> {
+        [told(1, "start 1".into(), &[]), vec![self.sleeps()]].concat()
+    }
+
+    fn handle(&mut self, message: &[u8]) -> Vec<Vec<u8>> {
+        match unpack::<Event>(message).unwrap().0 {
+            Event::Reply { to: 10.., .. } => vec![self.sleeps()],
+            _ => Vec::new(),
+        }
+    }
+
+    fn logged(&mut self) -> Vec<(Level, String)> {
+        Vec::new()
+    }
+}
+
+/// The last thing that ends in `kr` is what does the work, and the plugins run until then.
+#[test]
+fn one_that_sleeps_is_left_asleep_when_everything_ends() {
+    let slept = Arc::new(AtomicU64::new(0));
+    let of = slept.clone();
+    let code = Code::native(move || Box::new(Sleeper(of.clone())), |_| Vec::new());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let folder = folder("asleep");
+    let may = may(&folder);
+    let on = runtime.handle().clone();
+    let plugin = Plugin::on(on, "asleep", Arc::new(code), limits(), may, Arc::default(), folder);
+    plugin.told("start 1");
+    runtime.shutdown_timeout(Duration::from_secs(5));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(slept.load(Ordering::Relaxed), 1);
 }

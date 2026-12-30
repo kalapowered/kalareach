@@ -261,9 +261,13 @@ impl Life {
         let asked = Asked::by(keeper.post.clone(), self.number, id);
         match want {
             Want::Sleep { ms } => {
+                // Not `asked`: when `kr` itself ends this task is dropped, and a plugin that hears
+                // "Gone" then asks for the next sleep at once, until the end.
+                asked.forget();
+                let (post, life) = (keeper.post.clone(), self.number);
                 let done = async move {
                     sleep(Duration::from_millis(u64::from(ms))).await;
-                    asked.done();
+                    Asked::by(post, life, id).done();
                 };
                 What::Sleep(keeper.runtime.spawn(done).abort_handle())
             }
