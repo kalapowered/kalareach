@@ -74,7 +74,7 @@ pub fn stays(program: &Program) -> bool {
 pub fn slow(command: &[String]) -> Option<Arc<Plugin>> {
     let (first, rest) = command.split_first()?;
     let name = plain_name(first);
-    for_command(&name).filter(|one| one.program.slow && with_args(Does::Stay, &name, rest))
+    for_command(name).filter(|one| one.program.slow && with_args(Does::Stay, name, rest))
 }
 
 /// It reads by itself what a person types, so its screen shows.
