@@ -140,18 +140,16 @@ class ConversationStore(
         return if (app == null || app.startsWith("alias/")) session.isAgent else session.app == app
     }
 
-    /** No field has had this store yet: only then does what the system kept belong in it. */
-    private var fresh = true
+    /** The draft as the system may keep it, or nothing where there is none. */
+    val kept: Kept?
+        get() = Kept(draft, meant, awaited, files.map { it.name }).takeIf { draft.isNotEmpty() || files.isNotEmpty() }
 
-    /** What the system kept of a draft while the app was gone. Its files didn't outlive the app. */
-    fun restore(text: String, over: ULong?, app: String?, names: List<String>, gone: String) {
-        if (!fresh) return
-        fresh = false
-        if (draft.isNotEmpty() || files.isNotEmpty()) return
-        draft = text
-        meant = over
-        awaited = app
-        for (name in names) {
+    /** What the system kept of a draft while the app was gone. */
+    fun restore(kept: Kept, gone: String) {
+        draft = kept.text
+        meant = kept.over
+        awaited = kept.awaited
+        for (name in kept.files) {
             files.add(PendingFile(UUID.randomUUID().toString(), name, null, PendingFile.State.Failed(gone)))
         }
     }

@@ -457,11 +457,26 @@ class AppModel(
 
     // Conversations: one per session, so that coming back shows what was there at once.
 
-    fun conversation(ref: SessionRef): ConversationStore =
-        stores.getOrPut(ref) { ConversationStore(core, ref, session(ref), scope) }
+    fun conversation(ref: SessionRef): ConversationStore = stores.getOrPut(ref) {
+        val store = ConversationStore(core, ref, session(ref), scope)
+        kept.remove(ref)?.let { store.restore(it, context.getString(R.string.file_attach_again)) }
+        store
+    }
 
     fun forget(ref: SessionRef) {
         stores.remove(ref)?.stop()
+        kept.remove(ref)
+    }
+
+    /** What the system kept of drafts whose sessions haven't been opened since. */
+    private val kept = HashMap<SessionRef, Kept>()
+
+    fun drafts(): Map<SessionRef, Kept> =
+        kept + stores.mapNotNull { (ref, store) -> store.kept?.let { ref to it } }
+
+    /** A session that has been opened already has its own draft, or none. */
+    fun keep(ref: SessionRef, draft: Kept) {
+        if (ref !in stores) kept[ref] = draft
     }
 
     /** What was picked and typed into cards and not sent, to hold while the app is ended. */

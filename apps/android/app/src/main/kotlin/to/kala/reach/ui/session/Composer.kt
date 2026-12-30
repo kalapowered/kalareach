@@ -65,6 +65,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -154,12 +155,7 @@ fun Composer(
     val open = ready && !waiting
     val p = kala
     val context = LocalContext.current
-    val written = rememberSaveable(store.ref, saver = saver(store)) { Written(TextFieldState(store.draft)) }
-    val field = written.field
-    // A store that is new, after the system ended the app, has what was kept before anything else
-    // writes to it: a photo that the camera brings back must not take an old one's name.
-    val gone = stringResource(R.string.file_attach_again)
-    remember(store) { store.restore(field.text.toString(), written.meant, written.awaited, written.names, gone) }
+    val field = rememberSaveable(store.ref, saver = cursor(store)) { TextFieldState(store.draft) }
     Sync(store, field)
     val session = store.session
     LaunchedEffect(store, store.draft.isEmpty(), store.files.isEmpty(), ready, coming, session?.app, session?.isAgent) {
@@ -252,32 +248,11 @@ fun Composer(
     }
 }
 
-/** The field, with what else was kept of the draft: the program it is for and its files' names. */
-private class Written(
-    val field: TextFieldState,
-    val meant: ULong? = null,
-    val awaited: String? = null,
-    val names: List<String> = emptyList(),
+/** Keeps where the cursor stands. The words are the store's, which outlives the screen. */
+private fun cursor(store: ConversationStore) = Saver<TextFieldState, Int>(
+    save = { it.selection.end },
+    restore = { TextFieldState(store.draft, TextRange(it.coerceAtMost(store.draft.length))) },
 )
-
-/**
- * The draft, kept through the end of the process unless it is so long that the system, which has to
- * keep it, would end the app instead.
- */
-private fun saver(store: ConversationStore) = Saver<Written, Any>(
-    save = { written ->
-        if (written.field.text.length > SAVED) return@Saver null
-        val text = with(TextFieldState.Saver) { save(written.field) }
-        arrayListOf(text, store.meant?.toLong(), store.awaited, ArrayList(store.files.map { it.name }))
-    },
-    restore = { saved ->
-        val (text, meant, awaited, names) = saved as List<*>
-        val field = TextFieldState.Saver.restore(text!!) ?: TextFieldState()
-        Written(field, (meant as Long?)?.toULong(), awaited as String?, (names as List<*>).map { it as String })
-    },
-)
-
-private const val SAVED = 20_000
 
 /** Keeps the field and the draft the same: the draft outlives the screen. */
 @Composable

@@ -58,6 +58,7 @@ import to.kala.reach.design.Type
 import to.kala.reach.design.Wordmark
 import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
+import to.kala.reach.model.KeepDrafts
 import to.kala.reach.model.Go
 import to.kala.reach.model.SessionRef
 import to.kala.reach.ui.account.AccountScreen
@@ -82,6 +83,8 @@ private fun NavBackStackEntry.arg(name: String) = arguments?.getString(name).orE
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun Root(model: AppModel) {
+    // Before any screen, which may open a session.
+    KeepDrafts(model)
     KalaTheme {
         val nav = rememberNavController()
         val entry by nav.currentBackStackEntryAsState()
