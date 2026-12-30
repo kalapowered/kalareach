@@ -120,7 +120,7 @@ impl Shell {
     /// How long the shell has for its answer from `since` on.
     fn patience(&self) -> Duration {
         let twice = self.asking.as_ref().is_some_and(|asking| asking.twice);
-        match self.asides == Some(true) && !self.ready {
+        match self.asides != Some(false) && !self.ready {
             true => DRAWS,
             false if twice => ANSWERS,
             false => AGAIN,

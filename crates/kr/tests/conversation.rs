@@ -2673,6 +2673,34 @@ async fn what_waits_behind_an_unfinished_line_is_sent_after_its_stop() {
     assert_eq!(shell.run("echo fresh").await.output.trim(), "fresh");
 }
 
+/// A session starts where its first prompt takes long, as in a very large repository. What is sent
+/// before that is there runs then, in its order.
+#[tokio::test(flavor = "multi_thread")]
+async fn lines_wait_for_a_first_prompt_that_is_slow() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let slow = "[ -e ~/drawn ] || { sleep 5; : >~/drawn; }";
+    let fish = "function fish_prompt; test -e ~/drawn; or begin; sleep 5; touch ~/drawn; end; \
+                printf '$ '; end\n";
+    for (file, prompt) in [
+        (".zshrc", format!("setopt promptsubst; PROMPT='$({slow})$ '\n")),
+        (".bashrc", format!("PS1='$({slow})$ '\n")),
+        (".config/fish/config.fish", fish.to_owned()),
+    ] {
+        let file = machine.home.join(file);
+        let before = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, before + &prompt).unwrap();
+    }
+    let project = machine.home.join("work/project");
+    std::fs::create_dir_all(&project).unwrap();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    shell.say("cd project", Vec::new());
+    shell.say("touch built", Vec::new());
+    shell.done("touch built").await;
+    assert!(project.join("built").exists());
+}
+
 /// Something stands at the prompt that the shell doesn't put aside, so the line that waited for it
 /// is given up. What was sent after it may count on it, and isn't run without it.
 #[tokio::test(flavor = "multi_thread")]
