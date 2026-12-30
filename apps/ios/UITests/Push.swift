@@ -66,6 +66,7 @@ final class PushRound: XCTestCase {
         shot("\(kind)\(round)-asks")
         guard let button = buttons(of: text, for: name) else {
             shot("\(kind)\(round)-no-buttons")
+            XCUIDevice.shared.press(.home)
             return note("no-buttons-\(kind)", round)
         }
         // For the picture: the card is still growing when its buttons can already be found.
@@ -167,6 +168,8 @@ final class PushRound: XCTestCase {
 
         guard let button = buttons(of: "r\(round).txt", for: allow ? "Allow" : "Deny") else {
             shot("round\(round)-no-buttons")
+            // The opened notification would stay over the next round's.
+            XCUIDevice.shared.press(.home)
             return note("no-buttons", round)
         }
         if round <= 2 { shot("round\(round)-buttons") }
