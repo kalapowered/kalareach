@@ -12,7 +12,7 @@ pub use kr_plugin_api::call::Words;
 pub use kr_plugin_api::manifest::{Marks, Shell as Facts};
 
 use crate::hold::Start;
-use crate::plugins::{self, Plugin};
+use crate::plugins::{self, Plugin, module};
 use crate::system::{self, Program};
 use kr_plugin_api::Os;
 use kr_plugin_api::call::{Alias, Answer, Call, Launch, StartFile};
@@ -262,7 +262,8 @@ impl Shell {
     fn ask(&self, call: Call) -> Option<Answer> {
         let usual = || usual().map(|plugin| plugin.id.clone());
         let id = self.with_code().map(|plugin| plugin.id.clone()).or_else(usual)?;
-        Some((kr_plugins::native(&id)?.call)(call))
+        let answer = module::with_id(&id)?.code.ask(&call, &[]);
+        answer.inspect_err(|why| tracing::warn!("the plugin {id} gave no answer: {why}")).ok()
     }
 
     fn with_code(&self) -> Option<&Arc<Plugin>> {

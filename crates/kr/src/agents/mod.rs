@@ -325,7 +325,7 @@ fn is_moved(id: &str) -> bool {
 pub fn for_program(cx: &Cx, program: &Program, full_screen: bool, shell: u32) -> Option<Front> {
     let app = apps::known(program);
     let module =
-        app.as_ref().filter(|app| is_moved(&app.id)).and_then(|app| module::with_id(&app.id));
+        app.as_ref().filter(|app| is_moved(&app.id)).and_then(|app| module::follows(&app.id));
     if let Some(module) = module {
         return Some(Front::Plugin(cx.in_front(&module, program, shell)));
     }

@@ -2283,7 +2283,7 @@ impl Task {
             Mail::Hook(hook) => {
                 // A hook can be faster than our look at the program in front.
                 self.look_in_front().await;
-                let Some(module) = module::with_id(&hook.of) else {
+                let Some(module) = module::follows(&hook.of) else {
                     return self.front().hook(&cx, hook).await;
                 };
                 let front = match &self.over {
