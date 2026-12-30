@@ -1643,7 +1643,7 @@ impl Task {
     /// The session has just begun, and the shell isn't at its first prompt yet. zsh gives each
     /// program of its start file the keyboard, which would read a line for the shell or have it
     /// thrown away.
-    async fn begins(&mut self) -> bool {
+    async fn begins(&mut self, message: bool) -> bool {
         !self.marked
             && !self.fed
             && self.desk.typed == 0
@@ -1652,7 +1652,14 @@ impl Task {
             && self.over.is_none()
             // What is in front may be what the desk has started since the holder's last news.
             && self.cx.hold.info().await.is_ok_and(|info| info.desk.typed == 0)
-            && (self.start_file_asks().await || self.start_file_runs())
+            && (self.start_file_asks().await
+                || self.start_file_runs()
+                // A question in a line editor looks as the prompt does, but our lines would have
+                // told of that. A button is only there for a shell that is at its prompt.
+                // In a full screen it is the prompt of a tmux.
+                || message
+                    && !self.view.full_screen()
+                    && crate::shell::has_lines(&self.own_shell()))
     }
 
     /// Whether the shell still runs its start file and that asks something, as oh-my-zsh does
@@ -2279,8 +2286,8 @@ impl Task {
             });
         // Or for the first prompt. A button's line is never an answer.
         let early = match &act {
-            Act::Say { .. } => self.begins().await,
-            Act::Run { command, .. } => agents::is_line(command) && self.begins().await,
+            Act::Say { .. } => self.begins(true).await,
+            Act::Run { command, .. } => agents::is_line(command) && self.begins(false).await,
             _ => false,
         };
         if !stops_line && !for_line && !current && !on_the_way && !early {

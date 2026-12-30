@@ -3062,6 +3062,42 @@ async fn a_message_answers_the_card_of_the_start_file() {
     }
 }
 
+/// Two messages at once: the first is the answer to what stands there. The second was written before
+/// the next question came, so it is no answer to that, and only the person sends it to the shell.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_comes_right_behind_an_answer_waits_for_the_person() {
+    let mut machine = Machine::start();
+    let told = |name: &str| format!("printf %s \"$told\" > ~/{name}");
+    let ask = |question: &str| format!("printf '{question} '; read -r told");
+    let sh = [
+        ask("Now or later"),
+        told("update"),
+        "sleep 1".into(),
+        ask("Which branch?"),
+        told("branch"),
+    ];
+    let sh = format!("sleep 1.2; {}", sh.join("; "));
+    let fish = sh.replace("printf 'Now or later '; read -r", "read -P 'Now or later '");
+    let fish = fish.replace("printf 'Which branch? '; read -r", "read -P 'Which branch? '");
+    start_with(&machine.home, &sh, &sh, &fish);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    let there = |name: &str| std::fs::read_to_string(machine.home.join(name)).ok();
+    wait("the first question", || shell.screen().contains("Now or later").then_some(())).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    shell.say("now", Vec::new());
+    shell.say("touch second", Vec::new());
+    wait("the first answer", || there("update").filter(|told| told == "now")).await;
+    wait("held", || shell.waits("touch second").filter(|row| row.2)).await;
+    wait("the second question", || shell.screen().contains("Which branch?").then_some(())).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    shell.say("trunk", Vec::new());
+    wait("the second answer", || there("branch").filter(|told| !told.is_empty())).await;
+    assert_eq!(there("branch").unwrap(), "trunk");
+    shell.prompt().await;
+    assert!(shell.waits("touch second").is_some_and(|row| row.2));
+    assert!(!machine.home.join("work/second").exists());
+}
+
 /// Of a start file that ends in a program that reads, everything goes to that program.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_the_start_file_ends_in_gets_its_lines() {

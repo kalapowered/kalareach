@@ -45,6 +45,8 @@ const CUT_OFF: &str = "Your message may have gone in already: KalaReach was stop
                        if it is still to run when this command is over.";
 const LOOK_FIRST: &str = "Not sent yet: no prompt of your shell has come so far. Look at the screen, then \
                           tap Send, and it is typed there.";
+const MORE: &str = "Not sent yet: what runs now may ask something else next. Tap Send, and it is typed at \
+                    your shell's prompt.";
 /// A prompt whose editor never says that it reads, as where a start file writes over the mark, is
 /// taken to read by then.
 const LATE_EDITOR: Duration = Duration::from_millis(1500);
@@ -329,6 +331,12 @@ impl Shell {
             let next = waits.iter().find(|next| next.as_str() > id).cloned();
             if secret {
                 self.hold_waiting(cx);
+            } else if !self.marked
+                && let Some(next) = &next
+            {
+                // The start file read an answer. This one was sent before the next question came, so
+                // it may be anything, and a later answer must not overtake it.
+                keep_from(cx, next, MORE);
             } else if let Some(now) = now.filter(|_| same && !taken_back)
                 && let Some(next) = next
                 && let Some(message) = cx.waiting(&next)
