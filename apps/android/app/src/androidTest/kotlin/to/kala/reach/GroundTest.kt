@@ -16,6 +16,7 @@ import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -53,7 +54,8 @@ class GroundTest {
             if (at % 5 == 2) it.onActivity { core.ground("claude", at % 2 == 0) }
             InstrumentationRegistry.getInstrumentation().sendStringSync(letter.toString())
         }
-        screen.waitUntil("all of it arrived, but: ${core.typed}", 10_000) { core.typed.toString() == words }
+        runCatching { screen.waitUntil(10_000) { core.typed.toString() == words } }
+        assertEquals(words, core.typed.toString())
         assertTrue("the keyboard stays", keyboard())
     }
 

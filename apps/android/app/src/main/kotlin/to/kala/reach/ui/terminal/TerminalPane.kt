@@ -112,9 +112,27 @@ import kotlin.math.roundToInt
 private const val SMALLEST = 8f
 private const val LARGEST = 24f
 
+/**
+ * One terminal's page. When its look changes, another view takes the place of the one before, with a
+ * stream of its own: until that has drawn, what is typed goes on into the stream before it.
+ */
+private class Page {
+    var open = false
+
+    /** The stream that was drawn last, which takes what is typed. */
+    var seen: RemoteTerminal? = null
+        private set
+
+    fun sees(link: RemoteTerminal?) {
+        if (link === seen) return
+        seen?.stop()
+        seen = link
+    }
+}
+
 /** The terminal of one session: what the core draws into and what is typed back. */
 @Stable
-private class Remote(val model: AppModel, val mods: Modifiers) : TerminalScreen {
+private class Remote(val model: AppModel, val mods: Modifiers, val page: Page) : TerminalScreen {
     var size by mutableStateOf<TermSize?>(null)
     var drawn by mutableStateOf(false)
     /** The connection that is up now has drawn. Until then what shows may be long out of date. */
@@ -152,7 +170,7 @@ private class Remote(val model: AppModel, val mods: Modifiers) : TerminalScreen 
         if (!drawn) onMain { drawn = true }
         if (!live) onMain {
             live = true
-            stopBefore()
+            link?.let(page::sees)
         }
     }
 
@@ -190,17 +208,9 @@ private class Remote(val model: AppModel, val mods: Modifiers) : TerminalScreen 
 
     override fun ended() = onMain { gone = true }
 
-    /** The same terminal in the look before, which goes on until this one has drawn. */
-    var before: RemoteTerminal? = null
-
-    /** Nothing is typed into a screen that was not seen. In another look, the one before was. */
+    /** Nothing is typed into a screen that was not seen. */
     fun type(bytes: ByteArray) {
-        (if (live) link else before)?.typeIn(bytes)
-    }
-
-    fun stopBefore() {
-        before?.stop()
-        before = null
+        page.seen?.typeIn(bytes)
     }
 
     private val pastes = Pastes()
@@ -229,12 +239,6 @@ private class Remote(val model: AppModel, val mods: Modifiers) : TerminalScreen 
     }
 }
 
-/** One terminal's page, over a change of its look. */
-private class Page {
-    var open = false
-    var last: RemoteTerminal? = null
-}
-
 /** Width and height of one cell, measured as the terminal view measures them. */
 private fun cell(typeface: Typeface, px: Float): Pair<Float, Float> {
     val paint = Paint().apply {
@@ -252,6 +256,7 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
     val density = LocalDensity.current
     val typeface = remember { terminalTypeface(context) }
     val mods = remember(ref) { Modifiers() }
+    val page = remember(ref) { Page() }
     var textSize by remember { mutableFloatStateOf(model.prefs.terminalTextSize.toFloat()) }
     var keyboard by rememberSaveable { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
@@ -261,7 +266,7 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
     // A line that scrolls away keeps the colours it was drawn with, so the colours are set before
     // anything is drawn, and another look draws it all again.
     val remote = remember(ref, look) {
-        Remote(model, mods).also { remote ->
+        Remote(model, mods, page).also { remote ->
             remote.emulator = TerminalEmulatorFactory.create(
                 looper = Looper.getMainLooper(),
                 initialRows = 24,
@@ -339,7 +344,6 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
         }
         // Only while the screen is in front: a shown session gets no push, and an answer from a
         // notification brings the connection up while the app is away.
-        val page = remember(ref) { Page() }
         LifecycleStartEffect(ref) {
             page.open = true
             onStopOrDispose {
@@ -347,20 +351,16 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
                 // of the window: Compose's own controller does nothing while the terminal has focus.
                 view.windowInsetsController?.hide(WindowInsets.Type.ime())
                 page.open = false
-                page.last?.stop()
-                page.last = null
+                page.sees(null)
             }
         }
         LifecycleStartEffect(remote) {
             remote.live = false
             remote.away = false
-            remote.before = page.last
-            page.last = null
             remote.link = model.core.terminal(ref.machine, ref.session, fits, remote)
             onStopOrDispose {
-                remote.stopBefore()
-                // Only the look changes: what is typed goes on without a gap.
-                if (page.open && remote.live) page.last = remote.link else remote.link?.stop()
+                // Where only the look changes, it goes on until the next one has drawn.
+                if (!page.open || page.seen !== remote.link) remote.link?.stop()
                 remote.link = null
             }
         }
