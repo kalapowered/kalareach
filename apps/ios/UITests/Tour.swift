@@ -1068,6 +1068,20 @@ class Screens: XCTestCase {
         XCTAssertTrue(next.isHittable, "the next question is above the screen, and its answers are on it")
     }
 
+    /// Where no command has a picture, their names stand at the edge like everything else.
+    func testCommandsWithoutPictures() {
+        open("older")
+        tap("session-codex")
+        tap("all-commands")
+        XCTAssertTrue(exists("palette-codex/review"))
+        // The same word is on a button behind the list.
+        let name = app.buttons["palette-codex/review"].staticTexts["Review"].firstMatch
+        XCTAssertTrue(name.exists)
+        // The list's own margin and the row's, 41 points together. The column would make it 77.
+        XCTAssertLessThan(name.frame.minX, 50, "there is an empty column")
+        shot("82-commands-without-pictures")
+    }
+
     /// What an agent did keeps its look once the agent has ended and the session is a shell again.
     func testStepsOfAnEndedAgent() {
         defer { XCUIDevice.shared.appearance = .light }

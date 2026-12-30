@@ -243,7 +243,8 @@ extension PaletteCommand {
         "tab": "⇥", "escape": "Esc",
     ]
 
-    var symbol: String? { Picture.symbol(icon) }
+    /// What stops has its square also from an older computer, which names no picture.
+    var symbol: String? { Picture.symbol(icon) ?? (stops ? Picture.symbol("stop") : nil) }
 }
 
 /// The pictures that the machine has names for, on buttons and in the rows of a conversation.

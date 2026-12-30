@@ -98,12 +98,14 @@ struct PaletteSheet: View {
             }
         } label: {
             HStack(spacing: Space.s) {
-                Image(systemName: command.symbol ?? "circle.fill")
-                    // Said here, because the list's own font grows with the text whatever the column says.
-                    .font(.body)
-                    .foregroundStyle(.sageText)
-                    .opacity(command.symbol == nil ? 0 : 1)
-                    .iconColumn(24)
+                if commands.entries.contains(where: { $0.command.symbol != nil }) {
+                    Image(systemName: command.symbol ?? "circle.fill")
+                        // Said here, because the list's own font grows with the text whatever the column says.
+                        .font(.body)
+                        .foregroundStyle(.sageText)
+                        .opacity(command.symbol == nil ? 0 : 1)
+                        .iconColumn(24)
+                }
                 Beside(alignment: .center) {
                     Text(command.name).foregroundStyle(.ink)
                 } second: {

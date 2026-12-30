@@ -415,6 +415,14 @@ enum FakeData {
             cards[0].asks = [trust]
         case "dialog-list":
             cards[0].asks = [list]
+        case "older":
+            // A computer from before the pictures of an agent's commands. Nothing works, or Stop would
+            // have its square.
+            cards[0].asks = []
+            for i in cards[0].sessions.indices {
+                cards[0].sessions[i].state = .idle
+                for j in cards[0].sessions[i].commands.indices { cards[0].sessions[i].commands[j].icon = "" }
+            }
         case "question", "two-questions", "questions":
             cards[0].sessions.insert(
                 session("release", "Claude Code", app: "claude", folder: home + "/work/app",
