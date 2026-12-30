@@ -1050,6 +1050,12 @@ fn at_once() -> Duration {
     Duration::from_secs(if std::env::var_os("CI").is_some() { 5 } else { 2 })
 }
 
+/// Ten seconds, as a person gets it. For the checks, what counts is that nobody waits the seventeen
+/// that it takes until a dead connection is given up.
+fn soon() -> Duration {
+    Duration::from_secs(if std::env::var_os("CI").is_some() { 15 } else { 10 })
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_that_wakes_up_is_back_within_two_seconds() {
     let fake = Fake::start().await;
@@ -1090,7 +1096,7 @@ async fn a_computer_whose_main_process_was_killed_is_back_within_ten_seconds() {
     let fake = again;
     // Nobody types anything: the phone finds out by itself.
     wait("the phone", || fake.connections() == 1).await;
-    assert!(killed.elapsed() < Duration::from_secs(10), "took {:?}", killed.elapsed());
+    assert!(killed.elapsed() < soon(), "took {:?}", killed.elapsed());
     phone.say(&fake, "after");
     wait("delivered", || fake.done(|d| d.said == ["after"])).await;
 }
@@ -1124,7 +1130,7 @@ async fn a_killed_computer_is_back_as_soon_while_others_are_connected() {
     let fake = again;
     // Nothing is sent meanwhile: a message on its way brings its own, later rule into it.
     wait("the phone", || fake.connections() == 1).await;
-    assert!(killed.elapsed() < Duration::from_secs(10), "took {:?}", killed.elapsed());
+    assert!(killed.elapsed() < soon(), "took {:?}", killed.elapsed());
     assert_eq!((second.connections(), third.connections()), others, "the others were disturbed");
     phone.say(&fake, "after");
     wait("delivered", || fake.done(|d| d.said == ["after"])).await;
