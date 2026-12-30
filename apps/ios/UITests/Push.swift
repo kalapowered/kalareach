@@ -246,18 +246,22 @@ final class PushRound: XCTestCase {
             element.tap()
         }
         app.typeText(code)
-        // A simulator that allowed notifications before is not asked again.
+        // A simulator that allowed notifications before is not asked again. The computer's page is there
+        // before the pairing screen has gone from in front of it.
         let offer = element("allow-notifications")
+        let page = element("new-session")
         let end = Date().addingTimeInterval(60)
-        while !offer.exists && !element("new-session").exists && Date() < end {
+        while !offer.exists && !(page.exists && page.isHittable) && Date() < end {
             Thread.sleep(forTimeInterval: 1)
         }
         if offer.waitForExistence(timeout: 3) {
             offer.tap()
             let allow = board.alerts.buttons["Allow"]
-            if allow.waitForExistence(timeout: 5) { allow.tap() }
+            // A sheet that still moves can miss a tap.
+            if !allow.waitForExistence(timeout: 8), offer.exists { offer.tap() }
+            if allow.waitForExistence(timeout: 8) { allow.tap() }
         } else {
-            XCTAssertTrue(element("new-session").exists, "pairing did not finish")
+            XCTAssertTrue(page.exists && page.isHittable, "pairing did not finish")
         }
         // The app has to stay open until Apple's token has reached our server and the pass the
         // machine. The script sees that and says so.
