@@ -1329,7 +1329,8 @@ def chosen_permissions(r):
     keys(f"cd '{work}'{THEN} clear{THEN} codex --yolo resume --last", "Enter")
     wait("Codex", lambda: r.session()["app"] == "codex", 30)
     wait("its screen", lambda: "OpenAI Codex" in screen(), 30)
-    assert not any(command["id"].startswith("codex/") for command in r.session()["commands"])
+    wait("the keys that leave", lambda: r.button("codex/quit"), 30)
+    assert not r.button("codex/new"), "this one is followed"
     leave_codex(r)
 
 
