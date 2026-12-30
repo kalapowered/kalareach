@@ -522,6 +522,57 @@ async fn nothing_is_typed_into_a_dialog_that_nobody_has_seen() {
     }
 }
 
+/// The phone has said that nobody knows, and the person has looked or gone on since.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_key_goes_in_after_the_phone_has_given_up() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    small(&machine.home);
+    machine.restart();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.start_program("./small").await;
+    shell.kind(SessionKind::Agent).await;
+    let button = |button: &str| {
+        let (id, session, front) = (&shell.machine, &shell.session, shell.now().front);
+        shell.core.run(id.clone(), session.clone(), front, format!("small/{button}"), None)
+    };
+    let naps = async || {
+        shell.say("nap", Vec::new());
+        let works = || matches!(shell.now().state, SessionState::Working { .. }).then_some(());
+        wait("work", works).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
+    let wake = machine.home.join("work/wake");
+    let sleeps_on = async |rounds: usize| {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        std::fs::write(&wake, "").unwrap();
+        wait("the end", || (shell.wrote_count("slept on") == rounds).then_some(())).await;
+        std::fs::remove_file(&wake).unwrap();
+    };
+
+    naps().await;
+    button("nudge").await.expect_err("it didn't read the key");
+    sleeps_on(1).await;
+
+    // The key of an answer stands behind the one of a Stop, for some of its time.
+    naps().await;
+    button("ask").await.unwrap();
+    let ask = shell.asked_in_words("Wake it?").await;
+    let reply = kr_wire::QuestionReply {
+        question: "wake".to_owned(),
+        choices: vec!["yes".to_owned()],
+        text: None,
+    };
+    let yes = Answer::Replies { replies: vec![reply] };
+    let (_, answered) = tokio::join!(button("stop"), async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        shell.core.answer(shell.machine.clone(), ask, yes).await
+    });
+    answered.expect_err("it didn't read the key");
+    sleeps_on(2).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_module_fails_with_an_answer_in_its_hands() {
     let mut machine = Machine::start();

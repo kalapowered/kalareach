@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 
 /// A holder answers at once. One that doesn't is stuck, and nothing may wait for it.
 const ANSWER: Duration = Duration::from_secs(10);
@@ -108,6 +108,8 @@ pub struct Client {
 struct Call {
     /// Of a call that is not made any more once `drops` has another value.
     drops: Option<u64>,
+    /// Nothing of it happens after that. The holder hears how long that is when its turn comes.
+    until: Option<Instant>,
     request: Request,
     blob: Vec<u8>,
     answer: oneshot::Sender<(Box<Reply>, Vec<u8>)>,
@@ -189,18 +191,20 @@ impl Client {
         self.typed_for(Request::op(0, "type_unshown"), program, stops, bytes).await
     }
 
-    /// Types these bytes if what `only_if` asks for holds in the moment that they go in, and for no
-    /// longer than `limit`, 30 seconds at most.
+    /// Types these bytes if what `only_if` asks for holds in the moment that they go in, and not
+    /// after `until`, which is 30 seconds from now at most.
     pub async fn type_if(
         &self,
         only_if: &If,
         bytes: &[u8],
-        limit: Duration,
+        until: Instant,
     ) -> Result<TypedIf, Closed> {
-        let limit = Some(limit.as_millis() as u64);
-        let request = Request { limit, ..Request::type_if(only_if) };
+        let (answer, reply) = oneshot::channel();
         let drops = Some(self.drops.load(Ordering::Relaxed));
-        let (reply, _) = Self::over(&self.reads, request, bytes.to_vec(), drops).await?;
+        let (request, blob, until) = (Request::type_if(only_if), bytes.to_vec(), Some(until));
+        let call = Call { drops, until, request, blob, answer };
+        self.reads.send(call).await.map_err(|_| Closed)?;
+        let (reply, _) = reply.await.map_err(|_| Closed)?;
         let failed = reply.failed.unwrap_or_default();
         Ok(match reply.error.as_deref() {
             None => TypedIf::Done,
@@ -285,7 +289,8 @@ impl Client {
         drops: Option<u64>,
     ) -> Result<(Box<Reply>, Vec<u8>), Closed> {
         let (answer, reply) = oneshot::channel();
-        connection.send(Call { drops, request, blob, answer }).await.map_err(|_| Closed)?;
+        let call = Call { drops, until: None, request, blob, answer };
+        connection.send(call).await.map_err(|_| Closed)?;
         reply.await.map_err(|_| Closed)
     }
 }
@@ -399,6 +404,8 @@ async fn answer(
         let Some(open) = stream.as_mut() else { continue };
         last += 1;
         call.request.id = last;
+        let left = |until: Instant| until.saturating_duration_since(Instant::now());
+        call.request.limit = call.until.map(|until| left(until).as_millis() as u64);
         let frame = proto::with_blob(proto::REQUEST, &call.request, &call.blob);
         // The holder itself ends what takes longer than it may.
         let limit = ANSWER + Duration::from_millis(call.request.limit.unwrap_or_default());

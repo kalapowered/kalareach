@@ -137,6 +137,7 @@ impl Follower {
         let within = what.within.map(|ms| Duration::from_millis(ms.into()));
         let within = within.unwrap_or_else(|| WITHIN + EACH * (bytes.len() / PIECE) as u32);
         let until = Instant::now() + within;
+        let until = self.by(&what.on).map_or(until, |by| by.min(until));
         let allowed = match &what.on {
             On::Stop => self.is_stop_key(bytes),
             // The Enter that sends a message follows its words. Another key may empty the box first.
@@ -242,8 +243,7 @@ impl Follower {
                     stops,
                     reads: what.only.reads.filter(|_| read == 0).map(reads),
                 };
-                let left = until.saturating_duration_since(Instant::now());
-                self.cx.hold.type_if(&only, next, left).await
+                self.cx.hold.type_if(&only, next, until).await
             };
             match done {
                 Ok(TypedIf::Done) => read += next.len(),
@@ -300,6 +300,20 @@ impl Follower {
         };
         let lasts = |since: Instant| since.elapsed() < people::TO_A_QUESTION;
         since.is_some_and(|since| lasts(since) && !self.cx.stopped_since(since))
+    }
+
+    /// When the phone that waits for it gives up. It says then that nobody knows, and the person
+    /// goes on, so nothing goes in behind that. A Stop may come late, and a message waits by itself.
+    fn by(&self, on: &On) -> Option<Instant> {
+        let state = self.state();
+        match on {
+            On::Person { person } => state.people.get(person).map(|person| person.by),
+            On::Answer { ask, .. } => {
+                let answered = state.asks.get(ask).and_then(|open| open.answered_at());
+                answered.map(|at| at + people::TO_A_QUESTION)
+            }
+            On::Message { .. } | On::Stop | On::Nobody => None,
+        }
     }
 
     /// How the desk and the terminal are at this moment.

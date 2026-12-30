@@ -12,7 +12,7 @@ use kr_plugin::api::{
 };
 use kr_plugin::fs::{Batch, Follow};
 use kr_plugin::sync::mpsc;
-use kr_plugin::time::{Duration, now, timeout};
+use kr_plugin::time::{Duration, now, sleep, timeout};
 use kr_plugin::{Cx, Done, Event, Hook, Parcel, Started, no, path, process, select, spawn};
 use serde_json::Value;
 use std::sync::Arc;
@@ -162,6 +162,34 @@ fn person(cx: &Cx, id: u64, wish: Wish, done: Done) {
         Wish::SendHeld { item, message } => {
             spawn(say(cx.clone(), item, message.said.text, done));
         }
+        // It says nothing for so long that the host presses the key.
+        Wish::Stop if cx.screen().row(0) == "Nap" => {
+            spawn(async move {
+                sleep(Duration::from_secs(1)).await;
+                done.send(Did::Plain);
+            });
+        }
+        Wish::Run { button, .. } if button == "ask" => {
+            let cx = cx.clone();
+            spawn(async move {
+                let mut ticket = cx.ask(question("wake", "Wake it?", ["yes", "no"]));
+                if let Some(answer) = ticket.reply().await
+                    && nudges(&cx, answer.on()).await
+                {
+                    answer.taken();
+                }
+            });
+            done.send(Did::Done);
+        }
+        Wish::Run { .. } => {
+            let cx = cx.clone();
+            spawn(async move {
+                done.send(match nudges(&cx, On::Person { person: id }).await {
+                    true => Did::Done,
+                    false => Did::Unsure { text: "Look at Small: it may still nap.".to_owned() },
+                });
+            });
+        }
         Wish::Stop => {
             let cx = cx.clone();
             spawn(async move {
@@ -279,21 +307,30 @@ fn row(first: String) -> Only {
     Only { rows: [(0, first)].into(), ..Only::default() }
 }
 
-/// A question of the plugin's own, which no hook waits for. The first instance fails when it has the
-/// answer, and nobody knows what it did with it.
-async fn milk(cx: Cx, before: u8) {
+fn question(id: &str, text: &str, choices: [&str; 2]) -> Ask {
     let choice = |id: &str| Choice { id: id.into(), name: id.into(), detail: String::new() };
     let question = Question {
-        id: "milk".into(),
-        text: "Which milk?".into(),
-        choices: vec![choice("oat"), choice("cow")],
+        id: id.into(),
+        text: text.into(),
+        choices: choices.map(choice).into(),
         many: false,
         free: false,
         secret: false,
     };
     let what = AskWhat::Question { questions: vec![question] };
-    let (id, name, folder) = ("milk".into(), None, None);
-    let mut ticket = cx.ask(Ask { id, name, folder, what, files: None, hook: None });
+    Ask { id: id.into(), name: None, folder: None, what, files: None, hook: None }
+}
+
+/// A key for a program that may not read for a while.
+async fn nudges(cx: &Cx, on: On) -> bool {
+    let only = row("Nap".to_owned());
+    cx.type_if(b"x", Type { on, only, ..Type::default() }).await == Typed::Read
+}
+
+/// A question of the plugin's own, which no hook waits for. The first instance fails when it has the
+/// answer, and nobody knows what it did with it.
+async fn milk(cx: Cx, before: u8) {
+    let mut ticket = cx.ask(question("milk", "Which milk?", ["oat", "cow"]));
     let Some(answer) = ticket.reply().await else { return };
     assert!(before > 0, "as the test wants it");
     cx.save(1, &[before + 1, 0]);

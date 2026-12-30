@@ -33,6 +33,11 @@ def turn():
     time.sleep(0.005)
 
 
+def wait_for(file):
+    while not os.path.exists(file):
+        time.sleep(0.001)
+
+
 def ask(**about):
     event = json.dumps({"hook_event_name": "Ask", **about}).encode()
     hook = [os.environ["KR"], "hook", "small"]
@@ -69,8 +74,7 @@ def works(words):
     elif words == "swap":
         # Another dialog takes the place of this one, a moment after something else has moved.
         show("Which tea?\r\n  black\r\n  green")
-        while not os.path.exists("swap"):
-            time.sleep(0.001)
+        wait_for("swap")
         turn()
         show("Pay now?\r\n  yes\r\n  no")
         time.sleep(0.04)
@@ -83,6 +87,11 @@ def works(words):
         time.sleep(3)
         show("Pay now?\r\n  yes\r\n  no")
         write("paid" if select.select([0], [], [], 1)[0] else "chose once")
+    elif words == "nap":
+        show("Nap")
+        wait_for("wake")
+        woken = select.select([0], [], [], 0.5)[0] and os.read(0, 100)
+        write(f"woken by {woken}" if woken else "slept on")
     elif words == "serve":
         # What listens is a program of its own, as with every server of a project.
         listens = "import socket, time; s = socket.create_server(('127.0.0.1', 0)); time.sleep(60)"

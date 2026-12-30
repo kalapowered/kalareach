@@ -587,7 +587,7 @@ impl Cx {
             };
             only_if.program = Some(hold::Program { pid, started });
         }
-        match self.hold.type_if(&only_if, bytes, TAKES).await? {
+        match self.hold.type_if(&only_if, bytes, Instant::now() + TAKES).await? {
             // A session that an earlier version holds: remove this once none of those is open.
             hold::TypedIf::Unsupported => Ok(match self.type_in(bytes).await? {
                 true => hold::TypedIf::Done,
@@ -695,7 +695,7 @@ impl Cx {
             let program = Some(hold::Program { pid: program, started });
             let (printed, stops) = (Some(printed), Some(stops));
             let only_if = hold::If { program, printed, stops, ..hold::If::default() };
-            let typed = self.hold.type_if(&only_if, bytes, TAKES).await?;
+            let typed = self.hold.type_if(&only_if, bytes, Instant::now() + TAKES).await?;
             // Unsupported: a session that an earlier version holds.
             if typed != hold::TypedIf::Unsupported {
                 return Ok(typed);
