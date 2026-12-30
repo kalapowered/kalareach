@@ -19,26 +19,35 @@ final class CardController: UIViewController, @preconcurrency UNNotificationCont
     private var fromTheStart = false
     /// What arrived while the card was open.
     private var later: [UNNotificationRequest] = []
+    private var closed = false
 
     func didReceive(_ notification: UNNotification) {
         // Called again for another notification of the session that arrives while the card is open. The
         // buttons go on answering the one that was opened, so the card goes on showing that one.
-        guard shown == nil || shown == notification.request.identifier else {
+        guard !closed, shown == nil || shown == notification.request.identifier else {
             later.append(notification.request)
+            if closed { giveBack() }
             return
         }
         show(notification)
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        closed = false
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         // Should the system open this one again, it is for another notification.
         shown = nil
+        closed = true
         giveBack()
     }
 
     /// The system leaves off the lock screen what it gave to an open card. So it is posted again once the
-    /// card is closed, unless somebody has answered it by then.
+    /// card is closed, unless somebody has answered it by then. For a moment after that the system still
+    /// takes the card for open and gives it what is posted: then it is posted once more.
     private func giveBack() {
         guard !later.isEmpty else { return }
         nonisolated(unsafe) let requests = later
@@ -47,6 +56,7 @@ final class CardController: UIViewController, @preconcurrency UNNotificationCont
             guard !expired else { return }
             let done = DispatchSemaphore(value: 0)
             Task.detached {
+                try? await Task.sleep(for: .seconds(2))
                 let center = UNUserNotificationCenter.current()
                 let waiting = Set(await center.deliveredNotifications().map(\.request.identifier))
                 for request in requests where waiting.contains(request.identifier) {
