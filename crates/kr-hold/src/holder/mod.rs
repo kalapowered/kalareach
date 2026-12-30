@@ -84,10 +84,10 @@ pub trait Pty: Send + Sync {
     /// that all was read.
     fn unread(&self) -> usize;
     /// Returns once what was just written for `program` is there for `unread` to count, where that
-    /// takes a moment.
-    fn arrived(&self, _program: u32) {}
-    /// Lets a moment pass while `program` reads. It may end meanwhile.
-    fn wait(&self, _program: u32) {
+    /// takes a moment. One that stays while `program` reads goes on no longer once `stopped` says so.
+    fn arrived(&self, _program: u32, _stopped: &dyn Fn() -> bool) {}
+    /// Lets a moment pass while `program` reads. It may end meanwhile. The same goes for `stopped`.
+    fn wait(&self, _program: u32, _stopped: &dyn Fn() -> bool) {
         thread::sleep(Duration::from_micros(200));
     }
     /// Throws those away.
@@ -510,12 +510,13 @@ impl Holder {
         let mut rest = bytes;
         // Until the answer is known: before the first byte goes in and until the last is gone.
         let behind = self.pty.hold_back(only.program);
+        // Somebody who presses Ctrl-C at the desk doesn't wait for a program to read.
+        let stopped =
+            || self.state().input.iter().any(|next| next.only.is_none() && stops(&next.bytes));
         let read = loop {
             // In this order: a program that reads no more never does again.
             let unread = self.pty.unread();
-            // Somebody who presses Ctrl-C at the desk doesn't wait for a program to read.
-            let stop = unread > 0
-                && self.state().input.iter().any(|next| next.only.is_none() && stops(&next.bytes));
+            let stop = unread > 0 && stopped();
             if !self.pty.takes(only.program) || stop || since.elapsed() > READS {
                 // It may have read everything and then ended, as a pager does on "q". Windows throws
                 // the rest away by itself, so there nothing left says nothing.
@@ -527,7 +528,7 @@ impl Holder {
                 break all;
             }
             if unread > 0 && rest.len() < bytes.len() {
-                self.pty.wait(only.program);
+                self.pty.wait(only.program, &stopped);
             } else if unread > 0 {
                 // Typed by the person before this: Windows would throw it away with ours if we
                 // followed the program and it ended.
@@ -553,7 +554,7 @@ impl Holder {
                     break false;
                 }
                 self.state().wrote(chunk);
-                self.pty.arrived(only.program);
+                self.pty.arrived(only.program, &stopped);
                 rest = after;
             }
         };

@@ -276,3 +276,28 @@ fn what_a_program_leaves_unread_never_reaches_the_shell() {
     screen.until("50009");
     assert!(!screen.text().contains("astray"), "{}", screen.text());
 }
+
+/// A Ctrl-C at the desk doesn't wait until a program has read what a phone typed for it.
+#[test]
+fn a_ctrl_c_at_the_desk_does_not_wait_for_a_busy_program() {
+    let session = Session::new();
+    assert_eq!(session.start(), "ok");
+    let mut screen = Screen::attach(&session, "one");
+    let longer = Duration::from_secs(10);
+    let mut main = Conn::connect_within(&session.socket, "main", false, longer).unwrap();
+    // It reads nothing, for much longer than the holder stays with such a program.
+    screen.type_in("ping -n 100 127.0.0.1 >nul\r");
+    let ping = session.wait_for("ping in front", |info| info.front != info.shell).front;
+    let words = thread::spawn(move || main.type_to(ping, b"echo LEA^KED\r"));
+    // Until the words are in the console and the holder waits for them to be read.
+    thread::sleep(Duration::from_secs(1));
+    let pressed = Instant::now();
+    screen.type_in("\x03");
+    session.wait_for("Ctrl-C ending ping", |info| info.front == info.shell);
+    let took = pressed.elapsed();
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    assert_eq!(words.join().unwrap().unwrap_err().to_string(), "gone");
+    screen.type_in("set /a 40*1000+7\r");
+    screen.until("40007");
+    assert!(!screen.text().contains("LEA"), "{}", screen.text());
+}

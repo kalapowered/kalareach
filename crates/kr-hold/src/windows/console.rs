@@ -203,8 +203,9 @@ pub fn unread(member: u32) -> usize {
 /// them, or, where none show, for `arrives`, or until the console is closed. If it ends meanwhile,
 /// what it left is thrown away at once: the input is open already, so one call does that, before a
 /// shell that waited for the program reads. It doesn't come back in between, as the program could
-/// end just then and the shell be first.
-pub fn follow(member: u32, program: &OwnedHandle, arrives: Duration) {
+/// end just then and the shell be first. It stays no longer with keys that wait once `stopped` says
+/// that they are to be dropped.
+pub fn follow(member: u32, program: &OwnedHandle, arrives: Duration, stopped: &dyn Fn() -> bool) {
     input(member, |input| {
         // Ahead of the shell, which the end of the program wakes at the same moment.
         // SAFETY: this thread.
@@ -214,7 +215,9 @@ pub fn follow(member: u32, program: &OwnedHandle, arrives: Duration) {
             let left = keys(input);
             seen |= left > 0;
             let read = left == 0 && (seen || start.elapsed() >= arrives);
-            if read || start.elapsed() >= LONGEST || CLOSING.load(Ordering::SeqCst) {
+            let over = start.elapsed() >= LONGEST || CLOSING.load(Ordering::SeqCst);
+            // Only with keys there: ours may not have arrived, and would be left for the shell.
+            if read || over || left > 0 && stopped() {
                 break;
             }
             // SAFETY: handles that live through the calls.

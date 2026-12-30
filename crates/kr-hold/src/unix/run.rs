@@ -166,7 +166,8 @@ impl holder::Pty for System {
         pty::unread(&self.tty)
     }
 
-    fn wait(&self, program: u32) {
+    // A moment, after which the holder looks for itself whether to go on.
+    fn wait(&self, program: u32, _stopped: &dyn Fn() -> bool) {
         pty::wait(program);
     }
 
