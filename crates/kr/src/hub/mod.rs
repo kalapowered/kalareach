@@ -106,6 +106,8 @@ struct State {
     awake: Staying,
     /// The last sessions that ended. Their holders linger for a moment and are not taken in again.
     ended: Vec<String>,
+    /// Sessions that are gone, and the phones haven't been told.
+    going: BTreeSet<String>,
     /// Sessions of windows that have taken the place of a restored one. Each takes one.
     stood_for: BTreeSet<String>,
     /// A window has said since this start of the computer which sessions wait for one.
@@ -372,6 +374,7 @@ impl Hub {
             before: Vec::new(),
             lost: Vec::new(),
             ended: Vec::new(),
+            going: BTreeSet::new(),
             awake: Staying::default(),
             stood_for: BTreeSet::new(),
             told: false,
@@ -964,8 +967,8 @@ impl Hub {
             start: false,
             agent: live.agent,
         });
+        self.tell_later(&mut state, session);
         drop(state);
-        self.send(Event::Ended { session: session.to_owned() });
         let (hub, session) = (self.clone(), session.to_owned());
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -1224,8 +1227,32 @@ impl Hub {
         turns.entry(session.to_owned()).or_default().clone()
     }
 
-    /// The session is over for good: the shell ended or somebody closed it.
-    fn ended(&self, session: &str) {
+    /// Tells the phones a moment later that a session is over, unless it is there again by then. Not
+    /// where this process ends too: a computer that goes down ends the sessions first, and what the
+    /// phones show of them is to stay until they are back.
+    fn tell_later(self: &Arc<Self>, state: &mut State, session: &str) {
+        state.going.insert(session.to_owned());
+        let (hub, session) = (self.clone(), session.to_owned());
+        tokio::spawn(async move {
+            tokio::time::sleep(list::SETTLE).await;
+            let mut state = hub.state();
+            state.going.remove(&session);
+            if !state.sessions.contains_key(&session) && !hub.frozen() {
+                hub.send(Event::Ended { session });
+            }
+        });
+    }
+
+    /// Whether a session is over, once that is known.
+    pub async fn is_over(&self, session: &str) -> bool {
+        while self.state().going.contains(session) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        self.session(session).is_none() && !self.frozen()
+    }
+
+    /// The session is over for good. `meant` as in `News::Ended`.
+    fn ended(self: &Arc<Self>, session: &str, meant: bool) {
         self.attaching.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(session);
         let mut state = self.state();
         state.ended.push(session.to_owned());
@@ -1233,7 +1260,11 @@ impl Hub {
             state.ended.remove(0);
         }
         if state.sessions.remove(session).is_some() {
-            self.send(Event::Ended { session: session.to_owned() });
+            if meant {
+                self.send(Event::Ended { session: session.to_owned() });
+            } else {
+                self.tell_later(&mut state, session);
+            }
             self.list.notify_one();
         }
     }

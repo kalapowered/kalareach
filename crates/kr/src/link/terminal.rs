@@ -103,7 +103,10 @@ pub async fn run(
     let Request { session, at, size, screen } = request;
     let attached = attach(&link, &session, &caller, at, size, screen).await;
     let Some((client, news, pump, screen)) = attached else {
-        let failure = failure(Why::Gone, "This session has ended.");
+        let failure = match hub.is_over(&session).await {
+            true => failure(Why::Gone, "This session has ended."),
+            false => failure(Why::NotNow, "This session doesn't answer."),
+        };
         let _ = send(&mut to, &Opened::No { failure }).await;
         let _ = to.finish();
         return;
@@ -234,6 +237,7 @@ async fn show(
     // Where the last screen without history was taken.
     let mut shown = None;
     let mut noted = None;
+    let mut meant = false;
     loop {
         let lacks = pump.history || pump.unseen;
         if noted.replace(lacks) != Some(lacks) {
@@ -256,7 +260,11 @@ async fn show(
                 Some(News::Desk(_)) => {}
                 // The connection to the holder broke. The phone opens the stream again.
                 None if hub.session(session).is_some() => return,
-                Some(News::Ended) | None => break,
+                Some(News::Ended { meant: by_itself }) => {
+                    meant = by_itself;
+                    break;
+                }
+                None => break,
             },
             // The phone closed its side or the connection.
             changed = drawn.changed() => {
@@ -331,7 +339,9 @@ async fn show(
             return;
         }
     }
-    let _ = frames.send(Term::Ended).await;
+    if meant || hub.is_over(session).await {
+        let _ = frames.send(Term::Ended).await;
+    }
 }
 
 async fn until(at: Option<Instant>) {

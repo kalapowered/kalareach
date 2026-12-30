@@ -858,7 +858,9 @@ impl Task {
                     Some(News::Desk(desk)) => self.at_the_desk(desk),
                     // What a phone typed by its keyboard.
                     Some(News::Typed(_)) => self.waits.overtaken(),
-                    Some(News::Ended) => break self.cx.hub.ended(&self.cx.session),
+                    Some(News::Ended { meant }) => {
+                        break self.cx.hub.ended(&self.cx.session, meant);
+                    }
                     // The holder is gone without a word, for example because the computer stops.
                     None => break self.cx.hub.lost(&self.cx.session),
                 },

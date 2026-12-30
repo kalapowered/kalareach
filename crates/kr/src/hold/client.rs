@@ -43,7 +43,9 @@ pub enum News {
     /// A window at the desk came or went, or somebody typed there.
     Desk(Desk),
     /// The shell ended. Nothing follows. A holder that was killed only closes the channel.
-    Ended,
+    /// `meant`: it finished, or somebody closed the session. Any other end may be the first sign that
+    /// the computer goes down.
+    Ended { meant: bool },
 }
 
 /// The holder isn't there any more.
@@ -279,7 +281,7 @@ async fn listen(mut from: ReadHalf<Stream>, news: mpsc::Sender<News>) {
                 Msg::Size(size) => News::Size(size),
                 Msg::Typed(number) => News::Typed(number),
                 Msg::Desk(desk) => News::Desk(desk),
-                Msg::Ended(_) => News::Ended,
+                Msg::Ended(how) => News::Ended { meant: how.closed || how.exit == Some(0) },
                 _ => continue,
             };
             if news.send(item).await.is_err() {

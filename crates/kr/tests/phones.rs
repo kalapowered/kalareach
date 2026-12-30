@@ -481,6 +481,71 @@ async fn a_terminal_types_once_and_comes_back_where_it_was() {
     }
 }
 
+/// A computer that goes down ends the sessions a moment before the main process. That is no end that
+/// a phone is told of: it keeps what it shows until they are back.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_computer_that_goes_down_ends_no_session_on_the_phone() {
+    let mut machine = Machine::start();
+    let phone = Phone::pair(Phone::endpoint().await, &machine).await;
+    let mut control = phone.control().await;
+    let first = control.start_session(&mut machine).await;
+    let start = Call::Start { app: None, folder: None, window: false };
+    let Got::Started { session: second } = control.call(Some("second"), start.clone()).await else {
+        panic!("no second session started")
+    };
+    let mut terminals = Vec::new();
+    for session in [&first, &second] {
+        let open = Phone::open(&control.connection, terminal(session, None)).await;
+        assert!(matches!(open.2, Opened::Terminal { .. }), "{:?}", open.2);
+        terminals.push(open);
+    }
+    // One holder goes without a word, and the shell of the other one is killed.
+    kill(parent(shell(&machine, &first)));
+    kill(shell(&machine, &second));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    machine.turn_off();
+    while let Ok(Some(event)) = timeout(SOON, control.from.next::<Event>()).await.unwrap() {
+        assert!(!matches!(event, Event::Ended { .. }), "{event:?}");
+    }
+    for (_to, mut from, _) in terminals {
+        while let Ok(Some(frame)) = timeout(SOON, from.term()).await.unwrap() {
+            assert!(!matches!(frame, Term::Ended), "the terminal was told of an end");
+        }
+    }
+
+    // Where the computer goes on, a shell that was killed is over.
+    machine.turn_on();
+    let mut control = phone.control().await;
+    let Got::Started { session } = control.call(Some("third"), start).await else {
+        panic!("no third session started")
+    };
+    let (_to, mut from, _) = Phone::open(&control.connection, terminal(&session, None)).await;
+    kill(shell(&machine, &session));
+    let over = Event::Ended { session };
+    while timeout(SOON, control.from.next::<Event>()).await.unwrap().unwrap().unwrap() != over {}
+    while !matches!(timeout(SOON, from.term()).await.unwrap().unwrap(), Some(Term::Ended)) {}
+}
+
+#[cfg(unix)]
+fn shell(machine: &Machine, session: &str) -> u32 {
+    let socket = machine.home.join(".kalareach/run/s").join(session);
+    kr_hold::Conn::connect(&socket, "test", false).unwrap().info().unwrap().shell
+}
+
+#[cfg(unix)]
+fn parent(process: u32) -> u32 {
+    let mut ps = std::process::Command::new("ps");
+    let said = ps.args(["-o", "ppid=", "-p", &process.to_string()]).output().unwrap();
+    String::from_utf8_lossy(&said.stdout).trim().parse().unwrap()
+}
+
+#[cfg(unix)]
+fn kill(process: u32) {
+    // SAFETY: a process that this test started.
+    assert_eq!(unsafe { libc::kill(process as i32, libc::SIGKILL) }, 0);
+}
+
 /// What a phone types counts like what a window types, also for the next main process: plain sh
 /// may go on running it unseen. The one nobody typed into goes with its window.
 #[cfg(unix)]

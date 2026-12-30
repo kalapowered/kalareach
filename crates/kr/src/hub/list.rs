@@ -11,7 +11,7 @@ use std::time::Duration;
 
 /// How long a change waits. A computer that shuts down ends sessions too, and the main process
 /// hears of its own end within this time, so that the list stays as it was.
-const SETTLE: Duration = Duration::from_secs(1);
+pub const SETTLE: Duration = Duration::from_secs(1);
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
