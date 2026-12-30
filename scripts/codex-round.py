@@ -1182,14 +1182,14 @@ def plain_says(r):
     # One of the round's tool servers never starts, and Codex waits a minute for it.
     r.say("Reply with exactly one word: QUINCE")
     wait("the reply", lambda: screen().count("QUINCE") >= 2, 90)
-    # Its last word opens a list over the box, which Enter would pick from. While Codex works, or
-    # still waits for that server, it is refused with nothing typed.
+    # Its last word opens a list over the box, which Enter would pick from. While Codex works it is
+    # refused with nothing typed.
     def says():
         with contextlib.suppress(AssertionError):
             r.say("Reply with exactly one word, MEDLAR, and nothing about @README")
             return True
 
-    wait("Codex to rest", says, 90)
+    wait("Codex to rest", says, 20)
     wait("the reply", lambda: screen().count("MEDLAR") >= 2, 90)
     wait("Codex to rest", lambda: "esc to interrupt" not in screen(), 60)
     time.sleep(2)
