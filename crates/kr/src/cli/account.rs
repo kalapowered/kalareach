@@ -68,6 +68,8 @@ fn signed_in(email: Option<String>, setup: bool) -> anyhow::Result<bool> {
             Some(got) => got,
             // The account is full, maybe by somebody who had the mail once.
             None => {
+                // Only what is typed after the question counts.
+                crate::system::forget_typed();
                 let answer = typed(
                     "This account is full. Sign everything else out and carry on here? [y/N] ",
                 )?;
