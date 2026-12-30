@@ -443,6 +443,7 @@ private struct ItemList: View {
             store.seen()
         }
         .onChange(of: phase) { _, phase in if phase == .active, following { toEnd(animated: false) } }
+        .modifier(Settles(following: following) { if !hand.scrolling { toEnd(animated: true) } })
         .overlay(alignment: .bottomTrailing) {
             // Only the button fades: what arrives in the conversation must not move with it.
             ZStack {
@@ -596,6 +597,23 @@ private struct ItemList: View {
         withAnimation(animated && !reduce && phase == .active ? Motion.quick : nil) {
             position.scrollTo(edge: .bottom)
         }
+    }
+}
+
+/// Brings a page that follows the end there once it stands still. A line that comes together with a card, or
+/// while a glide is under way, otherwise stays under the card.
+private struct Settles: ViewModifier {
+    let following: Bool
+    let toEnd: () -> Void
+    @State private var short = false
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollGeometryChange(for: Bool.self) { $0.below > 1 } action: { _, now in short = now }
+            .task(id: short && following) {
+                guard short, following, (try? await Task.sleep(for: .milliseconds(600))) != nil else { return }
+                toEnd()
+            }
     }
 }
 
