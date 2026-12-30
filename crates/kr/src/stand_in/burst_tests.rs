@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! Codex says more at once than its plugin can read. This is the real plugin in the real engine:
-//! only the screen, the server and the main process are the test.
+//! A server says more at once than the plugin between it and the screen can read. This is a real plugin
+//! in the real engine: only the screen, the server and the main process are the test.
 
 use crate::plugins::module;
 use kr_engine::{Asked, Down, Host, Instance, Level, Limits, May};
@@ -66,13 +66,13 @@ impl Host for Terminal {
     }
 }
 
-struct Codex {
+struct Plugin {
     instance: Instance,
     heard: Receiver<Heard>,
     messages: u64,
 }
 
-impl Codex {
+impl Plugin {
     fn tell(&self, happened: Happened, tail: &[u8]) {
         self.instance.tell(&Event::StandIn(happened), tail);
     }
@@ -139,28 +139,28 @@ fn a_burst_reaches_the_screen_and_the_main_process_in_order() {
     let code = module::inside_in_full("codex").unwrap().code;
     let instance =
         Instance::new("codex", code, limits, may, runtime.handle().clone(), Terminal(sender));
-    let mut codex = Codex { instance: instance.unwrap(), heard, messages: 0 };
+    let mut plugin = Plugin { instance: instance.unwrap(), heard, messages: 0 };
 
-    let knock = codex.sent(Side::Server);
-    codex.says(Side::Server, &json!({ "id": knock["id"], "error": {} }));
-    codex.until(|act, _| matches!(act, Act::Draw { .. }).then_some(()));
-    codex.tell(Happened::Connected { conn: 1, pid: 1 }, &[]);
-    codex.says(Side::Screen, &json!({ "id": 0, "method": "initialize", "params": {} }));
-    let (_, _, id) = codex.passed();
+    let knock = plugin.sent(Side::Server);
+    plugin.says(Side::Server, &json!({ "id": knock["id"], "error": {} }));
+    plugin.until(|act, _| matches!(act, Act::Draw { .. }).then_some(()));
+    plugin.tell(Happened::Connected { conn: 1, pid: 1 }, &[]);
+    plugin.says(Side::Screen, &json!({ "id": 0, "method": "initialize", "params": {} }));
+    let (_, _, id) = plugin.passed();
     let id: Value = serde_json::from_str(&id.unwrap()).unwrap();
-    codex.says(Side::Server, &json!({ "id": id, "result": {} }));
-    codex.says(Side::Screen, &json!({ "method": "initialized" }));
-    codex.tell(Happened::Joined { conn: 2 }, &[]);
-    assert_eq!(codex.sent(Side::Main)["kind"], "hello");
+    plugin.says(Side::Server, &json!({ "id": id, "result": {} }));
+    plugin.says(Side::Screen, &json!({ "method": "initialized" }));
+    plugin.tell(Happened::Joined { conn: 2 }, &[]);
+    assert_eq!(plugin.sent(Side::Main)["kind"], "hello");
 
-    let first = codex.messages + 1;
+    let first = plugin.messages + 1;
     let piece = json!({ "method": "item/agentMessage/delta", "params": { "delta": "a word " } });
     for _ in 0..BURST {
-        codex.says(Side::Server, &piece);
+        plugin.says(Side::Server, &piece);
     }
     for message in first..first + BURST {
         for side in [Side::Screen, Side::Main] {
-            assert_eq!(codex.passed(), (message, side, None));
+            assert_eq!(plugin.passed(), (message, side, None));
         }
     }
 }
