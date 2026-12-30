@@ -99,7 +99,7 @@ final class CardController: UIViewController, @preconcurrency UNNotificationCont
             return
         }
         let card = Shown(id: UUID(), card: CardView(
-            whole: whole, waits: !fromTheStart,
+            whole: whole, waits: !fromTheStart, most: most,
             seen: { [weak self] in self?.offer() },
             tall: { [weak self] height in self?.fit(height) }))
         if let host {
@@ -122,11 +122,11 @@ final class CardController: UIViewController, @preconcurrency UNNotificationCont
         self.host = host
     }
 
-    /// As tall as its words, up to what leaves room for the system's words and the buttons. What is
-    /// longer scrolls.
+    /// What leaves room for the system's words and the buttons.
+    private var most: CGFloat { ((view.window?.screen.bounds.height ?? 800) * 0.4).rounded() }
+
+    /// As tall as its words, as far as there is room. What is longer scrolls.
     private func fit(_ height: CGFloat) {
-        let screen = view.window?.screen.bounds.height ?? 800
-        let most = (screen * 0.4).rounded()
         let tall = min(height.rounded(.up), most)
         if abs(preferredContentSize.height - tall) > 0.5 {
             preferredContentSize = CGSize(width: view.bounds.width, height: tall)

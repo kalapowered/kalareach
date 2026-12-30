@@ -9,35 +9,43 @@ struct CardView: View {
     let whole: Whole
     /// The buttons that answer come once the end has been on the screen.
     let waits: Bool
+    /// The most that the card is given. While iOS opens it, it can be as large as the whole screen for a
+    /// moment, and what fits in there nobody has seen.
+    let most: CGFloat
     /// The end has been on the screen.
     let seen: () -> Void
     /// How tall all of it is.
     let tall: (CGFloat) -> Void
 
-    @State private var end = false
+    @State private var atEnd = false
     @State private var moving = false
-    /// The end has been on the screen, and no finger moves the words any more: another button makes the
-    /// card jump up, which under a finger would pull the end out of sight again.
-    private var read: Bool { end && !moving }
+    @State private var end = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s) {
                 words
-                // Once this is on the screen, so has everything above it been.
-                Color.clear
-                    .frame(height: 1)
-                    .onScrollVisibilityChange(threshold: 1) { visible in
-                        if visible { end = true }
-                    }
             }
             .padding(Space.m)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall($0) }
         }
         .scrollBounceBehavior(.basedOnSize)
+        .onScrollGeometryChange(for: Bool.self) { scroll in
+            // Not before the words are laid out.
+            scroll.contentSize.height > 2 * Space.m && scroll.containerSize.height <= most + 1
+                && scroll.visibleRect.maxY >= scroll.contentSize.height - Space.m
+        } action: { _, now in atEnd = now }
         .onScrollPhaseChange { _, phase in moving = phase != .idle }
-        .onChange(of: read) { _, read in if read { seen() } }
+        // The end stands there for a moment, and no finger moves it: another button makes the card jump
+        // up, which under a finger would pull the end out of sight again.
+        .task(id: atEnd && !moving) {
+            guard atEnd, !moving, !end else { return }
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            end = true
+            seen()
+        }
         .fadingEdges()
         .overlay(alignment: .bottom) {
             if waits, !end, whole.allow || !whole.question.isEmpty {
