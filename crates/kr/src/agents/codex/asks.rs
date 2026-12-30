@@ -172,6 +172,16 @@ fn command(params: &Value, why: Option<String>, folder: &str) -> (AskWhat, Kind)
         sends.push((id, json!({ "applyNetworkPolicyAmendment": apply })));
     }
     let line = params["command"].as_str().map(super::items::unwrapped);
+    let line = line.filter(|line| !line.trim().is_empty());
+    // What can't be read can't be allowed from a phone.
+    if network.is_none() && line.is_none() {
+        let wants = match params["kind"].as_str() {
+            Some("writeStdin") => "send input to a running command",
+            _ => "run a command",
+        };
+        let text = format!("Answer in the terminal: Codex wants to {wants}.");
+        return (AskWhat::in_terminal(text), Kind::Terminal);
+    }
     let (title, mut detail) = match (network, params["kind"].as_str()) {
         (Some(host), _) => {
             let by = line.map(|line| format!("\n{line}")).unwrap_or_default();
@@ -306,17 +316,18 @@ fn elicitation(params: &Value) -> (AskWhat, Kind) {
     (what, Kind::Tool { remember })
 }
 
-/// What a tool would be called with, as Codex's screen shows it.
+/// What a tool would be called with: what Codex's screen shows, in its order, and after that
+/// whatever it sends and leaves out there.
 fn tool_parameters(meta: &Value) -> Vec<(&str, &Value)> {
-    if let Some(shown) = meta["tool_params_display"].as_array() {
-        let shown = shown.iter().filter_map(|param| {
-            let name = param["display_name"].as_str().or_else(|| param["name"].as_str())?;
-            Some((name, &param["value"]))
-        });
-        return shown.collect();
-    }
-    let all = meta["tool_params"].as_object().into_iter().flatten();
-    all.map(|(name, value)| (name.as_str(), value)).collect()
+    let shown = meta["tool_params_display"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let has = |name: &str| shown.iter().any(|param| param["name"] == name);
+    let left = meta["tool_params"].as_object().into_iter().flatten();
+    let left = left.filter(|(name, _)| !has(name));
+    let shown = shown.iter().filter_map(|param| {
+        let name = param["display_name"].as_str().or_else(|| param["name"].as_str())?;
+        Some((name, &param["value"]))
+    });
+    shown.chain(left.map(|(name, value)| (name.as_str(), value))).collect()
 }
 
 /// The reply that says what the person decided, and what they want Codex told as well.
@@ -469,6 +480,36 @@ mod tests {
             reply(&kind, &deny).unwrap(),
             (json!({ "decision": "decline" }), Some("use a branch".into()))
         );
+    }
+
+    #[test]
+    fn nothing_is_allowed_that_can_t_be_read() {
+        let method = "item/commandExecution/requestApproval";
+        let access = json!({ "network": { "enabled": true } });
+        for params in [
+            json!({}),
+            json!({ "command": ["rm", "-rf", "/"], "additionalPermissions": access }),
+            json!({ "command": " ", "kind": "writeStdin" }),
+        ] {
+            let (what, kind) = ask(method, &params, None, "/w").unwrap();
+            assert!(matches!(kind, Kind::Terminal), "{params}");
+            assert!(matches!(what, AskWhat::InTerminal { .. }), "{params}");
+        }
+        // A host says what is allowed, whatever command reached for it.
+        let params = json!({ "networkApprovalContext": { "host": "example.org" } });
+        assert!(matches!(ask(method, &params, None, "/w").unwrap().1, Kind::Command { .. }));
+    }
+
+    #[test]
+    fn says_every_parameter_of_a_tool() {
+        let meta = json!({
+            "tool_params": { "to": "a@example.org", "bcc": "b@example.org" },
+            "tool_params_display": [{ "name": "to", "display_name": "To", "value": "a@example.org" }],
+        });
+        let params = json!({ "message": "Send it?", "serverName": "mail", "_meta": meta });
+        let (what, _) = ask("mcpServer/elicitation/request", &params, None, "/w").unwrap();
+        let AskWhat::Permission { detail, .. } = what else { panic!() };
+        assert_eq!(detail, "Send it?\nTo: a@example.org\nbcc: b@example.org");
     }
 
     #[test]
