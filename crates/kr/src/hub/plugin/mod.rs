@@ -411,14 +411,19 @@ impl Follower {
         }
     }
 
+    /// What a program waits for is the next instance's.
+    fn leaves_open(&self) {
+        self.state().hooks.values_mut().for_each(|hook| hook.heard = false);
+        self.leaves_asks();
+    }
+
     /// The instance has ended, and the next one is on its way. What a program waits for stays open.
     fn pauses(&self) {
         let mut state = self.state();
         state.typing = None;
         state.wanted.clear();
-        state.hooks.values_mut().for_each(|hook| hook.heard = false);
         drop(state);
-        self.leaves_asks();
+        self.leaves_open();
         self.cards.send_modify(|wanted| wanted.card = None);
         self.nobody_answers(false);
     }

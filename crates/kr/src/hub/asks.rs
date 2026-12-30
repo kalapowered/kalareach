@@ -410,6 +410,7 @@ async fn ended(mut changes: broadcast::Receiver<Event>, id: &str) {
 /// out, or has an empty answer, was passed over.
 fn suits(what: &AskWhat, answer: &Answer) -> bool {
     match (what, answer) {
+        (AskWhat::InTerminal { .. }, _) => false,
         (_, Answer::Deny { .. }) | (AskWhat::Unknown, _) => true,
         (AskWhat::Permission { always, .. }, Answer::Allow { always: how }) => {
             how.as_ref().is_none_or(|how| always.iter().any(|one| one.id == *how))
@@ -461,7 +462,7 @@ fn in_words(answer: &Answer, secret: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kr_wire::{Choice, Machine, MachineSettings, Os, QuestionReply};
+    use kr_wire::{Choice, DetailIs, Machine, MachineSettings, Os, QuestionReply};
 
     fn hub() -> Arc<Hub> {
         Hub::new(Machine {
@@ -601,6 +602,7 @@ mod tests {
         let permission = AskWhat::Permission {
             title: String::new(),
             detail: String::new(),
+            detail_is: DetailIs::Text,
             why: None,
             diff: None,
             always: vec![choice("day")],
@@ -609,6 +611,7 @@ mod tests {
         assert!(suits(&permission, &ALLOW) && suits(&permission, &DENY));
         assert!(suits(&permission, &always("day")) && !suits(&permission, &always("ever")));
         assert!(!suits(&permission, &Answer::Replies { replies: Vec::new() }));
+        assert!(!suits(&AskWhat::in_terminal("a key"), &DENY));
     }
 
     #[tokio::test(flavor = "current_thread")]

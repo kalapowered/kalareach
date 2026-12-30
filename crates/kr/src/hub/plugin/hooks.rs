@@ -4,9 +4,10 @@
 //! process gets it. One that no instance follows may still be about the program in front, as when a
 //! conversation goes on in a service in the background, so the instance there gets it first.
 
+use super::asking::Asking;
 use super::front::in_another_terminal;
 use super::wants::yes;
-use super::{Follower, process};
+use super::{Follower, people, process};
 use crate::hub::Cx;
 use crate::hub::session::{Hook, HookReply, now};
 use crate::plugins::Module;
@@ -17,7 +18,7 @@ use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::oneshot;
-use tokio::time::sleep;
+use tokio::time::{Instant, sleep};
 
 /// How long the instance has to say how an ask ended whose hook is gone, and that a hook wasn't for
 /// it.
@@ -124,7 +125,9 @@ impl Follower {
         let id = told.id.clone();
         let (order, orders) = oneshot::channel();
         let order = reply.is_some().then_some(order);
-        let runs = {
+        {
+            // For as long as it takes to tell it, so that an instance that is about to start doesn't
+            // hear it twice.
             let mut state = self.state();
             if !state.hears {
                 // Nobody will ever answer it, and dropping the reply lets its program go on.
@@ -139,14 +142,13 @@ impl Follower {
                 heard: state.runs,
             };
             state.hooks.insert(id.clone(), waiting);
-            state.runs
-        };
-        // An instance that is about to start is told of all that wait by then.
-        if (runs || reply.is_none())
-            && !self.tell_with(Event::Hook(told), event.to_string().as_bytes())
-        {
-            // It is too long for the instance, so its program goes on without us.
-            self.state().hooks.remove(&id);
+            // An instance that is about to start is told of all that wait by then.
+            if (state.runs || reply.is_none())
+                && !self.tell_with(Event::Hook(told), event.to_string().as_bytes())
+            {
+                // It is too long for the instance, so its program goes on without us.
+                state.hooks.remove(&id);
+            }
         }
         let follower = Arc::clone(self);
         self.runtime.spawn(async move {
@@ -226,10 +228,16 @@ impl Follower {
             },
         };
         let mut state = self.state();
-        // What needs nobody stands in the manifest.
-        if value.is_some() && !state.asks.values().any(|ask| ask.is_answer_to(hook)) {
+        // What needs nobody stands in the manifest. The phone of an answer that is older has said by
+        // now that nobody knows.
+        let answered = |ask: &Asking| {
+            let in_time = |at: Instant| at.elapsed() < people::TO_A_QUESTION;
+            ask.is_answer_to(hook) && ask.answered_at().is_some_and(in_time)
+        };
+        if value.is_some() && !state.asks.values().any(answered) {
             drop(state);
-            return asked.failed(Error::NotAllowed, "nobody has answered this hook's question");
+            return asked
+                .failed(Error::NotAllowed, "nobody has just answered this hook's question");
         }
         let waiting = state.hooks.get_mut(hook).and_then(|waiting| waiting.order.take());
         drop(state);

@@ -67,8 +67,9 @@ impl kr_engine::Host for Host {
 
     fn down(&self, down: Down) {
         let _runtime = self.0.runtime.enter();
-        // We wanted a new one, which goes on where this one was. Nobody waited for it.
+        // We wanted a new one, which goes on where this one was. Something may have come since then.
         if down.why.is_none() && down.again {
+            self.0.leaves_open();
             return;
         }
         if let Some(why) = &down.why {
@@ -122,10 +123,8 @@ impl Follower {
             parcel,
         };
         self.tells_all();
-        if anew {
-            self.tells_hooks();
-            self.expects_asks();
-        }
+        self.tells_hooks();
+        self.expects_asks();
         self.shows_another_way();
         (
             Start {

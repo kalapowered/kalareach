@@ -101,8 +101,8 @@ impl Follower {
         let until = Instant::now() + within;
         let allowed = match &what.on {
             On::Stop => self.is_stop_key(bytes),
-            // The key that sends a message follows its words.
-            On::Message { item } => what.words || self.has_begun(item),
+            // The Enter that sends a message follows its words. Another key may empty the box first.
+            On::Message { item } => what.words || !bytes.contains(&b'\r') || self.has_begun(item),
             _ => true,
         };
         if !allowed {
