@@ -11,8 +11,8 @@ use std::io::{Write, stdin, stdout};
 use std::process::ExitCode;
 use std::time::Duration;
 
-/// `kr sign-in [address]`. `--setup` is the last step of the install, where Enter skips it. Both
-/// go on to the code that a phone can scan.
+/// `kr sign-in [address]`. `--setup` is the last step of the install, where Enter skips it. While
+/// no phone can get in yet, both go on to the code that one can scan.
 pub fn sign_in(args: &[String]) -> ExitCode {
     let setup = args.iter().any(|arg| arg == "--setup");
     let email = args.iter().find(|arg| !arg.starts_with('-')).cloned();
@@ -20,21 +20,33 @@ pub fn sign_in(args: &[String]) -> ExitCode {
         eprintln!("Type kr sign-in in a terminal window.");
         return ExitCode::FAILURE;
     }
-    match signed_in(email, setup) {
-        Ok(true) => phones::pair(),
-        Ok(false) => ExitCode::FAILURE,
-        Err(error) => {
-            eprintln!("Signing in didn't work. {error:#}");
-            // The install ends with the code all the same.
-            if setup { phones::pair() } else { ExitCode::FAILURE }
-        }
+    let goes_on = signed_in(email, setup).unwrap_or_else(|error| {
+        eprintln!("Signing in didn't work. {error:#}");
+        // The install ends with the code all the same.
+        setup
+    });
+    if !goes_on {
+        return ExitCode::FAILURE;
     }
+    let status = status::fetch().ok();
+    let account = status.as_ref().and_then(|status| status.account.as_deref());
+    if let Some(email) = account {
+        println!("Signed in as {}.", out::clean(email));
+    }
+    // A phone that is in already has this computer, and nobody asked to add another one.
+    if status.as_ref().is_none_or(|status| status.phones.is_empty()) {
+        return phones::pair();
+    }
+    if account.is_some() {
+        print!("This computer shows up in the app by itself. ");
+    }
+    println!("Type kr pair to add another phone.");
+    ExitCode::SUCCESS
 }
 
-/// Whether to go on to the code.
+/// Whether to go on, signed in or, in an install, without.
 fn signed_in(email: Option<String>, setup: bool) -> anyhow::Result<bool> {
-    if let Some(email) = status::fetch()?.account {
-        println!("Signed in as {}.", out::clean(&email));
+    if status::fetch()?.account.is_some() {
         return Ok(true);
     }
     let question = if setup {
@@ -87,8 +99,6 @@ fn signed_in(email: Option<String>, setup: bool) -> anyhow::Result<bool> {
             _ => anyhow::bail!("This version of kr can't read the answer."),
         }
     }
-    // What to do on the phone stands below the code that comes next.
-    println!("Signed in.");
     Ok(true)
 }
 

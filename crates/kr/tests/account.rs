@@ -1831,8 +1831,10 @@ fn sign_in_at_a_terminal(home: &Path, email: &str, answers: &[(&str, &str)], las
     });
     let mut seen = Vec::new();
     let mut until = |wanted: &str| {
+        // Not for each piece: a code on the screen counts down for ever.
+        let end = Instant::now() + SOON;
         while !String::from_utf8_lossy(&seen).contains(wanted) {
-            let chunk = chunks.recv_timeout(SOON);
+            let chunk = chunks.recv_timeout(end.saturating_duration_since(Instant::now()));
             let screen = String::from_utf8_lossy(&seen).into_owned();
             seen.extend(chunk.unwrap_or_else(|_| panic!("no {wanted:?} on {screen:?}")));
         }
@@ -1868,7 +1870,31 @@ async fn kr_sign_in_on_a_full_account_signs_nothing_out_without_a_yes() {
     assert!(no.contains(asked), "{no}");
     assert_eq!(testing::book().account(OWNER).devices.len(), testing::MOST_DEVICES);
 
-    let yes = sign_in_at_a_terminal(&home, OWNER, &[code, ("[y/N] ", "y")], "Signed in.");
+    let yes = sign_in_at_a_terminal(&home, OWNER, &[code, ("[y/N] ", "y")], "Signed in as");
     assert!(yes.contains(asked), "{yes}");
     assert_eq!(testing::book().account(OWNER).devices.len(), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn kr_sign_in_shows_a_code_only_while_no_phone_can_get_in() {
+    const OWNER: &str = "wes@example.com";
+    let machine = Machine::start();
+    let home = machine.home.clone();
+    let code = [("Type it here: ", testing::CODE)];
+    // A phone that is only on the account needs the computer to wait for it.
+    let phone = Phone::new(&machine, "phone", "Wes's iPhone", Arc::default());
+    phone.sign_in_as(OWNER).await;
+    let first = sign_in_at_a_terminal(&home, OWNER, &code, "Code: ");
+    assert!(first.contains("Signed in as wes@example.com."), "{first}");
+    ask(&machine, json!({"to": "sign_out"}));
+
+    let (_pair, shown) = machine.show_code();
+    phone.core.pair(shown.link(), phone.seen.clone()).await.expect("paired");
+    let last = "Type kr pair to add another phone.\r\n";
+    let done = "Signed in as wes@example.com.\r\nThis computer shows up in the app by itself. ";
+    for answers in [&code[..], &[]] {
+        let said = sign_in_at_a_terminal(&home, OWNER, answers, last);
+        assert!(said.ends_with(&format!("{done}{last}")), "{said}");
+    }
 }
