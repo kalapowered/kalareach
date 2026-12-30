@@ -82,7 +82,6 @@ pub struct Waiting {
 }
 
 impl Waiting {
-    /// Something was printed, so a program that was busy may read by now.
     /// The shell has started a command. Its row, if it is the line that the shell itself is being
     /// offered, which it reads at its next prompt: then the command takes that row's place.
     pub fn started(&mut self, title: &str) -> Option<String> {
@@ -92,6 +91,7 @@ impl Waiting {
         Some(offered.line.id.clone())
     }
 
+    /// Something was printed, so a program that was busy may read by now.
     pub fn printed(&mut self) {
         if let Some((_, printed)) = &mut self.deaf {
             *printed = true;
