@@ -17,6 +17,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 
@@ -63,6 +64,9 @@ pub fn launch(module: &Arc<Module>, args: Vec<OsString>) -> ExitCode {
     )
 }
 
+/// So many seconds a request waits for its plugin's yes if the manifest doesn't say.
+const PROXY_WAITS: u32 = 10;
+
 /// The reason, when the program has to run plainly.
 async fn stand_in(
     place: Place,
@@ -71,8 +75,9 @@ async fn stand_in(
     args: Vec<OsString>,
 ) -> Result<ExitCode, String> {
     let folder = std::env::current_dir().map_err(|_| "its folder is gone")?;
+    let waits = Duration::from_secs(rules.proxy_waits.unwrap_or(PROXY_WAITS).into());
     let proxy = match rules.proxy {
-        true => Some(Proxy::listen().await.ok_or("no port can be opened")?),
+        true => Some(Proxy::listen(waits).await.ok_or("no port can be opened")?),
         false => None,
     };
     let mut about = place.about(&args, &folder, &rules.env).ok_or("one of the words isn't text")?;

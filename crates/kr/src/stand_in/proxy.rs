@@ -19,9 +19,6 @@ use tokio::time::{sleep, timeout};
 const HEAD: u64 = 64 * 1024;
 /// How long a new connection has for its first head.
 const FIRST: Duration = Duration::from_secs(10);
-/// How long a head waits for a yes. Screens give a request up after 15 seconds and send it again, and
-/// then the first one must not go on as well.
-const DECIDES: Duration = Duration::from_secs(12);
 /// So many connections at most that have shown no word of ours yet: any program on this computer can
 /// find the port. One more closes the oldest of them, so that nobody keeps the screen out.
 const STRANGERS: usize = 128;
@@ -61,6 +58,9 @@ pub struct Proxy(Arc<Inner>);
 
 struct Inner {
     address: SocketAddr,
+    /// How long a head waits for a yes. Its screen may send the request again after that, and then
+    /// the first one must not go on as well.
+    decides: Duration,
     target: watch::Sender<Option<Arc<Target>>>,
     heads: mpsc::UnboundedSender<Head>,
     /// The heads that wait for a yes or no.
@@ -70,13 +70,13 @@ struct Inner {
 
 impl Proxy {
     /// Listens from now on. Every connection is closed at once until there is a target.
-    pub async fn listen() -> Option<(Proxy, mpsc::UnboundedReceiver<Head>)> {
+    pub async fn listen(decides: Duration) -> Option<(Proxy, mpsc::UnboundedReceiver<Head>)> {
         let listener = TcpListener::bind("127.0.0.1:0").await.ok()?;
         let address = listener.local_addr().ok()?;
         let (heads, seen) = mpsc::unbounded_channel();
         let (target, waits, count) =
             (watch::Sender::new(None), Mutex::default(), AtomicU64::new(1));
-        let proxy = Proxy(Arc::new(Inner { address, target, heads, waits, count }));
+        let proxy = Proxy(Arc::new(Inner { address, decides, target, heads, waits, count }));
         tokio::spawn(proxy.clone().run(listener));
         Some((proxy, seen))
     }
@@ -212,7 +212,8 @@ impl Proxy {
             path: request.path.to_owned(),
             headers: shown.map(|(name, value)| (name.clone(), (*value).to_owned())).collect(),
         };
-        self.0.heads.send(head).is_ok() && matches!(timeout(DECIDES, answer).await, Ok(Ok(true)))
+        self.0.heads.send(head).is_ok()
+            && matches!(timeout(self.0.decides, answer).await, Ok(Ok(true)))
     }
 }
 
@@ -353,7 +354,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn a_request_of_ours_goes_on_after_a_yes_with_other_words_in_its_head_only() {
-        let (proxy, mut heads) = Proxy::listen().await.unwrap();
+        let (proxy, mut heads) = Proxy::listen(SOON).await.unwrap();
         let (listener, address) = server().await;
         proxy.aim(Some(target(address, "THEIRS")));
         let mut screen = TcpStream::connect(proxy.0.address).await.unwrap();
@@ -383,7 +384,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn a_stranger_gets_nowhere_near_the_server() {
-        let (proxy, mut heads) = Proxy::listen().await.unwrap();
+        let (proxy, mut heads) = Proxy::listen(SOON).await.unwrap();
         let (listener, address) = server().await;
         proxy.aim(Some(target(address, "THEIRS")));
         // Those that say nothing keep nobody else out for long, and the server never sees them.
@@ -404,7 +405,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn a_head_that_waits_holds_up_no_other_connection_and_a_no_closes_its_own() {
-        let (proxy, mut heads) = Proxy::listen().await.unwrap();
+        let (proxy, mut heads) = Proxy::listen(SOON).await.unwrap();
         let (listener, address) = server().await;
         proxy.aim(Some(target(address, "THEIRS")));
         let mut waits = TcpStream::connect(proxy.0.address).await.unwrap();
@@ -423,8 +424,23 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn a_head_that_nobody_answers_in_time_goes_nowhere() {
+        let (proxy, mut heads) = Proxy::listen(Duration::from_millis(50)).await.unwrap();
+        let (listener, address) = server().await;
+        proxy.aim(Some(target(address, "THEIRS")));
+        let mut screen = TcpStream::connect(proxy.0.address).await.unwrap();
+        screen.write_all(b"POST /ours HTTP/1.1\r\n\r\n").await.unwrap();
+        let head = timeout(SOON, heads.recv()).await.unwrap().unwrap();
+        closed(&mut screen).await;
+        // The screen has sent it again by now.
+        proxy.answer(head.number, true);
+        let mut server = listener.accept().await.unwrap().0;
+        assert_eq!(server.read(&mut [0; 8]).await.unwrap(), 0, "the server hears nothing of it");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn without_a_server_everything_is_closed_and_the_next_one_has_the_same_address() {
-        let (proxy, mut heads) = Proxy::listen().await.unwrap();
+        let (proxy, mut heads) = Proxy::listen(SOON).await.unwrap();
         let mut early = TcpStream::connect(proxy.0.address).await.unwrap();
         closed(&mut early).await;
 

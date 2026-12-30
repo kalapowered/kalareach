@@ -310,7 +310,7 @@ fn a_new_connection_ends_the_last_one_and_gets_none_of_its_replies() {
 #[test]
 fn nothing_goes_to_a_server_that_broke_while_the_screen_ends() {
     local(async {
-        let proxy = Proxy::listen().await.unwrap();
+        let proxy = Proxy::listen(Duration::from_secs(12)).await.unwrap();
         let front = proxy.0.url().strip_prefix("http://").unwrap().to_owned();
         let mut test = Test::with("port", Some(proxy));
         let port = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
