@@ -93,13 +93,7 @@ pub fn want(follower: &Arc<Follower>, asked: Asked, want: Want, tail: Vec<u8>) {
             asked.failed(Error::NotAllowed, "its manifest says nothing of typing");
         }
         Want::Type(what) => {
-            let number = {
-                let mut state = follower.state();
-                state.typed += 1;
-                let number = state.typed;
-                state.wanted.insert(asked.id(), number);
-                number
-            };
+            let number = follower.state().wants(asked.id());
             // Dropped once nobody types any more, which answers it.
             let _ = follower.jobs.send(Job { what, bytes: tail, asked, number });
         }
@@ -178,15 +172,23 @@ impl Follower {
     }
 
     fn keyboard(self: &Arc<Self>, wait: u32, asked: Asked) {
-        if self.state().typing.is_some() {
-            return yes(asked, true);
-        }
+        let id = asked.id();
+        let number = {
+            let mut state = self.state();
+            state.typing.is_none().then(|| state.wants(id))
+        };
+        let Some(number) = number else { return yes(asked, true) };
         let (follower, keyboard) = (Arc::clone(self), Arc::clone(&self.keyboard));
         self.runtime.spawn(async move {
             let wait = Duration::from_millis(wait.into());
             let guard = timeout(wait, keyboard.lock_owned()).await.ok();
             let mut state = follower.state();
-            let ours = guard.is_some() && state.runs;
+            // It may have given up by now, and nobody would let the keyboard go then.
+            let wanted = state.wanted.get(&id) == Some(&number);
+            if wanted {
+                state.wanted.remove(&id);
+            }
+            let ours = wanted && guard.is_some() && state.runs;
             if ours {
                 state.typing = guard;
             }

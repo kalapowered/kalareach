@@ -149,6 +149,34 @@ fn person(cx: &Cx, id: u64, wish: Wish, done: Done) {
                 cx.put("late", What::Wrote { text: format!("late: {started}"), writing: false });
             });
         }
+        Wish::Say { text, .. } if text == "grab" => {
+            let cx = cx.clone();
+            spawn(async move {
+                shows(&cx, "* busy", 10).await;
+                // The program reads this only after a while, and the keyboard is taken until then.
+                let (on, only) = (On::Person { person: id }, row("* busy".to_owned()));
+                let how = Type { on, only, ..Type::default() };
+                let typing = spawn({
+                    let cx = cx.clone();
+                    async move { cx.type_if(b"x", how).await }
+                });
+                sleep(Duration::from_millis(300)).await;
+                let waits = cx.keyboard(Duration::from_secs(10));
+                assert!(timeout(Duration::from_millis(100), waits).await.is_err());
+                let typed = typing.await;
+                done.send(match typed {
+                    Ok(Typed::Read) => Did::Done,
+                    typed => no(Why::Other, format!("{typed:?}")),
+                });
+            });
+        }
+        Wish::Say { text, .. } if text.starts_with("late ") => {
+            let cx = cx.clone();
+            spawn(async move {
+                sleep(Duration::from_secs(1)).await;
+                waits(&cx, id, text, done);
+            });
+        }
         Wish::Say { text, .. } => match text.strip_prefix("open ") {
             Some(rest) => drop(spawn(open(cx.clone(), id, rest.to_owned(), done))),
             None => {

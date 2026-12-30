@@ -113,6 +113,11 @@ def works(words):
             if select.select([0], [], [], 0.05)[0]:
                 os.read(0, 100)
         write("drawn")
+    elif words == "busy":
+        # It reads nothing for a while.
+        show("* busy")
+        time.sleep(3)
+        write("read " + repr(os.read(0, 100)))
     elif words == "pick":
         show("\x1b[?25l? May I run make?\r\n❯ Yes\r\n  No")
         write("picked with " + repr(os.read(0, 100)))

@@ -137,9 +137,9 @@ struct State {
     unkept: bool,
     /// The instance has the keyboard.
     typing: Option<OwnedMutexGuard<()>>,
-    /// Typing that it still wants, by the number of its request.
+    /// What it still wants of the keyboard, by the number of its request: typing, or the keyboard.
     wanted: HashMap<u64, u64>,
-    /// How much typing it has asked for.
+    /// How often it has asked for that.
     typed: u64,
     /// What it saved last, with the number that it gave it.
     saved: Option<(u32, Vec<u8>)>,
@@ -149,6 +149,16 @@ struct State {
     phones: api::Phones,
     /// When it last started anew only to give back memory.
     renewed: Option<Instant>,
+}
+
+impl State {
+    /// This request wants something of the keyboard. Its number here is its own, because each life
+    /// of a module counts its requests anew.
+    fn wants(&mut self, request: u64) -> u64 {
+        self.typed += 1;
+        self.wanted.insert(request, self.typed);
+        self.typed
+    }
 }
 
 /// All instances, and what the last main process left for those that aren't there yet.
@@ -458,19 +468,20 @@ impl Follower {
 
     /// What a program waits for is the next instance's.
     fn leaves_open(&self) {
-        self.state().hooks.values_mut().for_each(|hook| hook.heard = None);
+        let mut state = self.state();
+        state.hooks.values_mut().for_each(|hook| hook.heard = None);
+        // Nobody is left who could let the keyboard go.
+        state.typing = None;
+        state.wanted.clear();
+        drop(state);
         self.leaves_asks();
     }
 
     /// The instance has ended, and the next one is on its way. What a program waits for stays open.
     fn pauses(&self) {
-        let mut state = self.state();
-        state.typing = None;
-        state.wanted.clear();
         // What ends one instance after the other isn't given to a third. Its program goes on without
         // an answer, and asks at the computer.
-        state.hooks.retain(|_, hook| !hook.has_ended_two());
-        drop(state);
+        self.state().hooks.retain(|_, hook| !hook.has_ended_two());
         self.leaves_open();
         self.cards.send_modify(|wanted| wanted.card = None);
         self.nobody_answers(false);
