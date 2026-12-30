@@ -98,7 +98,7 @@ pub fn want(follower: &Arc<Follower>, asked: Asked, want: Want, tail: Vec<u8>) {
             let _ = follower.jobs.send(Job { what, bytes: tail, asked, number });
         }
 
-        Want::Print { hook } => follower.print(&hook, &tail, asked),
+        Want::Print { hook, on } => follower.print(&hook, &on, &tail, asked),
         Want::PassOn { hook } => follower.pass_on(&hook, asked),
 
         Want::Reopens { with } => {

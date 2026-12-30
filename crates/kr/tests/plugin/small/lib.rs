@@ -425,7 +425,7 @@ async fn ask(cx: Cx, hook: Hook, before: u8) {
             let Some(answer) = answer else { return };
             fails(&event, before);
             let yes = matches!(answer.answer, Answer::Allow { .. });
-            let printed = reply.send(serde_json::json!({ "allow": yes })).await;
+            let printed = reply.send(&answer, serde_json::json!({ "allow": yes })).await;
             answer.printed(printed, "Small has gone on without an answer.");
         }
         () = reply.gone() => ticket.answered_here("Answered at the computer"),

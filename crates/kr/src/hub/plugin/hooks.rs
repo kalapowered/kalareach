@@ -4,16 +4,15 @@
 //! process gets it. One that no instance follows may still be about the program in front, as when a
 //! conversation goes on in a service in the background, so the instance there gets it first.
 
-use super::asking::Asking;
 use super::front::in_another_terminal;
 use super::wants::yes;
-use super::{Follower, lock, people, process};
+use super::{Follower, lock, process};
 use crate::hub::Cx;
 use crate::hub::session::{Hook, HookReply, now};
 use crate::plugins::{Module, module};
 use crate::system;
 use kr_engine::Asked;
-use kr_plugin_api::{self as api, Error, Event};
+use kr_plugin_api::{self as api, Error, Event, On};
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
@@ -252,8 +251,9 @@ impl Follower {
         self.asks_without(&id);
     }
 
-    /// Prints this as the hook's answer, or lets it end without one.
-    pub(super) fn print(&self, hook: &str, tail: &[u8], asked: Asked) {
+    /// Prints this as the hook's answer, or lets it end without one. Words only for the answer that
+    /// they are for: another one can have come for this hook since, or the question has changed.
+    pub(super) fn print(&self, hook: &str, on: &On, tail: &[u8], asked: Asked) {
         let value = match tail {
             [] => None,
             tail => match serde_json::from_slice(tail) {
@@ -261,20 +261,18 @@ impl Follower {
                 Err(error) => return asked.failed(Error::Failed, error.to_string()),
             },
         };
-        let mut state = self.state();
-        // What needs nobody stands in the manifest. The phone of an answer that is older has said by
-        // now that nobody knows.
-        let answered = |ask: &Asking| {
-            let in_time = |at: Instant| at.elapsed() < people::TO_A_QUESTION;
-            ask.is_answer_to(hook) && ask.answered_at().is_some_and(in_time)
-        };
-        if value.is_some() && !state.asks.values().any(answered) {
-            drop(state);
-            return asked
-                .failed(Error::NotAllowed, "nobody has just answered this hook's question");
+        if value.is_some() {
+            // What needs nobody stands in the manifest.
+            let answers = matches!(on, On::Answer { ask, .. }
+                if self.state().asks.get(ask).is_some_and(|open| open.is_answer_to(hook)));
+            if !answers {
+                return asked.failed(Error::NotAllowed, "nobody has answered this hook's question");
+            }
+            if !self.lasts(on) {
+                return asked.failed(Error::NotSent, "nobody waits for that any more");
+            }
         }
-        let waiting = state.hooks.get_mut(hook).and_then(|waiting| waiting.order.take());
-        drop(state);
+        let waiting = self.state().hooks.get_mut(hook).and_then(|waiting| waiting.order.take());
         let Some(waiting) = waiting else { return yes(asked, false) };
         let order = match value {
             Some(value) => Order::Print(value, asked),
