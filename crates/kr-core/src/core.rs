@@ -9,6 +9,7 @@ use crate::model::{button_of, now};
 use crate::net::Net;
 use crate::outbox::{LONGEST, Outgoing, Unconfirmed};
 use crate::pairing::{self, PairListener};
+use crate::palette::does;
 use crate::push::{self, PushToken};
 use crate::remote::Tell;
 use crate::session::{
@@ -459,10 +460,10 @@ impl Core {
             let text = "That is too long to send.".into();
             return Err(Trouble::Refused { why: Why::TooBig, text });
         }
-        let opens = command == "nano/save-open";
+        let opens = does(&command) == Some("save-open");
         let call = Call::Run { session: session.clone(), front, command, value };
         done(self.shared.call(&machine, call, TAPPED).await?)?;
-        // The message that waited for this is in nano now, so it doesn't show as failed any more.
+        // The message that waited for this has gone in now, so it doesn't show as failed any more.
         if opens {
             self.shared.drop_held(&machine, &session);
         }

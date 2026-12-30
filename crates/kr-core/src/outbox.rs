@@ -144,8 +144,9 @@ impl Outbox {
         self.0.iter_mut().find(|out| out.id == id)
     }
 
-    pub(crate) fn remove(&mut self, id: &str) {
-        self.0.retain(|out| out.id != id);
+    pub(crate) fn remove(&mut self, id: &str) -> Option<Outgoing> {
+        let at = self.0.iter().position(|out| out.id == id)?;
+        Some(self.0.remove(at))
     }
 
     pub(crate) fn put_last(&mut self, id: &str) {

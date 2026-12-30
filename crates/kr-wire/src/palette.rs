@@ -9,6 +9,11 @@ pub struct PaletteCommand {
     /// Stays the same between versions, because the app counts uses and keeps pins by it:
     /// "claude/model", "nano/save", "start/claude". "codex/skill/notes" is a skill of an app: it is
     /// in the row of buttons once it is pinned or used, and until then only in the whole list.
+    ///
+    /// Two words behind the "/" mean the same in every program, and stand first because they are
+    /// offered for this moment only: "stop", and "save-open", which saves what the program has open
+    /// and then takes the message that was refused with [`crate::Why::Held`]. If the person deletes
+    /// that message, the app runs "forget" of the program in front, which has no button.
     pub id: String,
     /// "Model", "Save", "Start Claude Code".
     pub name: String,

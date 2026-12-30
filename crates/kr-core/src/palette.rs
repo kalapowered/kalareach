@@ -106,8 +106,7 @@ impl Order {
             let id = &entry.command.id;
             let pin = self.pins.iter().position(|pin| pin == id).unwrap_or(usize::MAX);
             // Offered for this moment only, so it shows first and not at the end of the row.
-            let stop = id.split_once('/').is_some_and(|(of, what)| what == "stop" && of != "alias");
-            let waits = stop || id == "nano/save-open";
+            let waits = matches!(does(id), Some("stop" | "save-open"));
             (entry.hidden, !waits, pin, !entry.row, held.places.get(id).copied())
         });
         entries
@@ -162,6 +161,12 @@ impl Order {
             self.hidden.remove(&command);
         }
     }
+}
+
+/// What a button does in every program that has it, by the second part of its id: "codex/stop". None
+/// for an alias, whose name is the person's own.
+pub(crate) fn does(id: &str) -> Option<&str> {
+    id.split_once('/').filter(|(of, _)| *of != "alias").map(|(_, does)| does)
 }
 
 #[cfg(test)]
@@ -230,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn stop_comes_first_whenever_it_comes() {
+    fn what_is_offered_for_this_moment_comes_first_whenever_it_comes() {
         let mut order = Order::default();
         let rest = [command("codex/model", 0, 9), command("codex/skill/stop", 1, 0)];
         ids(&mut order, Some("codex"), &rest);
@@ -238,6 +243,10 @@ mod tests {
             [&rest[..], &[command("codex/stop", 0, 0), command("alias/stop", 0, 0)]].concat();
         let shown = ids(&mut order, Some("codex"), &asks);
         assert_eq!(shown[..2], ["codex/stop", "codex/model"]);
+
+        ids(&mut order, Some("editor"), &[command("editor/exit", 0, 9)]);
+        let saves = [command("editor/exit", 0, 9), command("editor/save-open", 1, 0)];
+        assert_eq!(ids(&mut order, Some("editor"), &saves), ["editor/save-open", "editor/exit"]);
     }
 
     #[test]

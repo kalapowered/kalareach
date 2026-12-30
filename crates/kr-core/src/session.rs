@@ -128,17 +128,20 @@ impl Conversation {
             .get(&sending)
             .is_some_and(|out| out.failed.is_some() || out.sent.is_none());
         if gone {
-            let held = model.outbox.get(&sending).is_some_and(|out| {
-                out.failed.as_ref().is_some_and(|failed| failed.why == Why::Held)
-            });
-            let front = model.machine(&self.machine).and_then(|r| r.session(&self.session));
-            let front = front.map_or(0, |session| session.front);
-            model.outbox.remove(&sending);
+            let held = model
+                .outbox
+                .remove(&sending)
+                .filter(|out| out.failed.as_ref().is_some_and(|failed| failed.why == Why::Held));
             model.tell_sending(&self.machine, &self.session);
             self.shared.tell(&self.machine, Tell::Cancel(sending));
-            // Its file waited there to be opened, and the person no longer wants that.
-            if held {
-                let command = "nano/forget".to_owned();
+            let now = model.machine(&self.machine).and_then(|r| r.session(&self.session));
+            let now = now.and_then(|now| Some((now.front, now.app.as_deref()?)));
+            // Its file waits to be opened there, and the person no longer wants that. In any other
+            // program nothing waits for it.
+            if let (Some(out), Some((front, app))) = (held, now)
+                && out.front == front
+            {
+                let command = format!("{app}/forget");
                 let session = self.session.clone();
                 let forget = Call::Run { session, front, command, value: None };
                 self.shared.send_quietly(&self.machine, forget);
