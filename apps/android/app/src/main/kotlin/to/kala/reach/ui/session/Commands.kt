@@ -152,11 +152,11 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
         }
         sending = command.id
         model.scope.launch {
-            // Grey for a second at least, so that a quick answer can't be tapped twice. The core
-            // gives up after five, and a failure gives the buttons back at once.
+            // Grey for a second at least, so that a quick answer can't be tapped twice. A failure
+            // gives the buttons back at once.
             val least = launch { delay(1_000) }
             try {
-                model.core.run(ref.machine, ref.session, front, command.id, value)
+                model.saysIfSlow(ref) { model.core.run(ref.machine, ref.session, front, command.id, value) }
                 if (refused?.first == command.id) refused = null
                 reload()
                 least.join()
@@ -198,7 +198,7 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
         pressed++
         model.scope.launch {
             try {
-                model.core.run(ref.machine, ref.session, session.front, own.command.id, null)
+                model.saysIfSlow(ref) { model.core.run(ref.machine, ref.session, session.front, own.command.id, null) }
             } catch (e: Trouble) {
                 model.problem = model.words(e)
             }

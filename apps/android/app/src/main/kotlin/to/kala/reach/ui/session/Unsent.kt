@@ -39,9 +39,6 @@ import to.kala.reach.design.kala
 fun Unsent(text: String, modifier: Modifier = Modifier) {
     if (text.isBlank()) return
     val p = kala
-    val clipboard = LocalClipboard.current
-    val scope = rememberCoroutineScope()
-    var copied by remember(text) { mutableStateOf(false) }
     Column(modifier.fillMaxWidth().padding(horizontal = Space.page)) {
         Text(stringResource(R.string.typed_not_sent), style = Type.footnote, color = p.inkSecond)
         SelectionContainer {
@@ -53,11 +50,19 @@ fun Unsent(text: String, modifier: Modifier = Modifier) {
                 style = Type.secondary, color = p.ink,
             )
         }
-        TextAction(stringResource(if (copied) R.string.copied else R.string.copy), {
-            scope.launch {
-                clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("text", text)))
-                copied = true
-            }
-        })
+        CopyAction(text)
     }
+}
+
+@Composable
+fun CopyAction(text: String) {
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    var copied by remember(text) { mutableStateOf(false) }
+    TextAction(stringResource(if (copied) R.string.copied else R.string.copy), {
+        scope.launch {
+            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("text", text)))
+            copied = true
+        }
+    })
 }

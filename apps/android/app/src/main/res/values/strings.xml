@@ -78,6 +78,7 @@
     <string name="didnt_save">The file couldn’t be saved there.</string>
     <string name="didnt_start">KalaReach couldn’t start on this phone.</string>
     <string name="didnt_work">That didn’t work.</string>
+    <string name="no_answer_yet">%1$s hasn’t answered yet.</string>
     <string name="doing">In progress</string>
     <string name="done">Done</string>
     <string name="done_ago">Done %1$s</string>

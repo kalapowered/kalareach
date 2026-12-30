@@ -19,6 +19,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
@@ -532,6 +533,25 @@ class AppModel(
             } catch (e: Trouble) {
                 problem = words(e)
             }
+        }
+    }
+
+    /**
+     * Does something at a computer, and says so if that takes long. What has left this phone may
+     * still arrive, so the core waits half a minute before it calls it failed.
+     */
+    suspend fun saysIfSlow(ref: SessionRef, work: suspend () -> Unit) = coroutineScope {
+        val name = card(ref.machine)?.machine?.name ?: context.getString(R.string.computer)
+        val words = context.getString(R.string.no_answer_yet, name)
+        val slow = launch {
+            delay(5_000)
+            problem = words
+        }
+        try {
+            work()
+        } finally {
+            slow.cancel()
+            if (problem == words) problem = null
         }
     }
 

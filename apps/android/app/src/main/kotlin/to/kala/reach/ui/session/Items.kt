@@ -374,7 +374,11 @@ fun SendingView(store: ConversationStore, sending: Sending) {
             key(front) {
                 Row {
                     TextAction(stringResource(R.string.delete), { store.cancel(sending.id) }, color = p.inkSecond)
-                    TextAction(stringResource(R.string.send_again), { front?.let { store.retry(sending.id, it) } })
+                    if (sending.again) {
+                        TextAction(stringResource(R.string.send_again), { front?.let { store.retry(sending.id, it) } })
+                    } else {
+                        CopyAction(sending.text)
+                    }
                 }
             }
         }
