@@ -34,7 +34,7 @@ x86_64) name=macos-x86_64 ;;
 *) echo "no Mac program for $(uname -m)" >&2 && exit 1 ;;
 esac
 
-git -C "$repo" archive "${2:-HEAD}" | tar -x -C "$out/src"
+git -C "$repo" archive "${2:-HEAD}" | tar -xm -C "$out/src"
 "$openssl" genpkey -algorithm ed25519 -out "$secret/key.pem"
 key=$("$openssl" pkey -in "$secret/key.pem" -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n')
 python3 - "$out/src/brand/src/lib.rs" "$key" <<'PY'

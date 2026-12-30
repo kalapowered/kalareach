@@ -32,7 +32,7 @@ echo "== Building four versions"
 # The names are of this computer, so they are filled in here.
 # shellcheck disable=SC2029
 git -C "$repo" archive "${1:-HEAD}" |
-    ssh "$BUILD_HOST" "rm -rf '${remote:?}' && mkdir -p '$remote/src' && tar -x -C '$remote/src'"
+    ssh "$BUILD_HOST" "rm -rf '${remote:?}' && mkdir -p '$remote/src' && tar -xm -C '$remote/src'"
 # shellcheck disable=SC2087
 ssh "$BUILD_HOST" bash -s <<EOF
 set -euo pipefail
