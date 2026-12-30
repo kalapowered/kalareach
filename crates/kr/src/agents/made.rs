@@ -16,13 +16,11 @@ use std::time::{Duration, SystemTime};
 
 /// The most files of one turn.
 const MOST: usize = 5;
-/// The most entries of the folder that are looked at.
-const ENTRIES: usize = 4000;
 /// Some disks keep a file's time only to two seconds.
 pub const COARSE: Duration = Duration::from_secs(2);
 
-/// What a person opens to look at, taken also when only a command or the folder shows it. A file of
-/// another kind, such as a script, is taken when the reply names it.
+/// What a person opens to look at, taken also when only a command names it. A file of another kind,
+/// such as a script, is taken when the reply names it.
 const WANTED: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "heic", "svg", "bmp", "tif", "tiff", "pdf", "html", "htm",
     "md", "rtf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "pages",
@@ -58,7 +56,7 @@ pub fn show(cx: &Cx, turn: &str, made: Turn) {
     tokio::spawn(async move {
         // A disk on a server may not answer, and macOS may ask the person first.
         let found = move || {
-            let files = found(&made, true);
+            let files = found(&made);
             files.iter().map(|path| link::file_ref(&path.to_string_lossy())).collect::<Vec<_>>()
         };
         let files = system::aside(found).await.unwrap_or_default();
@@ -70,17 +68,17 @@ pub fn show(cx: &Cx, turn: &str, made: Turn) {
 
 /// The files that a turn made which is read back from a conversation: those that its reply and its
 /// commands name and that were last changed before it was over, at `until`. What a turn only read
-/// may have changed since, and what else is new in the folder says nothing about it.
+/// may have changed since.
 pub fn named_in(turn: &Turn, until: SystemTime) -> Vec<PathBuf> {
-    let mut files = found(turn, false);
+    let mut files = found(turn);
     let changed = |path: &PathBuf| path.metadata().and_then(|found| found.modified());
     files.retain(|path| changed(path).is_ok_and(|at| at <= until + COARSE));
     files
 }
 
-/// The files that the reply names, then those that the commands name, then, with `look`, what is new
-/// at the top of the folder after commands ran there.
-fn found(turn: &Turn, look: bool) -> Vec<PathBuf> {
+/// The files that the reply names, then those that the commands name. What else is new in the folder
+/// says nothing: the person and other programs write there too.
+fn found(turn: &Turn) -> Vec<PathBuf> {
     let home = paths::home();
     let mut seen: HashSet<PathBuf> = turn.shown.iter().map(|path| real(path)).collect();
     let mut files = Vec::new();
@@ -98,12 +96,6 @@ fn found(turn: &Turn, look: bool) -> Vec<PathBuf> {
     for (command, folder) in &turn.ran {
         for word in words(command) {
             add(resolve(word, folder, &home), false);
-        }
-    }
-    // A script writes files that its command doesn't name. In a home folder, others write too.
-    if look && !turn.ran.is_empty() && !home.starts_with(&turn.folder) {
-        for path in latest(&turn.folder, turn.since) {
-            add(path, false);
         }
     }
     files
@@ -227,19 +219,6 @@ fn before(since: SystemTime) -> SystemTime {
     since.checked_sub(COARSE).unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
-/// What changed at the top of the folder since the turn began, oldest first.
-fn latest(folder: &Path, since: SystemTime) -> Vec<PathBuf> {
-    let entries = std::fs::read_dir(folder).into_iter().flatten().take(ENTRIES).flatten();
-    let mut files: Vec<(SystemTime, PathBuf)> = entries
-        .map(|entry| entry.path())
-        .filter(|path| extension(path).is_some())
-        .filter_map(|path| Some((path.metadata().ok()?.modified().ok()?, path)))
-        .filter(|(at, _)| *at >= before(since))
-        .collect();
-    files.sort();
-    files.into_iter().map(|(_, path)| path).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -284,7 +263,7 @@ mod tests {
         let mut turn = turn(&folder, &reply);
         // An edit shows already.
         turn.shown.push(folder.join("main.rs"));
-        let found = found(&turn, true);
+        let found = found(&turn);
         assert_eq!(names(&found), ["b.html", "my report.pdf", "a.png", "c d.csv", "e.zip"]);
         std::fs::remove_dir_all(&folder).expect("gone");
     }
@@ -300,7 +279,7 @@ mod tests {
         let _ = file.expect("opens").set_modified(end.unwrap_or_else(SystemTime::now));
         let mut turn = turn(&folder, "Here is [the report](my%20report.pdf).");
         turn.ran.push(("make later.png".into(), folder.clone()));
-        assert_eq!(names(&found(&turn, true)), ["my report.pdf", "later.png"]);
+        assert_eq!(names(&found(&turn)), ["my report.pdf", "later.png"]);
         std::fs::remove_dir_all(&folder).expect("gone");
     }
 
@@ -317,12 +296,12 @@ mod tests {
         let reply = "I made wordcount.py, sample.txt and `Makefile`. Not for you: prod.env, .env, \
                      server.pem, id_ed25519, .aws/credentials and account.json.";
         let turn = turn(&folder, reply);
-        assert_eq!(names(&found(&turn, true)), ["Makefile", "wordcount.py", "sample.txt"]);
+        assert_eq!(names(&found(&turn)), ["Makefile", "wordcount.py", "sample.txt"]);
         std::fs::remove_dir_all(&folder).expect("gone");
     }
 
     #[test]
-    fn takes_what_commands_wrote_and_nothing_older_or_shown() {
+    fn takes_what_commands_name_and_nothing_older_or_shown() {
         let folder = folder("ran");
         std::fs::write(folder.join("old.png"), "x").expect("a file");
         let old = std::fs::File::options().write(true).open(folder.join("old.png")).expect("opens");
@@ -330,10 +309,22 @@ mod tests {
         std::fs::write(folder.join("chart.png"), "x").expect("a file");
         std::fs::write(folder.join("edited.md"), "x").expect("a file");
         let mut turn = turn(&folder, "Done: old.png.");
-        assert!(found(&turn, true).is_empty(), "no command ran");
-        turn.ran.push(("python3 chart.py".into(), folder.clone()));
+        assert!(found(&turn).is_empty(), "no command ran");
+        turn.ran
+            .push(("python3 chart.py --out chart.png old.png edited.md".into(), folder.clone()));
         turn.shown.push(folder.join("./edited.md"));
-        assert_eq!(names(&found(&turn, true)), ["chart.png"]);
+        assert_eq!(names(&found(&turn)), ["chart.png"]);
+        std::fs::remove_dir_all(&folder).expect("gone");
+    }
+
+    #[test]
+    fn leaves_out_what_somebody_else_puts_into_the_folder() {
+        let folder = folder("others");
+        let mut turn = turn(&folder, "I made tides.html.");
+        turn.ran.push(("python3 tides.py".into(), folder.clone()));
+        std::fs::write(folder.join("tides.html"), "x").expect("a file");
+        std::fs::write(folder.join("holiday.7z"), "x").expect("a file");
+        assert_eq!(names(&found(&turn)), ["tides.html"]);
         std::fs::remove_dir_all(&folder).expect("gone");
     }
 
