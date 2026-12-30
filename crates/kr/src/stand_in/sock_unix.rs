@@ -21,15 +21,13 @@ impl Listener {
 
     /// The next connection of this person's, and the process at its other end.
     pub async fn accept(&mut self) -> io::Result<(Stream, Option<u32>)> {
-        // SAFETY: getuid has no conditions.
-        let me = unsafe { libc::getuid() };
         loop {
             let (stream, _) = self.0.accept().await?;
             // The folder keeps others out already. This holds also if somebody opens it up.
-            let Ok(peer) = stream.peer_cred() else { continue };
-            if peer.uid() == me {
-                let process = peer.pid().and_then(|pid| u32::try_from(pid).ok());
-                return Ok((stream, process));
+            if kr_hold::same_user(&stream) {
+                // On a Mac nobody knows it of one that has gone, and what it said is still there.
+                let process = stream.peer_cred().ok().and_then(|peer| peer.pid());
+                return Ok((stream, process.and_then(|pid| u32::try_from(pid).ok())));
             }
         }
     }

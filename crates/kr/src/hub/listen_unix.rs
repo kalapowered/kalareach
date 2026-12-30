@@ -22,12 +22,10 @@ pub fn bind() -> io::Result<Listener> {
 impl Listener {
     /// The next program of this person that connects.
     pub async fn accept(&mut self) -> io::Result<Stream> {
-        // SAFETY: getuid has no conditions.
-        let me = unsafe { libc::getuid() };
         loop {
             let (stream, _) = self.0.accept().await?;
             // The folder keeps others out already. This holds also if somebody opens it up.
-            if stream.peer_cred().is_ok_and(|peer| peer.uid() == me) {
+            if kr_hold::same_user(&stream) {
                 return Ok(stream);
             }
         }

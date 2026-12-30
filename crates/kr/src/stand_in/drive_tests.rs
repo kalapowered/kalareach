@@ -521,14 +521,18 @@ fn what_a_short_screen_said_comes_before_its_end() {
         test.draw("draw").await;
         test.started(1).await;
         test.keeps_up(false).await;
-        let (screen, mut to_us) = test.join("screen").await;
-        to_us.write_all(b"{\"id\":1}\n").await.unwrap();
-        drop((screen, to_us));
+        // It has gone before anybody could take its connection.
+        let mut screen =
+            std::os::unix::net::UnixStream::connect(test.folder.join("run").join("screen"))
+                .unwrap();
+        std::io::Write::write_all(&mut screen, b"{\"id\":1}\n").unwrap();
+        drop(screen);
         // SAFETY: takes no pointer. The process is this test's own.
         unsafe { libc::kill(test.pids()[0] as libc::pid_t, libc::SIGKILL) };
         tokio::time::sleep(Duration::from_millis(400)).await;
         test.keeps_up(true).await;
-        assert!(matches!(test.next().await.0, H::Connected { .. }));
+        let (told, _) = test.next().await;
+        assert!(matches!(told, H::Connected { .. }), "{told:?}");
         assert_eq!(test.message().await.2.as_deref(), Some("1"));
         assert!(matches!(test.next().await.0, H::Disconnected));
         assert!(matches!(test.next().await.0, H::Ended { side: Side::Screen, code: 137, .. }));

@@ -11,7 +11,7 @@ mod start;
 
 pub use procs::{parent, program, started};
 pub use run::run;
-pub use socket::forget_dead;
+pub use socket::{forget_dead, same_user};
 pub use start::start;
 
 use std::ffi::OsString;

@@ -125,14 +125,15 @@ pub fn keep_little(stream: &UnixStream) {
     }
 }
 
-/// The caller runs as the same user as this process.
-pub fn same_user(stream: &UnixStream) -> bool {
+/// The caller runs as the same user as this process. A Mac still knows that of one that has closed
+/// its end already, though not which process it was.
+pub fn same_user(stream: &impl AsRawFd) -> bool {
     // SAFETY: takes no pointer.
     peer(stream).is_some_and(|uid| uid == unsafe { libc::geteuid() })
 }
 
 #[cfg(target_os = "linux")]
-fn peer(stream: &UnixStream) -> Option<libc::uid_t> {
+fn peer(stream: &impl AsRawFd) -> Option<libc::uid_t> {
     // SAFETY: the structure is plain data and the call gets its size.
     unsafe {
         let mut who: libc::ucred = std::mem::zeroed();
@@ -149,7 +150,7 @@ fn peer(stream: &UnixStream) -> Option<libc::uid_t> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn peer(stream: &UnixStream) -> Option<libc::uid_t> {
+fn peer(stream: &impl AsRawFd) -> Option<libc::uid_t> {
     let (mut uid, mut gid) = (0, 0);
     // SAFETY: two pointers to the two values that the call fills in.
     let got = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) };
