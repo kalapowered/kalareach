@@ -365,10 +365,12 @@ private fun NewPhone(
                 Spinner()
             }
             val still = remember { Still() }
+            // Never the filled button: alone under the spinner, it would be taken for "OK".
             KalaButton(
                 stringResource(R.string.not_me),
                 { if (still.counts()) notMe() },
                 Modifier.fillMaxWidth().testTag("not-me").watched(still),
+                kind = ButtonKind.Plain,
                 enabled = !tapped,
             )
         }
