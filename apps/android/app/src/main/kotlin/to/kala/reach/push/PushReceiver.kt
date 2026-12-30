@@ -57,7 +57,9 @@ class PushReceiver : BroadcastReceiver() {
         val sealed = data.getString("kr") ?: return
         Log.i("kalareach", "push received")
         val push = data.getString("id") ?: sealed.takeLast(24)
-        val handed = data.getLong("google.sent_time")
+        // Read as Firebase's own library reads it, which takes a number or its digits.
+        @Suppress("DEPRECATION")
+        val handed = data.get("google.sent_time")?.toString()?.toLongOrNull() ?: 0
         Notifications.show(context, sealed, push, loud = data.getString("loud") != "0", handed)
     }
 }
