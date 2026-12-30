@@ -374,6 +374,8 @@ const FAILED: &str = "failed";
 const SLOW: &str = "slow";
 /// That counts for so long. Two starts on a busy computer, weeks apart, say nothing about it.
 const SLOW_LATELY: Duration = Duration::from_secs(24 * 60 * 60);
+/// Several that start in one busy moment, as when a computer comes up, count as one.
+const SLOW_AT_ONCE: Duration = Duration::from_secs(2 * 60);
 /// It gave way to the one in this version, and why.
 const LEFT_OUT: &str = "left-out";
 
@@ -418,8 +420,11 @@ pub fn failed_again(id: &str, hash: &str, why: &str) -> bool {
 /// It was too slow. True if that is the second time within a day.
 pub fn slow_again(id: &str, hash: &str, why: &str) -> bool {
     let before = std::fs::metadata(note(hash, SLOW)).and_then(|note| note.modified()).ok();
-    write_note(id, hash, SLOW, why);
-    before.is_some_and(|at| at.elapsed().is_ok_and(|age| age < SLOW_LATELY))
+    let age = before.and_then(|at| at.elapsed().ok()).filter(|age| *age < SLOW_LATELY);
+    if age.is_none() {
+        write_note(id, hash, SLOW, why);
+    }
+    age.is_some_and(|age| age >= SLOW_AT_ONCE)
 }
 
 /// No process of this version of `kr` uses this module any more.
@@ -665,10 +670,16 @@ mod tests {
         let served = Served::new(&[("one", module("one", "s"))]);
         served.bring().await.unwrap();
         let hash = &served.list.modules["one"].sha256;
+        let ago = |time: Duration| {
+            let last = std::fs::File::options().write(true).open(note(hash, SLOW)).unwrap();
+            last.set_modified(SystemTime::now() - time).unwrap();
+        };
+        // Two programs in the same busy moment are one time.
         assert!(!slow_again("one", hash, "it said nothing"));
-        let last = std::fs::File::options().write(true).open(note(hash, SLOW)).unwrap();
-        last.set_modified(SystemTime::now() - SLOW_LATELY).unwrap();
         assert!(!slow_again("one", hash, "it said nothing"));
+        ago(SLOW_LATELY);
+        assert!(!slow_again("one", hash, "it said nothing"));
+        ago(SLOW_AT_ONCE);
         // A fault is another matter, and has its own count.
         assert!(!failed_again("one", hash, "an odd message"));
         assert!(slow_again("one", hash, "it said nothing"));
