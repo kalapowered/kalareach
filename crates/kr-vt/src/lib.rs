@@ -4,9 +4,11 @@
 //! starts and ends, and which of them would make a terminal that draws them do something.
 
 mod cut;
+mod ground;
 mod query;
 mod secret;
 
 pub use cut::{Control, Cutter, LONGEST, Piece};
+pub use ground::{dark, dark_answer, dark_variable};
 pub use query::{asks, command_number, whole};
 pub use secret::{asks_secret, names_secret, words};
