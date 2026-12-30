@@ -187,23 +187,23 @@ pub fn own_folder() -> PathBuf {
     paths::root().join("plugins")
 }
 
-/// How many plugins a folder has, and what is wrong in which, by id. One that is code is a module,
+/// How many plugins a folder has, and what is wrong in which file. One that is code is a module,
 /// `<id>.wasm`, with its plugin file inside.
 pub fn check(folder: &Path) -> std::io::Result<(usize, Vec<(String, String)>)> {
     let files = files_in(folder, "toml")?;
     let own = std::fs::canonicalize(own_folder()).ok() == std::fs::canonicalize(folder).ok();
-    let files = files.iter().map(|path| (name_of(path), text_of(path)));
+    let files = files.iter().map(|path| (format!("{}.toml", name_of(path)), text_of(path)));
     let mut texts: Vec<_> = files.collect();
     for path in files_in(folder, "wasm")? {
         let (id, module) = (name_of(&path), std::fs::read(&path)?);
         let about = list::About::of(&id, &module);
-        texts.push((id, about.map(|about| about.manifest)));
+        texts.push((format!("{id}.wasm"), about.map(|about| about.manifest)));
     }
     let count = texts.len();
     Ok((count, slips(texts.into_iter(), if own { file::read_own } else { file::read })))
 }
 
-/// Every slip in these files counts, by id.
+/// Every slip in these files counts, each with the name of its file.
 fn slips(
     files: impl Iterator<Item = (String, Result<String, String>)>,
     read_one: fn(&str, &str) -> Result<Plugin, String>,
@@ -212,9 +212,10 @@ fn slips(
     let coded = coded(&shipped());
     // Which file names each command.
     let mut taken: BTreeMap<String, String> = BTreeMap::new();
-    for (id, text) in files {
+    for (file, text) in files {
+        let id = file.rsplit_once('.').map_or(&*file, |(id, _)| id);
         let checked = text.and_then(|text| {
-            let plugin = read_one(&id, &text)?;
+            let plugin = read_one(id, &text)?;
             let odd = file::unknown(&text);
             if !odd.is_empty() {
                 return Err(format!("nothing reads {}", odd.join(", ")));
@@ -224,24 +225,32 @@ fn slips(
         let plugin = match checked {
             Ok(plugin) => plugin,
             Err(error) => {
-                wrong.push((id, error));
+                wrong.push((file, error));
                 continue;
             }
         };
-        if coded.values().any(|owner| *owner == id) && !plugin.buttons.is_empty() {
-            wrong.push((id.clone(), format!("KalaReach makes the buttons of {id} itself")));
+        if coded.values().any(|owner| owner == id) && !plugin.buttons.is_empty() {
+            wrong.push((file.clone(), format!("KalaReach makes the buttons of {id} itself")));
         }
         for command in &plugin.program.commands {
-            if let Some(owner) = coded.get(command).filter(|owner| **owner != id) {
-                wrong.push((id.clone(), format!("{command} belongs in {owner}.toml")));
-            } else if let Some(other) = taken.insert(command.clone(), id.clone())
-                && other != id
+            if let Some(owner) = coded.get(command).filter(|owner| *owner != id) {
+                wrong.push((file.clone(), theirs(command, owner)));
+            } else if let Some(other) = taken.insert(command.clone(), file.clone())
+                && other != file
             {
-                wrong.push((id.clone(), format!("{command} is in {other}.toml already")));
+                wrong.push((file.clone(), format!("{command} is in {other} already")));
             }
         }
     }
     wrong
+}
+
+/// Why another file can't have this command.
+fn theirs(command: &str, owner: &str) -> String {
+    format!(
+        "{command} has a plugin already. Name the file {owner}.toml to change its name or its \
+         Start button"
+    )
 }
 
 fn name_of(path: &Path) -> String {
@@ -334,7 +343,17 @@ fn own() -> Vec<(String, Result<Plugin, String>)> {
 
 /// Which of the person's own files aren't used, and why.
 pub fn unread() -> Vec<(String, String)> {
-    let why = |(id, read): (String, Result<_, _>)| Some((format!("{id}.toml"), read.err()?));
+    let coded = coded(&shipped());
+    let why = |(id, read): (String, Result<Plugin, String>)| {
+        let taken = |command: &String| {
+            coded.get(command).filter(|owner| **owner != id).map(|owner| theirs(command, owner))
+        };
+        let why = match &read {
+            Ok(plugin) => plugin.program.commands.iter().find_map(taken)?,
+            Err(why) => why.clone(),
+        };
+        Some((format!("{id}.toml"), why))
+    };
     own().into_iter().filter_map(why).chain(module::unread()).collect()
 }
 
@@ -471,7 +490,8 @@ mod tests {
     #[test]
     fn every_file_that_comes_with_kr_reads() {
         assert!(!MANIFESTS.is_empty());
-        let texts = MANIFESTS.iter().map(|(id, text)| ((*id).to_owned(), Ok((*text).to_owned())));
+        let file = |(id, text): &(&str, &str)| (format!("{id}.toml"), Ok((*text).to_owned()));
+        let texts = MANIFESTS.iter().map(file);
         assert_eq!(slips(texts, file::read), Vec::new());
     }
 

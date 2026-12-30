@@ -286,7 +286,7 @@ pub struct About {
 impl About {
     /// Reads all of a module.
     pub fn of(id: &str, module: &[u8]) -> Result<About, String> {
-        let code = Code::new(module)?;
+        let code = super::module::whole(module)?;
         let manifest = code.section(SECTION).unwrap_or_default();
         let manifest = String::from_utf8_lossy(manifest).into_owned();
         let files = files_of(&code);

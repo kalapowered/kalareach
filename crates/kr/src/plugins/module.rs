@@ -419,10 +419,15 @@ fn read_own(id: &str) -> Result<Module, String> {
     }
     let file = own_folder().join(format!("{id}.wasm"));
     let bytes = std::fs::read(file).map_err(|error| error.to_string())?;
+    Module::new(id, whole(&bytes)?)
+}
+
+/// The code of a module that somebody made, looked through from end to end.
+pub(super) fn whole(bytes: &[u8]) -> Result<Code, String> {
     if !bytes.starts_with(b"\0asm") {
-        return Err("it isn't a WebAssembly module".to_owned());
+        return Err("this isn't a WebAssembly file, or it is damaged".to_owned());
     }
-    Module::new(id, Code::new(&bytes)?)
+    Code::new(bytes).map_err(|why| format!("KalaReach can't run this: {why}"))
 }
 
 /// The ids of those in the person's own folder.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! `kr plugins`: which plugins are on, because their program is on this computer, and what each
-//! brings. `kr plugins check <folder>` says what is wrong with plugin files, before they are tried or
+//! `kr plugins`: of which programs on this computer a phone shows more than their screen, and what.
+//! `kr plugins check <folder>` says what is wrong with plugin files, before they are tried or
 //! sent in.
 //!
 //! `kr plugins --hashes` prints the modules in use as `sha256sum` does, for whoever compares them with
@@ -9,9 +9,10 @@
 //! release/plugins.sh.
 
 use super::out::{self, Tone, clean, paint};
-use super::status;
+use crate::agents::apps;
 use crate::plugins::{self, Plugin, module};
-use crate::{shell, system};
+use crate::setup::list as list_of;
+use crate::shell::{self, Stage};
 use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::path::Path;
@@ -32,18 +33,16 @@ pub fn run(args: &[String]) -> ExitCode {
 }
 
 fn list(details: bool) -> ExitCode {
-    let all: Vec<_> = plugins::all().iter().filter(|plugin| offers(plugin)).cloned().collect();
-    // Nobody looks for programs while KalaReach is off.
-    let on = if system::switched_off() { Err(system::OFF.to_owned()) } else { on() };
-    let on = on.unwrap_or_else(|why| {
-        println!("{why}\n");
-        BTreeSet::new()
-    });
-    let all: Vec<&Plugin> = all.iter().map(|plugin| &**plugin).collect();
-    print!("{}", draw(&all, &on, details, out::colours()));
-    println!("\nTo try your own, put a file in {}.", plugins::own_folder().display());
+    let all = plugins::all();
+    let all: Vec<&Plugin> = all.iter().map(|plugin| &**plugin).filter(|one| offers(one)).collect();
+    print!("{}", draw(&all, &found(&all), details, out::colours()));
+    if details {
+        let guide = kr_brand::PLUGINS.trim_start_matches("https://");
+        println!("How to write one: {guide}");
+        println!("Your own go in {}.", plugins::own_folder().display());
+    }
     for (file, why) in plugins::unread() {
-        println!("{} there isn't used: {}.", out::clean(&file), out::clean(why.trim()));
+        println!("Your {} isn't used: {}.", clean(&file), clean(why.trim()));
     }
     ExitCode::SUCCESS
 }
@@ -53,36 +52,69 @@ fn offers(plugin: &Plugin) -> bool {
     plugin.start.offer || plugin.shell.is_some() && plugin.interface.is_some()
 }
 
-/// The ids of those whose program is here.
-fn on() -> Result<BTreeSet<String>, String> {
-    let status = status::fetch().map_err(|error| format!("{error:#}"))?;
-    let (shells, _) = shell::wanted(None);
-    let shells = shells.iter().map(|start| start.shell.id().to_owned());
-    Ok(status.apps.into_iter().map(|app| app.id).chain(shells).collect())
+/// What is on this computer of the programs that a phone can show more of.
+#[derive(Default)]
+struct Found {
+    /// The ids of the plugins that are in use.
+    on: BTreeSet<String>,
+    /// Of those whose program isn't here.
+    missing: BTreeSet<String>,
+    /// Shells that a person uses and that have none of our lines yet.
+    not_set_up: Vec<String>,
 }
 
-/// What a plugin adds to its program on a phone.
-fn brings(plugin: &Plugin) -> &'static str {
+fn found(all: &[&Plugin]) -> Found {
+    let mut found = Found::default();
+    for plugin in all.iter().filter(|plugin| plugin.shell.is_none()) {
+        // As the phone's buttons are found.
+        let is_here = plugin.program.commands.iter().any(|name| apps::program(name).is_some());
+        let ids = if is_here { &mut found.on } else { &mut found.missing };
+        ids.insert(plugin.id.clone());
+    }
+    for (shell, stage) in shell::stages() {
+        match stage {
+            Stage::Joins => drop(found.on.insert(shell.id().to_owned())),
+            Stage::Missing => drop(found.missing.insert(shell.id().to_owned())),
+            Stage::NotSetUp => found.not_set_up.push(shell.name().to_owned()),
+            // It isn't in use, and there is nothing to install.
+            Stage::Unused => {}
+        }
+    }
+    // Windows has two of PowerShell.
+    found.missing.retain(|id| !found.on.contains(id));
+    found
+}
+
+/// What a phone shows of a program besides its screen.
+fn shows(plugin: &Plugin) -> &'static str {
     if plugin.shell.is_some() {
         "your commands, aliases and buttons"
     } else if module::with_id(&plugin.id).is_none() {
         "buttons"
     } else if plugin.program.agent {
-        "the conversation, its questions and buttons"
+        "its conversation, its questions, and buttons"
     } else {
         "its text and buttons"
     }
 }
 
-fn draw(all: &[&Plugin], on: &BTreeSet<String>, details: bool, colours: bool) -> String {
+fn draw(all: &[&Plugin], found: &Found, details: bool, colours: bool) -> String {
     let mut text = String::new();
-    let (here, others): (Vec<&Plugin>, Vec<&Plugin>) =
-        all.iter().partition(|plugin| on.contains(&plugin.id));
+    let of = |ids: &BTreeSet<String>| -> Vec<&Plugin> {
+        all.iter().filter(|plugin| ids.contains(&plugin.id)).copied().collect()
+    };
+    let (here, missing) = (of(&found.on), of(&found.missing));
     let row = |text: &mut String, name: &str, width: usize, what: &str| {
         let _ = writeln!(text, "  {name:width$}  {}", paint(what, Tone::Faint, colours));
     };
+    let set_up = if found.not_set_up.is_empty() {
+        String::new()
+    } else {
+        let is = if found.not_set_up.len() == 1 { "is" } else { "are" };
+        format!("{} {is} installed, but not set up. Type kr setup.\n", list_of(&found.not_set_up))
+    };
     if details {
-        for (title, plugins) in [("In use on this computer", &here), ("Ready", &others)] {
+        for (title, plugins) in [("On this computer", &here), ("Not installed", &missing)] {
             if plugins.is_empty() {
                 continue;
             }
@@ -94,42 +126,45 @@ fn draw(all: &[&Plugin], on: &BTreeSet<String>, details: bool, colours: bool) ->
                 if !commands.is_empty() && commands != plugin.name {
                     let _ = write!(what, " ({commands})");
                 }
-                let _ = write!(what, ": {}", brings(plugin));
+                let _ = write!(what, ": {}", shows(plugin));
                 if module::with_id(&plugin.id).is_some_and(|module| module.is_newer()) {
-                    what.push_str(", newer than this kr");
+                    what.push_str(", newer than the one that came with kr");
                 }
                 row(&mut text, &plugin.id, width, &what);
             }
             text.push('\n');
         }
-        text.push_str("KalaReach keeps them up to date by itself.\n");
+        text.push_str(&set_up);
         return text;
     }
     let names = |plugins: &[&Plugin]| {
-        plugins.iter().map(|plugin| clean(&plugin.name)).collect::<Vec<_>>().join(", ")
+        list_of(&plugins.iter().map(|plugin| clean(&plugin.name)).collect::<Vec<_>>())
     };
     if here.is_empty() {
-        let _ = writeln!(text, "There are plugins for these programs:");
-        let _ = writeln!(text, "{}.", names(&others));
+        let _ = writeln!(text, "Your phone shows more of these programs, once one is installed:");
+        let _ = writeln!(text, "{}.\n{set_up}", names(&missing));
         return text;
     }
-    let _ = writeln!(text, "Plugins in use on this computer\n");
-    // Those with code of their own bring more, and stand first.
+    let _ = writeln!(text, "Your phone shows more of these programs:\n");
+    // Those with code of their own show more, and stand first.
     let (coded, plain): (Vec<&Plugin>, Vec<&Plugin>) =
         here.into_iter().partition(|plugin| module::with_id(&plugin.id).is_some());
     let width = coded.iter().map(|plugin| plugin.name.chars().count()).max().unwrap_or(0);
     for plugin in &coded {
-        row(&mut text, &clean(&plugin.name), width, brings(plugin));
+        row(&mut text, &clean(&plugin.name), width, shows(plugin));
     }
     if !plain.is_empty() {
-        let _ = writeln!(text, "\n  Buttons for {}.", names(&plain));
+        let also = if coded.is_empty() { "  Buttons" } else { "\n  And buttons" };
+        let _ = writeln!(text, "{also} for {}.", names(&plain));
     }
-    let more = others.len();
-    let _ = writeln!(
-        text,
-        "\n{more} more switch on when you install their program. kr plugins --details names them.\n\
-         KalaReach keeps them up to date by itself."
-    );
+    let _ = writeln!(text, "\n{set_up}KalaReach keeps this up to date by itself.");
+    if !missing.is_empty() {
+        let more = missing.len();
+        let _ = writeln!(
+            text,
+            "For {more} more that aren't installed here, type kr plugins --details."
+        );
+    }
     text
 }
 
@@ -141,8 +176,8 @@ fn check(folder: &Path) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    for (id, why) in &wrong {
-        println!("{}.toml: {}", out::clean(id), out::clean(why.trim()));
+    for (file, why) in &wrong {
+        println!("{}: {}.", clean(file), clean(why.trim()));
     }
     let files = if count == 1 { "file" } else { "files" };
     if count == 0 || !wrong.is_empty() {
@@ -184,34 +219,45 @@ mod tests {
         let all = plugins::all();
         let all: Vec<&Plugin> =
             all.iter().map(|plugin| &**plugin).filter(|one| offers(one)).collect();
-        let on = on.iter().map(|id| (*id).to_owned()).collect();
-        draw(&all, &on, details, false)
+        let ids = |of: &dyn Fn(&str) -> bool| {
+            all.iter().map(|plugin| plugin.id.clone()).filter(|id| of(id)).collect()
+        };
+        let found = Found {
+            on: ids(&|id| on.contains(&id)),
+            missing: ids(&|id| !on.contains(&id) && !["fish", "sh", "cmd"].contains(&id)),
+            not_set_up: vec!["fish".to_owned()],
+        };
+        draw(&all, &found, details, false)
     }
 
     #[test]
-    fn what_is_on_says_what_it_brings() {
+    fn what_is_here_says_what_a_phone_shows_of_it() {
         let text = drawn(&["claude", "zsh", "git", "docker"], false);
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines[0], "Plugins in use on this computer");
-        assert!(
-            text.contains("\n  Claude Code  the conversation, its questions and buttons\n"),
-            "{text}"
-        );
-        assert!(text.contains("\n  zsh          your commands, aliases and buttons\n"), "{text}");
-        assert!(text.contains("\n  Buttons for git, Docker.\n"), "{text}");
-        assert!(text.contains(" more switch on when you install their program"), "{text}");
+        assert!(text.starts_with("Your phone shows more of these programs:\n\n"), "{text}");
+        for line in [
+            "  Claude Code  its conversation, its questions, and buttons",
+            "  zsh          your commands, aliases and buttons",
+            "  And buttons for git and Docker.",
+            "fish is installed, but not set up. Type kr setup.",
+        ] {
+            assert!(text.lines().any(|one| one == line), "{line}\n{text}");
+        }
         assert!(!text.contains("nano"), "{text}");
 
         let all = drawn(&["claude"], true);
-        assert!(all.contains("claude  Claude Code (claude): the conversation"), "{all}");
-        assert!(all.contains("Ready"), "{all}");
+        assert!(all.contains("claude  Claude Code (claude): its conversation"), "{all}");
         assert!(all.contains("nano (nano, pico): "), "{all}");
+        // Neither has a button, and nobody can install the one of another system.
+        assert!(
+            !["Editors", "Dolphin", "Command Prompt"].iter().any(|no| all.contains(no)),
+            "{all}"
+        );
     }
 
     #[test]
     fn with_nothing_here_it_says_what_there_is() {
         let text = drawn(&[], false);
-        assert!(text.starts_with("There are plugins for these programs:\n"));
+        assert!(text.starts_with("Your phone shows more of these programs, once"), "{text}");
         assert!(text.contains("Claude Code"), "{text}");
     }
 }

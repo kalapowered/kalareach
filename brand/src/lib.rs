@@ -9,6 +9,9 @@ pub const COMPANY: &str = "Kala Holdings Inc.";
 
 pub const SITE: &str = "https://reach.kala.to";
 
+/// Where all plugins are, with the guide for whoever writes one.
+pub const PLUGINS: &str = "https://github.com/kalapowered/kalareach-plugins";
+
 /// What connects a phone to a computer that it can't reach directly. A computer is on the first one
 /// that answers. Installed apps and computers keep these names, so a name is never taken back.
 pub const RELAYS: [&str; 2] = ["https://relay.reach.kala.to", "https://relay2.reach.kala.to"];

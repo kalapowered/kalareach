@@ -35,7 +35,7 @@ Open source. End-to-end encrypted. No SSH, no VPN, no account.
   kr stop                switch KalaReach off; open sessions keep running
   kr start               switch KalaReach on again
   kr update              get the newest version
-  kr plugins             the plugins for the programs on this computer
+  kr plugins             the programs that your phone has buttons for
   kr uninstall           remove KalaReach from this computer
   kr licences            the licences of KalaReach and of what is in it
   kr help                this list
