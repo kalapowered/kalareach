@@ -190,7 +190,7 @@ fun ScreenPane(
             } else {
                 val words = if (unseen) stringResource(R.string.screen_waiting) else stringResource(R.string.type_into, name)
                 Composer(
-                    store, words, mono = true, working = false, canQueue = false, ready = !unseen,
+                    store, words, mono = true, working = false, canQueue = false, waiting = unseen,
                     problem = { model.problem = it },
                 )
             }

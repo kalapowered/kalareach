@@ -174,7 +174,7 @@ struct ConversationPane: View {
             if let question = session?.password {
                 PasswordBar(store: store, question: question, typing: $typing).id(question)
             } else {
-                let ready = model.awaitedName(store.ref) == nil && !unseen
+                let ready = model.awaitedName(store.ref) == nil
                 Composer(store: store, session: session, ready: ready, waiting: unseen, focused: $typing)
             }
         }

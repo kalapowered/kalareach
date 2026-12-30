@@ -144,8 +144,11 @@ fun Composer(
     canQueue: Boolean,
     /** False for a moment while a program starts: what is sent then would answer its first question. */
     ready: Boolean = true,
+    /** The program's screen isn't there to be seen. Words are tied to it, and only sending waits. */
+    waiting: Boolean = false,
     problem: (String) -> Unit,
 ) {
+    val open = ready && !waiting
     val p = kala
     val context = LocalContext.current
     val field = rememberSaveable(store.ref, saver = SavedText) { TextFieldState(store.draft) }
@@ -197,8 +200,8 @@ fun Composer(
                 )
             }
             val content = store.draft.isNotBlank() || store.files.any { it.state is PendingFile.State.Ready }
-            val two = working && canQueue && content && ready
-            val canSend = ready && store.canSend
+            val two = working && canQueue && content && open
+            val canSend = open && store.canSend
             if (!two) {
                 Spacer(Modifier.width(6.dp))
                 IconAction(
@@ -210,7 +213,7 @@ fun Composer(
                 )
             }
         }
-        if (working && canQueue && ready && (store.draft.isNotBlank() || store.files.any { it.state is PendingFile.State.Ready })) {
+        if (working && canQueue && open && (store.draft.isNotBlank() || store.files.any { it.state is PendingFile.State.Ready })) {
             // One under the other where large text leaves no room beside.
             FlowRow(
                 Modifier.fillMaxWidth().padding(horizontal = Space.s, vertical = Space.xxs),

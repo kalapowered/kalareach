@@ -24,7 +24,10 @@ struct Composer: View {
 
     private var agent: Bool { session?.isAgent == true }
     /// The program works and takes more text, so "queue" and "now" both mean something.
-    private var twoButtons: Bool { session?.canQueue == true && store.canSend && ready }
+    /// Words are tied to the program they were written over also while the screen is awaited. Only
+    /// sending waits for it.
+    private var open: Bool { ready && !waiting }
+    private var twoButtons: Bool { session?.canQueue == true && store.canSend && open }
 
     private var placeholder: String {
         guard let session else { return "Message" }
@@ -120,7 +123,7 @@ struct Composer: View {
     }
 
     private var sendButton: some View {
-        let on = store.canSend && ready
+        let on = store.canSend && open
         return Button {
             store.send(when: .queue, to: session)
         } label: {

@@ -39,6 +39,23 @@ extension Real {
         shot("s08-back-up")
     }
 
+    /// What is typed while the screen is awaited belongs to the program it was typed over. Once that
+    /// one has left, sending it says so, and the shell runs nothing.
+    func testWordsTypedBlindStayWithTheirProgram() throws {
+        _ = try desk()
+        say("printf '\\033[?1049h\\033[?25l'; sleep 8; printf '\\033[?25h\\033[?1049l'")
+        let waiting = app.textViews.matching(NSPredicate(format: "label == 'Waiting for the screen'")).firstMatch
+        XCTAssertTrue(waiting.waitForExistence(timeout: 8), "the bar doesn't say that it waits")
+        tap("message-field")
+        app.typeText("y")
+        XCTAssertFalse(element("send").isEnabled)
+        XCTAssertTrue(element("command-shell/clear").waitForExistence(timeout: 20), "no prompt")
+        XCTAssertTrue(element("send").isEnabled)
+        tap("send")
+        XCTAssertTrue(text(beginning: "The program changed").waitForExistence(timeout: 10))
+        shot("s26-kept-back")
+    }
+
     /// What didn't get through says so, a photo stays where nothing would take it and goes to an
     /// agent as its path, and a menu is answered with its keys. The folder also holds `menu.py`, an
     /// arrow-key menu, and `echoagent`, which a plugin file calls an agent.
