@@ -889,6 +889,33 @@ fn one_window_answers_what_a_program_asks() {
 }
 
 #[test]
+fn the_window_that_answers_says_whether_the_terminal_is_dark() {
+    let session = Session::start("ground");
+    let mut look = Conn::connect(&session.socket, "look", false).unwrap();
+    let mut becomes = |dark: Option<bool>| {
+        until("the news of the ground", || look.info().unwrap().desk.dark == dark);
+    };
+    let mut phone = session.attach("phone");
+    phone.sender.ground(true).unwrap();
+    // Its own look says nothing about a terminal at the desk.
+    assert_eq!(phone.conn.info().unwrap().desk.dark, None);
+    let mut first = session.attach_as("first", true);
+    becomes(None);
+    first.sender.ground(true).unwrap();
+    becomes(Some(true));
+    let mut second = session.attach_as("second", true);
+    second.sender.fits(kr_wire::TermSize { cols: 90, rows: 30 }, (0, 0)).unwrap();
+    second.sender.ground(false).unwrap();
+    assert_eq!(second.conn.info().unwrap().desk.dark, Some(true), "the first one answers");
+    second.type_in(1, "\n");
+    becomes(Some(false));
+    drop(second);
+    becomes(Some(true));
+    drop(first);
+    becomes(None);
+}
+
+#[test]
 fn a_session_takes_the_size_of_who_types() {
     let session = Session::start_as("sizes", |start| {
         start.size = kr_wire::TermSize { cols: 90, rows: 30 };

@@ -295,6 +295,12 @@ impl Holder {
                         self.apply(resize);
                     }
                 }
+                proto::GROUND => {
+                    let dark = proto::parse_ground(&body);
+                    if let Some(who) = self.state().conns.get_mut(&conn).filter(|who| who.window) {
+                        who.dark = dark;
+                    }
+                }
                 // A kind from a later version.
                 _ => {}
             }

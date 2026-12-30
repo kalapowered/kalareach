@@ -28,6 +28,9 @@ pub const REQUEST: u8 = 2;
 pub const INPUT: u8 = 3;
 /// From a client: `u16` columns, rows, pixels across, pixels down that fit its screen.
 pub const FITS: u8 = 4;
+/// From a window: one byte, 1 if its terminal is dark and 0 if it is light. A holder from before
+/// this passes it over.
+pub const GROUND: u8 = 5;
 
 /// From the holder, the answer to `HELLO`: [`Welcome`].
 pub const WELCOME: u8 = 65;
@@ -221,6 +224,10 @@ pub struct Desk {
     /// not one in a `type` or a `type_if`. It is counted before the terminal gets it. A `stop` counts
     /// too.
     pub stops: u64,
+    /// The terminal of the window that answers what programs ask is dark. Nothing if that window
+    /// doesn't know, if there is none, or from an earlier holder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dark: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -430,6 +437,15 @@ pub fn parse_fits(body: &[u8]) -> Option<(TermSize, (u16, u16))> {
     let at = |i: usize| Some(u16::from_be_bytes(body.get(i..i + 2)?.try_into().ok()?));
     let size = TermSize { cols: at(0)?, rows: at(2)? };
     Some((size, (at(4).unwrap_or(0), at(6).unwrap_or(0))))
+}
+
+pub fn ground(dark: bool) -> Vec<u8> {
+    frame(GROUND, &[&[u8::from(dark)]])
+}
+
+/// What a `GROUND` says.
+pub fn parse_ground(body: &[u8]) -> Option<bool> {
+    body.first().map(|dark| *dark != 0)
 }
 
 pub fn size(size: TermSize) -> Vec<u8> {

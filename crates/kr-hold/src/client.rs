@@ -198,6 +198,11 @@ impl Sender {
         self.stream.write_all(&proto::fits(size, pixels))
     }
 
+    /// Whether the terminal of this window is dark.
+    pub fn ground(&mut self, dark: bool) -> io::Result<()> {
+        self.stream.write_all(&proto::ground(dark))
+    }
+
     /// Asks for the output again from `from`. The answer comes among the messages.
     pub fn attach(&mut self, id: u64, from: From) -> io::Result<()> {
         let request = Request::attach(id, from);

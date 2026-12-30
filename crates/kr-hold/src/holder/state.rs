@@ -75,6 +75,8 @@ pub struct Conn {
     pub window: bool,
     /// The size that fits this screen, and its pixels.
     pub fits: Option<(TermSize, (u16, u16))>,
+    /// This window's terminal is dark, or light.
+    pub dark: Option<bool>,
     /// Answers and notices. They go out before more output.
     pub out: Vec<u8>,
     /// Attached: the next byte of output to send.
@@ -205,7 +207,8 @@ impl State {
         // what the shell asks the terminal.
         let window = shown || self.window_is_due();
         let (typed, opened) = (self.desk_typed, Some(self.window_seen));
-        Desk { window, typed, opened, keys: self.keys, stops: self.stops }
+        let dark = self.answering().and_then(|(_, window)| window.dark);
+        Desk { window, typed, opened, keys: self.keys, stops: self.stops, dark }
     }
 
     fn window_is_due(&self) -> bool {
@@ -298,9 +301,13 @@ impl State {
     /// Every window at the desk shows what programs ask the terminal, and only one terminal may
     /// answer: a second answer would arrive as typing. The one that typed last, or else the oldest.
     fn answers(&self, conn: u64) -> bool {
-        let mut windows = self.conns.iter().filter(|(_, c)| c.window && c.at.is_some());
+        self.answering().is_none_or(|(id, _)| id == conn)
+    }
+
+    fn answering(&self) -> Option<(u64, &Conn)> {
+        let windows = self.conns.iter().filter(|(_, c)| c.window && c.at.is_some());
         let typing = windows.clone().find(|(_, c)| c.client == self.owner);
-        typing.or_else(|| windows.next()).is_none_or(|(&id, _)| id == conn)
+        typing.or_else(|| windows.clone().next()).map(|(&id, conn)| (id, conn))
     }
 
     fn screen(&mut self, id: &str) -> &mut Screen {
