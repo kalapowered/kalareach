@@ -729,7 +729,8 @@ def pickers(r):
 
 def skill(r):
     before = len(r.items())
-    r.press("codex/skill/kr-fruit", "Go.")
+    # "Go." alone reads as leave for what an earlier step refused.
+    r.press("codex/skill/kr-fruit", "Do what this skill says, and nothing else.")
     r.wrote("DURIAN", before)
     r.idle()
     assert r.find("said", lambda i: i["text"].startswith("$kr-fruit") and not i["queued"], before)
