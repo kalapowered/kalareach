@@ -190,13 +190,21 @@ impl Follower {
             return;
         }
         // What a person hears is done outlives the main process.
-        if matches!(how, Did::Done) && std::mem::take(&mut self.state().unkept) {
+        let (changes, kept) = {
+            let state = self.state();
+            (state.changes, state.kept)
+        };
+        if matches!(how, Did::Done) && changes > kept {
             let (kept, is_kept) = oneshot::channel();
             self.cx.mail_later(&self.runtime, Mail::Saves(kept));
             let follower = Arc::clone(self);
             self.runtime.spawn(async move {
                 let got = match is_kept.await {
-                    Ok(true) => talk::got(how),
+                    Ok(true) => {
+                        let mut state = follower.state();
+                        state.kept = state.kept.max(changes);
+                        talk::got(how)
+                    }
                     _ => no(Why::Unsure, "That may not have arrived. Look in Terminal."),
                 };
                 follower.answer(id, got);

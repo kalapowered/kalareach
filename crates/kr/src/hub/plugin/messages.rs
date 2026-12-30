@@ -118,12 +118,13 @@ impl Follower {
 
     /// True: a Stop came after the person had said this, so it is held at once.
     fn wait(&self, item: &str, message: Message, at: Option<u64>) -> bool {
-        self.state().unkept = true;
         let stopped = self.was_stopped(item, &message.said.text);
         self.waits_its_turn(item, message, at);
         if stopped {
             self.cx.hold(item);
         }
+        // After it, because another save may be under way.
+        self.state().changes += 1;
         stopped
     }
 
@@ -256,8 +257,8 @@ impl Follower {
         let waits = self.waits();
         let waits: Vec<_> = waits.iter().filter(|waits| waits.stands == Stands::Waits).collect();
         if !waits.is_empty() {
-            self.state().unkept = true;
             waits.iter().for_each(|waits| self.cx.hold(&waits.item));
+            self.state().changes += 1;
             drop(order);
             self.tell_waits();
         }
