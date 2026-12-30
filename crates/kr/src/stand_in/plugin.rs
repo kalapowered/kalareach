@@ -71,8 +71,12 @@ async fn stand_in(
         .map_err(|why| why.to_string())?;
     let instance = Rc::new(instance);
     let told = Rc::clone(&instance);
+    let id = module.id.clone();
     let tell = move |happened, tail: &[u8]| {
-        told.tell(&Event::StandIn(happened), tail);
+        // Messages come shortened, so this is one that no program sends.
+        if !told.tell(&Event::StandIn(happened), tail) {
+            tracing::warn!("{id}: {} bytes at once were too many for it, and are lost", tail.len());
+        }
     };
     let keeps_up = Box::new(move || instance.keeps_up());
     let driven = Driven { tell: Box::new(tell), keeps_up, asks: asked };
