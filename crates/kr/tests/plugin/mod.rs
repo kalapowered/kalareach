@@ -4,22 +4,30 @@
 
 use super::*;
 use std::process::Command;
+use std::sync::OnceLock;
 
-/// Builds the plugin and puts it where a person's own plugins are.
+/// The plugin's module. The first test that needs it builds it for all of them: on a Mac every cargo
+/// puts the finished file in its place anew, and another test would find none at that moment.
+fn module() -> &'static Path {
+    static BUILT: OnceLock<PathBuf> = OnceLock::new();
+    BUILT.get_or_init(|| {
+        let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("plugins");
+        let build = Command::new(env!("CARGO"))
+            .args(["build", "--release", "--locked"])
+            .args(["--target", "wasm32-unknown-unknown", "--target-dir"])
+            .arg(&target)
+            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/plugin/small"))
+            .status();
+        assert!(build.unwrap().success());
+        target.join("wasm32-unknown-unknown/release/small.wasm")
+    })
+}
+
+/// Puts the plugin where a person's own plugins are, and its program into the folder of the work.
 fn small(home: &Path) {
-    let small = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/plugin/small");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("plugins");
-    let build = Command::new(env!("CARGO"))
-        .args(["build", "--release", "--locked"])
-        .args(["--target", "wasm32-unknown-unknown", "--target-dir"])
-        .arg(&target)
-        .current_dir(small)
-        .status();
-    assert!(build.unwrap().success());
     let own = home.join(".kalareach/plugins");
     std::fs::create_dir_all(&own).unwrap();
-    let module = target.join("wasm32-unknown-unknown/release/small.wasm");
-    std::fs::copy(module, own.join("small.wasm")).unwrap();
+    std::fs::copy(module(), own.join("small.wasm")).unwrap();
     let program = home.join("work/small");
     std::fs::create_dir_all(home.join("work")).unwrap();
     std::fs::write(&program, include_str!("small.py")).unwrap();
