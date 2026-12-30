@@ -556,7 +556,9 @@ impl Shell {
             let folders = (&self.folders, self.folder.as_str());
             let stopped = cx.stopped_agent();
             let stopped = stopped.as_ref().map(|agent| agent.name.as_str());
-            palette::prompt(&cx.apps(), self.aliases_now(), &self.history, folders, stopped)
+            let (apps, reads) = (cx.apps(), self.reads());
+            let (aliases, own) = (self.aliases_now(), reads.buttons());
+            palette::prompt(&apps, aliases, &self.history, folders, own, stopped)
         }
     }
 
@@ -703,12 +705,21 @@ impl Shell {
             "shell/yes" => agents::type_in(cx, b"y\r").await,
             "shell/no" => agents::type_in(cx, b"n\r").await,
             "shell/stop" => agents::type_in(cx, b"\x03").await,
-            "shell/clear" if self.run.is_none() => agents::type_in(cx, b"\x0c").await,
-            _ => match screen::screen_keys(command, "", self.app_cursor) {
-                Some(parts) if self.live => screen::type_parts(cx, &parts).await,
-                _ => agents::not_now(),
+            _ => match self.own_keys(command) {
+                Some(parts) => screen::type_parts(cx, &parts).await,
+                None => agents::not_now(),
             },
         }
+    }
+
+    /// The keys of a button of the shell's plugin, or of one that any screen has.
+    fn own_keys(&self, command: &str) -> Option<Vec<Vec<u8>>> {
+        if self.live {
+            return screen::screen_keys(command, "", self.app_cursor);
+        }
+        let (reads, id) = (self.reads(), command.strip_prefix("shell/")?);
+        let button = reads.buttons().iter().find(|own| self.run.is_none() && own.id == id)?;
+        plugins::key_bytes(&button.keys, "", self.app_cursor)
     }
 
     pub async fn full_output(&mut self, _cx: &Cx, item: &str) -> Got {

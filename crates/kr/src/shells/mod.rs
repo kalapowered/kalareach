@@ -9,7 +9,7 @@
 mod place;
 
 pub use kr_plugin_api::call::Words;
-pub use kr_plugin_api::manifest::{Marks, Shell as Facts};
+pub use kr_plugin_api::manifest::{Button, Marks, Shell as Facts};
 
 use crate::hold::Start;
 use crate::plugins::{self, Plugin, module};
@@ -133,6 +133,11 @@ impl Shell {
         let mut kinds = self.facts().kinds.iter().filter(|_| cfg!(windows));
         let kind = kinds.find(|kind| kind.name == self.kind);
         kind.map(|kind| &*kind.title).filter(|title| !title.is_empty()).unwrap_or(&self.kind)
+    }
+
+    /// The keys of its own that a phone gets at its prompt.
+    pub fn buttons(&self) -> &[Button] {
+        self.plugin.as_ref().map_or(&[], |plugin| &plugin.buttons)
     }
 
     /// What our lines in it mark for us on this system.

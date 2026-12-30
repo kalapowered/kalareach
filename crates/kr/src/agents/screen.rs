@@ -11,7 +11,7 @@ mod way;
 use crate::agents::{self, NAME_THE_FILE, button, codex, fill, pick, typed, unnamed};
 use crate::hub::{Cx, Done};
 use crate::plugins::{self, Plugin};
-use crate::shells::{Shell, plain};
+use crate::shells::{Button, Shell, plain};
 use crate::system;
 use crate::term::{Mark, Marked, View, key_bytes};
 use kr_wire::{Got, PaletteCommand, PickChoice, SessionKind, Spot, When, Why};
@@ -286,7 +286,8 @@ impl Screen {
             }
             None => {
                 let plugin = self.plugin();
-                let mut all: Vec<PaletteCommand> = plugin.iter().flat_map(own).collect();
+                let own = plugin.iter().flat_map(|plugin| own(&plugin.id, &plugin.buttons));
+                let mut all: Vec<PaletteCommand> = own.collect();
                 all.extend(keys_palette());
                 if let Some(plugin) = &plugin {
                     leave_first(plugin, &mut all);
@@ -803,9 +804,9 @@ impl Screen {
 }
 
 /// The buttons that a plugin gives its program.
-fn own(plugin: &Arc<Plugin>) -> impl Iterator<Item = PaletteCommand> {
-    plugin.buttons.iter().map(|own| {
-        let id = format!("{}/{}", plugin.id, own.id);
+pub fn own(of: &str, buttons: &[Button]) -> impl Iterator<Item = PaletteCommand> {
+    buttons.iter().map(move |own| {
+        let id = format!("{of}/{}", own.id);
         match (&own.pick, &own.ask) {
             (Some(choices), _) => {
                 let choices = choices.iter().cloned().map(|one| PickChoice {
@@ -842,8 +843,6 @@ fn leave_first(plugin: &Plugin, all: &mut [PaletteCommand]) {
     }
 }
 
-/// How a path is written for the account's shell: what reads it may be that shell, started by nano
-/// or inside a tmux.
 /// The row of the cursor, where it shows.
 fn cursor_row(view: &View) -> Option<usize> {
     view.cursor_shown().then(|| view.cursor().0.into())

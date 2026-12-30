@@ -3,8 +3,10 @@
 //! The buttons at a shell prompt, and while a command runs.
 
 use crate::agents::aliases::{self, Alias};
+use crate::agents::screen;
 use crate::agents::{self, apps, button, choice, fill, pick};
 use crate::plugins;
+use crate::shells::Button;
 use kr_wire::{InstalledApp, PaletteCommand, PickChoice};
 use std::collections::VecDeque;
 
@@ -13,6 +15,7 @@ pub fn prompt(
     aliases: &[Alias],
     history: &VecDeque<String>,
     (folders, folder): (&VecDeque<String>, &str),
+    own: &[Button],
     stopped: Option<&str>,
 ) -> Vec<PaletteCommand> {
     let goes_on = stopped.map(|agent| PaletteCommand {
@@ -51,7 +54,7 @@ pub fn prompt(
     if !others.is_empty() {
         all.push(pick("shell/folder", "Go to folder", "cd", "folder", others));
     }
-    all.push(button("shell/clear", "Clear", "^L", "clear"));
+    all.extend(screen::own("shell", own));
     agents::numbered(all)
 }
 
