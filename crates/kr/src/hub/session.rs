@@ -1279,11 +1279,11 @@ impl Task {
         self.over.as_ref().is_some_and(Front::unfollowed)
     }
 
-    /// `kr open` is in front.
+    /// `kr open` is in front, or was when the last main process ended and nobody has looked since.
     fn shows_another(&self) -> bool {
-        self.program
-            .as_ref()
-            .is_some_and(|program| system::shows_another(&program.name, &program.args))
+        let kept = self.kept.and_then(system::process);
+        let program = self.program.as_ref().or(kept.as_ref());
+        program.is_some_and(|program| system::shows_another(&program.name, &program.args))
     }
 
     async fn output(&mut self, offset: u64, bytes: &[u8]) {

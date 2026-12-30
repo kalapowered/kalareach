@@ -1245,28 +1245,29 @@ fn a_window_that_shows_another_session_is_no_second_one() {
     };
     open("first1");
 
-    // The other session's folder is not this one's.
+    // The other session's folder is not this one's, also where nobody read of it before the main
+    // process was killed. Then once more, as an update does it.
+    // SAFETY: no pointers, and it is our child.
+    unsafe { libc::kill(main.0.id().cast_signed(), libc::SIGSTOP) };
     home.type_into("first1", "printf '\\033]7;file:///usr\\007'\r");
-    until("the other one has moved", || {
-        row("first1").is_some_and(|(_, [_, _, folder, _])| folder == "/usr")
-    });
-
-    // As an update does it, and killed.
-    for asked in [true, false] {
+    std::thread::sleep(Duration::from_millis(500));
+    for asked in [false, true] {
         if asked {
             main.stop();
         } else {
             drop(main);
         }
         main = Main::start(&home);
+        until("the other one has moved", || {
+            assert_eq!(row("second"), None, "it came into the list");
+            row("first1").is_some_and(|(_, [_, _, folder, _])| folder == "/usr")
+        });
         let again = Instant::now();
-        let mut found = false;
         while again.elapsed() < Duration::from_secs(4) {
             assert_eq!(row("second"), None, "it came into the list");
-            found |= only("first1");
+            assert!(only("first1"), "the other session isn't there");
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(found, "the other session isn't there");
     }
 
     // What is typed in the window goes to the session that it shows.
