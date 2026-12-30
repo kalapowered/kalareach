@@ -1093,6 +1093,10 @@ impl Task {
             self.waits.printed(self.desk.keys);
         }
         self.describe();
+        // Nobody else knows what the session is to start with.
+        if self.startup.is_some() {
+            self.save().await;
+        }
         loop {
             self.stopped();
             self.go_on_waiting();

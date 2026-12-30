@@ -4326,6 +4326,37 @@ fn before_the_prompt(home: &Path, lines: &str) {
     }
 }
 
+/// Until the holder has what the next main process would begin with.
+async fn is_noted(holder: &mut kr_hold::Conn) {
+    wait("it is noted", || {
+        let request = kr_hold::proto::Request::named(1, "stashed", "kr");
+        holder.ask(request, b"").unwrap().0.found.then_some(())
+    })
+    .await;
+}
+
+/// The main process ends while the start file still prints, long before the session is quiet. The
+/// next one starts the program all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_starts_also_after_a_crash_in_the_first_moments() {
+    let mut machine = Machine::start();
+    let prints = "sh -c 'while [ ! -e ~/enough ]; do echo .; sleep 0.2; done'";
+    before_the_prompt(&machine.home, prints);
+    let (shell, _talk, _watch) = start_app(&mut machine, Some("python")).await;
+    let socket = machine.home.join(".kalareach/run/s").join(&shell.session);
+    let mut holder = kr_hold::Conn::connect(&socket, "test", false).unwrap();
+    let started = Instant::now();
+    is_noted(&mut holder).await;
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    machine.kill();
+    std::fs::write(machine.home.join("enough"), "").unwrap();
+    let count = machine.home.join("count");
+    let ran = || std::fs::read_to_string(&count).unwrap_or_default().lines().count();
+    wait("it runs", || (ran() > 0).then_some(())).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(ran(), 1);
+}
+
 /// The session's holder has no room left, so it can't be noted that the program is typed. A crash
 /// then would have it typed once more: nothing is typed until there is room.
 #[tokio::test(flavor = "multi_thread")]
@@ -4340,12 +4371,12 @@ async fn a_program_is_not_typed_before_that_is_noted() {
     let ran = || std::fs::read_to_string(&count).unwrap_or_default().lines().count();
     let socket = machine.home.join(".kalareach/run/s").join(&shell.session);
     let mut holder = kr_hold::Conn::connect(&socket, "test", false).unwrap();
+    is_noted(&mut holder).await;
     let mut keep = |bytes: usize| {
         let request = kr_hold::proto::Request::named(1, "stash", "rest");
         holder.ask(request, &vec![0; bytes]).unwrap().0.error.is_none()
     };
     // What is kept already takes a part of the 16 MiB.
-    tokio::time::sleep(Duration::from_secs(1)).await;
     let all = 16 * 1024 * 1024;
     assert!((0..256).any(|part| keep(all - part * 1024)), "no room for the test's own");
     std::fs::write(machine.home.join("full"), "").unwrap();
