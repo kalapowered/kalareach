@@ -93,9 +93,11 @@ enum PushHooks {
             // The system gives a button about twenty seconds, and saying what happened needs some of it.
             try await answerFromPush(note: note, answer: answer, seconds: 15, keep: KeychainStore())
             await say(words, on: press, failed: false)
+        } catch Trouble.Refused(why: .alreadyAnswered, let text) {
+            await say(text, on: press, failed: true, over: true)
         } catch Trouble.Refused(_, let text), Trouble.NotPaired(let text), Trouble.NoAnswer(let text) {
-            // The machine said no, mostly because somebody else was faster, or didn't answer and may
-            // still have done it. Its words say which, so a second try isn't asked for.
+            // The machine said no, or didn't answer and may still have done it. Its words say which, so a
+            // second try isn't asked for.
             await say(text, on: press, failed: true)
         } catch {
             await say("That didn't reach \(opened.machine). Open the app to try again.", on: press, failed: true)
@@ -158,9 +160,12 @@ enum PushHooks {
         return nil
     }
 
-    /// Shows the outcome in place of the question. One that didn't take effect (`failed`) is loud.
+    /// Shows the outcome in place of the question. One that didn't take effect (`failed`) is loud, though
+    /// the question can be `over` all the same: somebody else was faster.
     /// A button that brought the app to the front (`inFront`) needs a banner there to say anything.
-    private static func say(_ words: String, on press: Press, failed: Bool, inFront: Bool = false) async {
+    private static func say(
+        _ words: String, on press: Press, failed: Bool, over: Bool = false, inFront: Bool = false
+    ) async {
         let center = UNUserNotificationCenter.current()
         let request = press.request
         press.spoke = true
@@ -172,8 +177,9 @@ enum PushHooks {
             return
         }
         center.removeDeliveredNotifications(withIdentifiers: [request.identifier])
-        // The lock screen shows only the newest in full. A question that still waits comes first there.
-        await Delivered.raise(besides: request)
+        // The lock screen shows only the newest in full. A question that still waits comes first there, but
+        // not before word that this one may be waiting too.
+        if !failed || over { await Delivered.raise(besides: request) }
     }
 
     private static func outcome(
