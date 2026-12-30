@@ -50,7 +50,7 @@ fn pass_on(args: &[String]) -> Option<()> {
     }
     // Without a main process, the agent goes on as if KalaReach weren't there.
     let mut main = Main::connect().ok()?;
-    let panes_of = system::panes_of().map(str::to_owned);
+    let panes_of = plugins::panes_of();
     let question = ToMain::Hook { agent, session, id, event, about, panes_of };
     let (wait, then) = match step {
         Step::Ignore => return Some(()),

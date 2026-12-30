@@ -45,6 +45,14 @@ pub fn for_shell(name: &str) -> Option<Arc<Plugin>> {
     all().iter().find(named).cloned()
 }
 
+/// What this process runs in a pane of, whose panes can outlive the session that they name.
+pub fn panes_of() -> Option<String> {
+    let is_set = |variable: &String| std::env::var_os(variable).is_some();
+    let all = all();
+    let one = all.iter().find(|one| one.program.panes.as_ref().is_some_and(is_set))?;
+    one.program.commands.first().cloned()
+}
+
 /// Shows a page of something and waits for the person to leaf on or leave.
 pub fn is_pager(name: &str) -> bool {
     for_command(name).is_some_and(|one| one.program.role == Some(Role::Pager))

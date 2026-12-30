@@ -33,15 +33,9 @@ crates/kr/src/agents/screen.rs nano pico vim
 crates/kr/src/agents/screen/nano.rs nano pico
 crates/kr/src/agents/screen/reopen.rs nano
 
-# "Save and open" in nano comes first and takes a waiting message with it. The button has to say so.
-crates/kr-core/src/core.rs nano
-crates/kr-core/src/palette.rs nano
-crates/kr-core/src/session.rs nano
-
 # Which program runs or is installed, by its name. The plugins' manifests have to say it.
 crates/kr/src/agents/apps/find.rs bun cmd deno npm
 crates/kr/src/change.rs claude codex opencode
-crates/kr/src/system/mod.rs tmux
 
 # What a shell reads and does: its scripts, start files, quoting and aliases. It belongs in the plugin
 # of each shell.
