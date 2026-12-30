@@ -345,6 +345,8 @@ impl Link {
             // where that is so: a signature from a pairing that is over says nothing, and the
             // person who sent it has to hear that too.
             None => match self.inner.phones.pairing_of(&removal.removed) {
+                // Out only until a restart, which would read the old list.
+                None if self.unsaved() => Err(Why::Other),
                 None => Ok(()),
                 Some(_) => Err(Why::AddedAgain),
             },

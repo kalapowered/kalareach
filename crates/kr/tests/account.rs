@@ -922,25 +922,32 @@ async fn a_phone_that_was_paired_again_is_said_to_the_one_that_removed_it() {
     assert_eq!(phones(&machine), 2);
 }
 
+/// Three phones, each paired by a code with a computer that is not on their account. The first one
+/// has let the last one in.
+async fn three_phones(machine: &Machine, owner: &str) -> (Phone, Phone, Phone) {
+    let phone = |folder, name| Phone::new(machine, folder, name, Arc::default());
+    let (first, lost) = (phone("first", "Kim's iPhone"), phone("lost", "Kim's iPad"));
+    let new = phone("new", "Kim's Pixel");
+    for phone in [&first, &lost, &new] {
+        let (_pair, code) = machine.show_code();
+        phone.core.pair(code.link(), phone.seen.clone()).await.expect("paired");
+        phone.sign_in_as(owner).await;
+    }
+    let (_waiting, joining, number, _) = asks(&new, &first).await;
+    joining.pick(number);
+    assert!(matches!(first.ended().await, JoinStep::Done { .. }), "{:?}", first.step());
+    new.core.confirm_let_in();
+    assert_eq!(phones(machine), 3);
+    (first, lost, new)
+}
+
 /// A computer takes nothing that a phone signed before it was removed there itself. So what this
 /// phone passes on has to come in the order that it was made in, also when the first try fails.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_computer_that_was_off_hears_of_removals_in_their_order() {
     const OWNER: &str = "kim@example.com";
     let mut machine = Machine::start();
-    let phone = |folder, name| Phone::new(&machine, folder, name, Arc::default());
-    let (first, lost) = (phone("first", "Kim's iPhone"), phone("lost", "Kim's iPad"));
-    let new = phone("new", "Kim's Pixel");
-    for phone in [&first, &lost, &new] {
-        let (_pair, code) = machine.show_code();
-        phone.core.pair(code.link(), phone.seen.clone()).await.expect("paired");
-        phone.sign_in_as(OWNER).await;
-    }
-    let (_waiting, joining, number, _) = asks(&new, &first).await;
-    joining.pick(number);
-    assert!(matches!(first.ended().await, JoinStep::Done { .. }), "{:?}", first.step());
-    new.core.confirm_let_in();
-    assert_eq!(phones(&machine), 3);
+    let (first, lost, new) = three_phones(&machine, OWNER).await;
 
     machine.turn_off();
     first.core.remove_device(lost.id()).await.expect("removed");
@@ -1383,7 +1390,6 @@ async fn a_phone_removed_on_the_account_is_cut_off_and_cannot_undo_it() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_computer_that_could_not_save_a_removal_does_not_say_that_it_has_looked() {
-    use std::os::unix::fs::PermissionsExt;
     const WHO: &str = "mira@example.com";
     let machine = Machine::start();
     sign_in_machine(&machine, WHO);
@@ -1397,22 +1403,50 @@ async fn a_computer_that_could_not_save_a_removal_does_not_say_that_it_has_looke
     let at_it = [computer.name.as_str()];
     gets_into("the lost phone on the computer", &new, &lost.id(), &at_it).await;
 
-    // The list there can't be written, deleted or made again, as on a disk that went read-only.
-    let root = machine.home.join(".kalareach");
-    let list = root.join("phones.json");
-    let mode = |path: &std::path::Path, bits| {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).unwrap()
-    };
-    mode(&list, 0o400);
-    mode(&root, 0o500);
+    disk_takes_the_list(&machine, false);
     new.core.remove_device(lost.id()).await.expect("removed");
     wait("the lost phone to be cut off", || !lost.connected()).await;
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     assert!(!new.account().waiting.is_empty(), "the computer was taken at its word");
 
-    mode(&root, 0o700);
-    mode(&list, 0o600);
+    disk_takes_the_list(&machine, true);
     wait("the computer to have it on its disk", || new.account().waiting.is_empty()).await;
+}
+
+/// The one that removed the lost phone is removed next, so that its word counts for nothing there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removal_that_a_computer_could_not_save_is_not_done_once_its_signer_is_out() {
+    const OWNER: &str = "lin@example.com";
+    let mut machine = Machine::start();
+    let (first, lost, new) = three_phones(&machine, OWNER).await;
+    disk_takes_the_list(&machine, false);
+    first.core.remove_device(lost.id()).await.expect("removed");
+    looked("the removal on the new phone", &new, |card| !card.waiting.is_empty()).await;
+    wait("the lost phone to be cut off", || phones(&machine) == 2).await;
+    let gone = first.id();
+    drop(first);
+    new.core.remove_device(gone).await.expect("removed");
+    wait("the other one to be cut off", || phones(&machine) == 1).await;
+    // It is told of both again as the app comes to the front.
+    new.core.active(false);
+    new.core.active(true);
+    tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+    assert_eq!(new.account().waiting.len(), 2, "{:?}", new.account());
+
+    machine.turn_off();
+    disk_takes_the_list(&machine, true);
+    machine.turn_on();
+    wait("both to be out", || new.account().waiting.is_empty() && phones(&machine) == 1).await;
+}
+
+/// The list there can't be written, deleted or made again, as on a disk that went read-only.
+fn disk_takes_the_list(machine: &Machine, it_does: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let root = machine.home.join(".kalareach");
+    let bits = if it_does { [0o600, 0o700] } else { [0o400, 0o500] };
+    for (path, bits) in [root.join("phones.json"), root].iter().zip(bits) {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).unwrap();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
