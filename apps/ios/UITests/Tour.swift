@@ -196,6 +196,19 @@ class Screens: XCTestCase {
         shot("27-palette")
     }
 
+    func testOfflineAndNoAgents() {
+        open("away-ask")
+        XCTAssertFalse(exists("ask-card", timeout: 3))
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'needs you'")).firstMatch.exists)
+        shot("80-offline-question")
+
+        open("no-agents")
+        notNow()
+        tap("new-session")
+        XCTAssertTrue(exists("no-agents"))
+        shot("81-no-agents")
+    }
+
     func testTerminal() {
         open("demo")
         notNow()

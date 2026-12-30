@@ -304,6 +304,15 @@ enum FakeData {
             cards[0].asks = [sale]
         case "newapp":
             cards[0].apps[2].new = true
+        case "no-agents":
+            cards[0].apps = cards[0].apps.filter { !$0.agent }
+        case "away-ask":
+            // The only question is one of the computer that is offline.
+            cards[0].asks = []
+            cards[0].sessions[0].state = .idle
+            var ask = migration
+            ask.session = "old"
+            cards[2].asks = [ask]
         case "nothing":
             cards[0].sessions = []
             cards[0].asks = []
