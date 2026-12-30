@@ -30,6 +30,8 @@ const LOOK: Duration = Duration::from_millis(200);
 /// screen for a key gets a card of its own.
 const DRAWN: Duration = Duration::from_millis(700);
 const SOON: Duration = Duration::from_millis(30);
+/// A question that has waited this many milliseconds is about a call that is written down.
+const AGAIN: u64 = 2000;
 /// A hook of the person's own may allow it while the dialog is up. A phone that rang for that would
 /// have nothing to ask, so a question comes there this much later.
 const ALLOWS: Duration = Duration::from_millis(400);
@@ -76,8 +78,14 @@ impl Follow {
         let mut event = event.clone();
         let agent = event["agent_id"].as_str().map(str::to_owned);
         let tool = event["tool_name"].as_str().unwrap_or_default();
-        let known = self.asked_before.remove(&from);
-        if let Some(call) = known.or_else(|| self.call_of(&agent, tool, &event["tool_input"])) {
+        let input = &event["tool_input"];
+        let known = self.asking.get(&from).cloned().or_else(|| self.call_of(&agent, tool, input));
+        // One that asks again after a restart of the main process may be about a call that has
+        // ended. A new one is about a call that may not be written down yet.
+        let again = has_asked_for(&event, AGAIN) && agent.is_none();
+        let ended = || self.reading.ended_call(tool, input).filter(|_| again);
+        if let Some(call) = known.or_else(ended) {
+            self.asking.insert(from.clone(), call.clone());
             event[CALL] = call.into();
         }
         let event = &event;
@@ -126,9 +134,10 @@ impl Follow {
         let call = event[CALL].as_str().map(str::to_owned);
         // A hook of the person's own allowed it, or somebody at the desk was quick. Dropping the
         // hook leaves it at that.
-        let over = call.as_ref().filter(|call| self.decided.contains(call));
+        let over = |call: &&String| self.decided.contains(call) || self.reading.has_ended(call);
         let card = card(&self.cx, &from, event, &self.before_plan);
-        if let Some(call) = over {
+        if let Some(call) = call.as_ref().filter(over) {
+            self.asking.remove(&from);
             // It was asked before a restart of the main process, and its row still waits.
             let item = format!("{call}/ask");
             if self.cx.has(&item) {
@@ -207,6 +216,7 @@ impl Follow {
         let (news, heard) = mpsc::unbounded_channel();
         let read = !ask::has_reason(event) || event[WHY].is_string();
         let news = Some(news);
+        self.asking.remove(&from);
         let hook_id = from.clone();
         let open =
             Open { from: hook_id, call, tool, input, agent, item, title, detail, read, news };
@@ -222,7 +232,8 @@ impl Follow {
     pub(super) fn asked_calls(&self) -> BTreeMap<String, String> {
         let open = self.asks.values();
         let open = open.filter_map(|open| Some((open.from.clone(), open.call.clone()?)));
-        self.asked_before.clone().into_iter().chain(open).collect()
+        let asking = self.asking.clone().into_iter();
+        asking.filter(|(_, call)| !self.reading.has_ended(call)).chain(open).collect()
     }
 
     pub(super) fn ask_over(&mut self, ask: String, reply: Option<String>) {
@@ -244,7 +255,7 @@ impl Follow {
     fn call_of(&self, agent: &Option<String>, tool: &str, input: &Value) -> Option<String> {
         let asked = |call: &str| {
             self.asks.values().any(|open| open.call.as_deref() == Some(call))
-                || self.asked_before.values().any(|before| before == call)
+                || self.asking.values().any(|asking| asking == call)
         };
         let taken = |call: &str| asked(call) || self.decided.iter().any(|over| over == call);
         let named = || {
@@ -489,7 +500,11 @@ struct Asking {
 
 fn waited_out(event: &Value) -> bool {
     // A little early: Claude Code counts from before the hook has started to run.
-    let limit = u64::from(plugin::PERSON).saturating_sub(5) * 1000;
+    has_asked_for(event, u64::from(plugin::PERSON).saturating_sub(5) * 1000)
+}
+
+/// Whether the hook has asked for this many milliseconds.
+fn has_asked_for(event: &Value, limit: u64) -> bool {
     event["kr_asked"].as_u64().is_some_and(|asked| now().saturating_sub(asked) >= limit)
 }
 

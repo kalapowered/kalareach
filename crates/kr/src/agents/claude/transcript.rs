@@ -9,11 +9,14 @@ use crate::link::file_ref;
 use kr_wire::{FileRef, RunState, TodoEntry, TodoState, What};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 /// The end of a run's output that goes with its item. The rest is asked for.
 const OUTPUT: usize = 4 * 1024;
+/// So many calls with a result are remembered, and of so many what they were.
+const ENDED: usize = 1000;
+const COMPARED: usize = 64;
 
 pub struct Entry {
     pub id: String,
@@ -147,8 +150,8 @@ pub struct Reading {
     last: Option<(String, String, Vec<FileRef>)>,
     /// Tool calls that have begun to run, because somebody or a rule said yes.
     pub started: Vec<String>,
-    /// Those that have a result.
-    pub ended: Vec<String>,
+    /// Those that have a result, the newest first, and of the last ones also what they were.
+    ended: VecDeque<(String, Option<(String, Value)>)>,
     /// The command of Claude Code's own that was typed last.
     command: String,
     /// The shell line of the person's whose output hasn't come: its item, time and words.
@@ -245,6 +248,21 @@ impl Reading {
         let mut open = self.open.iter();
         let found = open.find(|(id, call)| call.name == name && call.input == *input && !taken(id));
         found.map(|(id, _)| id.clone())
+    }
+
+    pub fn has_ended(&self, call: &str) -> bool {
+        self.ended.iter().any(|(id, _)| id == call)
+    }
+
+    /// The last call with this name and input that has a result, unless another one has none.
+    pub fn ended_call(&self, name: &str, input: &Value) -> Option<String> {
+        if self.open_call(name, input, |_| false).is_some() {
+            return None;
+        }
+        let same = |(_, what): &&(String, Option<(String, Value)>)| {
+            what.as_ref().is_some_and(|(of, with)| of == name && with == input)
+        };
+        self.ended.iter().find(same).map(|(id, _)| id.clone())
     }
 
     /// The tool of a call without a result.
@@ -532,8 +550,14 @@ impl Reading {
 
     fn result(&mut self, record: &Value, block: &Value, place: u64, at: u64, out: &mut Vec<Entry>) {
         let id = block["tool_use_id"].as_str().unwrap_or_default();
-        let Some(call) = self.open.remove(id) else { return };
-        self.ended.push(id.to_owned());
+        let call = self.open.remove(id);
+        let what = call.as_ref().map(|call| (call.name.clone(), call.input.clone()));
+        self.ended.push_front((id.to_owned(), what));
+        if let Some((_, what)) = self.ended.get_mut(COMPARED) {
+            *what = None;
+        }
+        self.ended.truncate(ENDED);
+        let Some(call) = call else { return };
         let tool = &record["toolUseResult"];
         let failed = block["is_error"] == true;
         let text = tools::result_text(&block["content"]);

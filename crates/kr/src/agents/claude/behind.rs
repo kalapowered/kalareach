@@ -10,6 +10,7 @@ use super::{Screen, lines, lock};
 use crate::hub::{Cx, Hook};
 use crate::system;
 use kr_wire::What;
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -73,6 +74,19 @@ impl Follow {
         }
     }
 
+    /// Reads which calls run or have ended. The end of a transcript is read too when it is opened:
+    /// a question that is asked again after a restart of the main process is about one from before.
+    fn follow_calls_of(&mut self, event: &Value) {
+        let path = event["transcript_path"].as_str().map(PathBuf::from);
+        if path != self.path {
+            let length = path.as_ref().and_then(|path| Some(path.metadata().ok()?.len()));
+            let back = length.unwrap_or(0).saturating_sub(TAIL);
+            self.read = path.as_ref().map_or(0, |path| lines::start_of(path, back));
+            self.path = path;
+        }
+        self.follow_calls();
+    }
+
     fn hook_behind(&mut self, hook: Hook) {
         let Hook { id, mut event, reply } = hook;
         let name = event["hook_event_name"].as_str().unwrap_or_default().to_owned();
@@ -101,14 +115,7 @@ impl Follow {
             }
             "PreToolUse" => {
                 self.called(agent, &tool, &event);
-                // From here on it says when that call runs.
-                let path = event["transcript_path"].as_str().map(PathBuf::from);
-                if path != self.path {
-                    let file = path.as_ref().and_then(|path| path.metadata().ok());
-                    self.read = file.map_or(0, |file| file.len());
-                    self.path = path;
-                }
-                self.follow_calls();
+                self.follow_calls_of(&event);
             }
             "PostToolUse" | "PostToolUseFailure" => {
                 let call = event["tool_use_id"].as_str().unwrap_or_default();
@@ -116,17 +123,7 @@ impl Follow {
                 self.settle_call(call, &agent, &tool, &event["tool_input"], &how);
             }
             "PermissionRequest" => {
-                // Asked again after a restart of the main process: the call was made before, and may
-                // run by now.
-                if self.path.is_none() {
-                    self.path = event["transcript_path"].as_str().map(PathBuf::from);
-                    let length = |path: &PathBuf| path.metadata().map_or(0, |file| file.len());
-                    self.read = self
-                        .path
-                        .as_ref()
-                        .map_or(0, |path| lines::start_of(path, length(path).saturating_sub(TAIL)));
-                }
-                self.follow_calls();
+                self.follow_calls_of(&event);
                 self.ask(id, &event, reply);
             }
             "Stop" | "StopFailure" | "Interrupt" => self.settle_of(&None),

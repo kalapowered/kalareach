@@ -320,8 +320,9 @@ pub struct Follow {
     pub(super) decided: VecDeque<String>,
     live: Live,
     pub(super) asks: BTreeMap<String, Open>,
-    /// What the main process before this one had asked, by hook: the call. Those hooks ask again.
-    pub(super) asked_before: BTreeMap<String, String>,
+    /// The calls of hooks whose question isn't on the phones yet: a new one, or one that the main
+    /// process before this one had asked and that asks again.
+    pub(super) asking: BTreeMap<String, String>,
     /// Says to an open question with a yes and a no that it was answered at the terminal.
     pub(super) yes_no: Option<(&'static screen::YesNo, oneshot::Sender<()>)>,
     /// Its yes and its id, also after a restart, until it is answered.
@@ -422,7 +423,7 @@ impl Follow {
             decided: VecDeque::new(),
             live: Live::default(),
             asks: BTreeMap::new(),
-            asked_before: BTreeMap::new(),
+            asking: BTreeMap::new(),
             yes_no: None,
             yes_no_id: None,
             card: TerminalCard::default(),
@@ -1244,9 +1245,6 @@ impl Follow {
         }
         self.left_the_queue();
         // The desk may have answered while the main process was away, and then the hook asks again.
-        for call in std::mem::take(&mut self.reading.ended) {
-            self.decided(&call);
-        }
         self.look_for_started();
         self.read = end;
         self.keep();
@@ -1366,8 +1364,6 @@ impl Follow {
 
     /// The transcript says at once that a tool runs, and no hook does.
     fn look_for_started(&mut self) {
-        // Hooks tell of those that end.
-        self.reading.ended.clear();
         let started = std::mem::take(&mut self.reading.started);
         self.settle_started(&started);
     }
@@ -1546,7 +1542,7 @@ impl Follow {
         self.before_plan = kept.before_plan;
         self.yes_no_id = kept.yes_no;
         self.card.restore(kept.card);
-        self.asked_before = kept.asked;
+        self.asking = kept.asked;
         if let Some(path) = kept.transcript {
             self.load(path, kept.read, knows);
             // Its hooks may have run out while no kr was there to see it.
