@@ -12,7 +12,7 @@ use kr_plugin::api::{
 };
 use kr_plugin::fs::{Batch, Follow};
 use kr_plugin::sync::mpsc;
-use kr_plugin::time::{Duration, now, sleep_until, timeout};
+use kr_plugin::time::{Duration, now, sleep, sleep_until, timeout};
 use kr_plugin::{Cx, Done, Event, Hook, Parcel, Started, no, path, process, select, spawn};
 use serde_json::Value;
 use std::sync::Arc;
@@ -63,7 +63,9 @@ async fn start(started: Started) {
                     spawn(milk(cx.clone(), before));
                     done.send(Did::Done);
                 }
-                Some(Event::Person { id, by, wish: Wish::Run { .. }, done }) => {
+                Some(Event::Person { id, by, wish: Wish::Run { button, .. }, done })
+                    if button == "again" =>
+                {
                     let cx = cx.clone();
                     spawn(async move {
                         // So the shell has its prompt back a moment before the person gives up.
