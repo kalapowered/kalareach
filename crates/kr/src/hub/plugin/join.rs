@@ -23,7 +23,8 @@ impl Follower {
             let whose = || stand_in(&module, &system::process(pid)?);
             let command = module.manifest.stand_in.as_ref().map(|rules| rules.command.as_str());
             if let (Some(command), Some(group)) = (command, whose())
-                && let Some((reads, writes)) = stand_in::join(command, group).await
+                && let Some((reads, writes)) =
+                    stand_in::join(command, group, || whose() == Some(group)).await
             {
                 return asked.stream(Stream::new(Box::new(reads), Some(Box::new(writes))));
             }

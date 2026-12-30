@@ -178,18 +178,24 @@ pub fn of(name: &str, program: &Program) -> Option<u32> {
 }
 
 /// Joins the stand-in of this process group. It makes its socket before it starts anything, so
-/// this is short unless it is gone.
-pub async fn join(name: &str, group: u32) -> Option<(ReadHalf<Stream>, WriteHalf<Stream>)> {
+/// this is short unless it is gone. `there`: it still is. In a script the next one has the same group
+/// and so the same socket.
+pub async fn join(
+    name: &str,
+    group: u32,
+    there: impl Fn() -> bool,
+) -> Option<(ReadHalf<Stream>, WriteHalf<Stream>)> {
     let socket = socket(name, group);
     let trying = async {
-        loop {
+        while there() {
             if let Ok(stream) = sock::connect(&socket).await {
-                return tokio::io::split(stream);
+                return there().then(|| tokio::io::split(stream));
             }
             sleep(Duration::from_millis(100)).await;
         }
+        None
     };
-    timeout(Duration::from_secs(10), trying).await.ok()
+    timeout(Duration::from_secs(10), trying).await.ok().flatten()
 }
 
 /// What a stand-in has: the program, the terminal and two sockets, which are removed however it

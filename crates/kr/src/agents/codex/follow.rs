@@ -168,7 +168,7 @@ pub async fn follow(cx: Cx, group: u32, shared: Arc<Shared>) {
         news,
     };
     // `kr codex` makes its socket before it starts anything, so this is short unless it is gone.
-    while let Some((read, mut write)) = stand_in::join(NAME, group).await {
+    while let Some((read, mut write)) = stand_in::join(NAME, group, || true).await {
         let (out, mut outbox) = mpsc::channel::<Down>(64);
         follow.shared.state().out = Some(out);
         let writer = async move {
