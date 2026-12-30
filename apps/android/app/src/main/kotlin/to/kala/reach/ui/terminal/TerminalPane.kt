@@ -353,7 +353,7 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
             val wide = gridCols > cols
             val tall = gridRows > rows
             // A full-screen program on the machine draws its own history, so a drag there is for it.
-            val theirs = session.kind == SessionKind.SCREEN
+            val theirs = session.kind != SessionKind.SHELL
             // A grid taller than the room shows the line being typed on. The keyboard takes half
             // the room before the machine takes the new size, and the end of the grid may be empty.
             // It follows when the line changes, so a drag to read higher up stays while it doesn't.
@@ -382,14 +382,17 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
                     Modifier
                         .fillMaxSize()
                         .clipToBounds()
-                        .pointerInput(theirs, wide, tall, cellHeight, session.front, remote.live) {
+                        .pointerInput(theirs, wide, tall, cellHeight, session.front, remote.keys) {
                             dragAndPinch(
                                 pan = if (wide) across else null,
                                 lift = if (tall) down else null,
+                                // An agent scrolls its text. Any other program gets arrows, which
+                                // move its cursor, so a drag that shows more of the grid isn't for it.
+                                onward = session.isAgent,
                                 // What only prints lines leaves its history here, so a drag is the
                                 // view's unless the program draws the whole screen.
                                 program = {
-                                    if (theirs && remote.live && Cursor.fullScreen(emulator)) {
+                                    if (theirs && remote.keys && Cursor.fullScreen(emulator)) {
                                         { lines -> model.core.scroll(ref.machine, ref.session, session.front, lines) }
                                     } else null
                                 },
@@ -511,6 +514,7 @@ private fun paste(context: android.content.Context, remote: Remote) {
 private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.dragAndPinch(
     pan: ScrollState?,
     lift: ScrollState?,
+    onward: Boolean,
     program: () -> ((Int) -> Unit)?,
     selecting: () -> Boolean,
     line: Float,
@@ -567,8 +571,9 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.dragAndP
             if (axis == 1 && pan != null) {
                 pan.dispatchRawDelta(-delta.x)
                 change.consume()
-            } else if (axis == 2 && scroll != null && lift == null) {
-                rest += delta.y
+            } else if (axis == 2 && scroll != null && (lift == null || onward)) {
+                // A grid taller than the room first, and what is left of the way is the program's.
+                rest += delta.y + (lift?.dispatchRawDelta(-delta.y) ?: 0f)
                 while (abs(rest) >= line) {
                     // A finger going down shows what is above.
                     scroll(if (rest > 0) -1 else 1)

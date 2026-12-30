@@ -2134,6 +2134,7 @@ impl Task {
             return;
         }
         cx.to = self.program.as_ref().filter(|_| !stops_line).map(|program| program.pid);
+        let agent = self.is_agent();
         let module = self.over.as_mut().unwrap_or(&mut self.shell);
         let got = match act {
             // It answers itself, because the program may not be ready to take it yet.
@@ -2145,6 +2146,7 @@ impl Task {
                 return module.run(&cx, &command, value.as_deref(), done).await;
             }
             Act::MoveCursor { to } => module.move_cursor(&cx, &self.view, to).await,
+            Act::Scroll { rows } if agent => agents::wheel(&cx, &self.view, rows).await,
             Act::Scroll { rows } => module.scroll(&cx, &self.view, rows).await,
             Act::Press { keys } => match module {
                 // An app without Claude Code's own Stop sends a bare Esc for it, which would

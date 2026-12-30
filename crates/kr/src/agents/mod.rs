@@ -53,6 +53,19 @@ pub enum Front {
     OpenCode(OpenCode),
 }
 
+/// An agent that draws the whole screen scrolls its own text by the wheel, and only where the text
+/// is: its first and last rows stand still. One without the mouse gets nothing, as an arrow key would
+/// bring an old message back into its box.
+pub async fn wheel(cx: &Cx, view: &View, rows: i32) -> Got {
+    if !view.full_screen() || !view.mouse() {
+        return not_now();
+    }
+    let size = view.dimensions();
+    let button = if rows < 0 { 64 } else { 65 };
+    let step = format!("\x1b[<{button};{};{}M", size.cols / 2 + 1, size.rows / 2 + 1);
+    typing::type_in(cx, step.repeat(rows.unsigned_abs().min(200) as usize).as_bytes()).await
+}
+
 macro_rules! each {
     ($front:expr, $module:ident => $do:expr) => {
         match $front {
@@ -201,6 +214,7 @@ impl Front {
         }
     }
 
+    /// Not for an agent, which gets [`wheel`].
     pub async fn scroll(&mut self, cx: &Cx, view: &View, rows: i32) -> Got {
         match self {
             Front::Screen(screen) => screen.scroll(cx, view, rows).await,
