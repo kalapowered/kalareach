@@ -102,6 +102,18 @@ fun ScreenPane(
     val p = kala
     val screen = store.screen
     val front = session.front
+    // No picture of the program, or an old one: what is typed or confirmed now would go to something
+    // that nobody can see. A screen that stays empty on a computer that is reached is what it shows.
+    val connected = model.card(store.ref.machine)?.link == MachineLink.Connected
+    val empty = screen == null || screen.cursor == null && screen.rows.all { it.isBlank() }
+    var stayedEmpty by remember(front, empty, connected) { mutableStateOf(false) }
+    LaunchedEffect(front, empty, connected) {
+        if (empty && connected) {
+            delay(10_000)
+            stayedEmpty = true
+        }
+    }
+    val unseen = !connected || empty && !stayedEmpty
     // A file is being edited, not only shown.
     val editing = commands.entries.any { it.command.id.endsWith("/save") }
     val hand = remember { Hand() }
@@ -150,7 +162,9 @@ fun ScreenPane(
         Unsent(store)
         // While something is being typed on a low screen, the program's text needs the room.
         if (!cramped()) {
-            CommandRow(commands, working = false, bigStarts = false, openPalette) { keyElsewhere(it, editing) }
+            CommandRow(commands, working = false, bigStarts = false, openPalette) {
+                keyElsewhere(it, editing) || unseen && it.substringAfter('/') == "enter"
+            }
         }
         Row(
             Modifier.fillMaxWidth().background(if (p.dark) p.ground else p.fill).padding(4.dp),
@@ -174,8 +188,9 @@ fun ScreenPane(
             if (question != null) {
                 PasswordBar(model, store.ref, question)
             } else {
+                val words = if (unseen) stringResource(R.string.screen_waiting) else stringResource(R.string.type_into, name)
                 Composer(
-                    store, stringResource(R.string.type_into, name), mono = true, working = false, canQueue = false,
+                    store, words, mono = true, working = false, canQueue = false, ready = !unseen,
                     problem = { model.problem = it },
                 )
             }

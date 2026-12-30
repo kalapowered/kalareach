@@ -258,6 +258,7 @@
     <string name="type_instead">Type the code instead</string>
     <string name="type_into">Type into %1$s</string>
     <string name="screen_coming">Nothing to show here yet.</string>
+    <string name="screen_waiting">Waiting for the screen</string>
     <string name="type_command_below">Type a command below.</string>
     <string name="type_the_code">Type the code</string>
     <string name="unpin">Unpin</string>
