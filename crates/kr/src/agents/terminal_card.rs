@@ -7,8 +7,9 @@
 use super::no;
 use crate::hold::TypedIf;
 use crate::hub::{AskTicket, Cx, Tap};
+use crate::system;
 use crate::term::key_bytes;
-use crate::{plugins, system};
+use kr_plugin_api::manifest::Manifest;
 use kr_wire::{AskWhat, Got, Why};
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -29,8 +30,8 @@ const LINES: usize = 7;
 const WIDE: usize = 36;
 
 /// Words of screens where a key buys something or agrees to terms, as they read without spaces. A
-/// phone may only back out of one: what it costs or says is answered in the terminal. A program's
-/// own words come on top of them, from its plugin.
+/// phone may only back out of one: what it costs or says is answered in the terminal. On a program's
+/// own screens the words of its plugin count as well.
 const BUYS: [&str; 6] =
     ["acceptterms", "youagreeto", "addfunds", "addcredits", "buycredits", "upgradeyourplan"];
 
@@ -38,17 +39,14 @@ const BUYS: [&str; 6] =
 /// their own, which names its answers and can be typed in the message box all the same.
 const AGREES: [&str; 2] = ["acceptterms", "youagreeto"];
 
-/// `plain`: a command asks it, and no agent.
-pub fn buys(rows: &[String], plain: bool) -> bool {
+/// Whether a key on this screen of the plugin's program would do one of them, however the rows
+/// break the words.
+pub fn buys(rows: &[String], plugin: Option<&Manifest>) -> bool {
     let shown = unspaced(rows);
-    BUYS.iter().any(|words| shown.contains(words) && !(plain && AGREES.contains(words)))
-        || plugins::all().iter().any(|one| says_any(rows, &one.screen.buys))
-}
-
-/// Whether any of these words is there, however the rows break them.
-pub fn says_any(rows: &[String], words: &[String]) -> bool {
-    let shown = unspaced(rows);
-    words.iter().any(|words| shown.contains(&unspaced(std::slice::from_ref(words))))
+    let agent = plugin.is_some_and(|plugin| plugin.program.agent);
+    let own = plugin.map(|plugin| plugin.screen.buys.as_slice()).unwrap_or_default();
+    BUYS.iter().any(|words| shown.contains(words) && (agent || !AGREES.contains(words)))
+        || own.iter().any(|words| shown.contains(&unspaced(slice::from_ref(words))))
 }
 
 fn unspaced(rows: &[String]) -> String {
@@ -88,8 +86,6 @@ pub struct Offer {
     pub stamp: u64,
     /// The row where what asks begins.
     pub from: usize,
-    /// The card says it in our words, about the shell's line: no key on it buys anything.
-    pub own: bool,
 }
 
 struct Up {
@@ -210,8 +206,8 @@ impl TerminalCard {
 
     /// Call it on every look at the screen. `waits`: what to call it, while something on the screen
     /// waits for a key that nothing else explains. Once it is `None` again, it was answered.
-    /// `app_cursor`: how the program wants the arrows. `cut`: the top of what waits has left the
-    /// screen, so nothing may be said yes to. The key that a phone pressed is the caller's to type.
+    /// `app_cursor`: how the program wants the arrows. `back_only`: nothing on it may be said yes to,
+    /// see [`buys`]. The key that a phone pressed is the caller's to type.
     pub fn look(
         &mut self,
         cx: &Cx,
@@ -219,7 +215,7 @@ impl TerminalCard {
         app_cursor: bool,
         app_name: &str,
         waits: Option<&str>,
-        cut: bool,
+        back_only: bool,
     ) -> Option<Key> {
         let Some(headline) = waits else {
             self.close();
@@ -239,8 +235,6 @@ impl TerminalCard {
             }
         };
         let says: Vec<String> = self.says.iter().take(rows.len()).cloned().collect();
-        let back_only =
-            cut || !offer.is_some_and(|offer| offer.own) && buys(&rows, offer.is_some());
         let keys: Vec<String> = match offer {
             // Only where the program knows of Esc: elsewhere it may be "any key".
             Some(offer) if back_only => {
@@ -429,6 +423,7 @@ fn spins(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugins;
 
     fn rows(text: &str) -> Vec<String> {
         text.lines().map(str::to_owned).collect()
@@ -436,19 +431,28 @@ mod tests {
 
     #[test]
     fn a_screen_that_sells_or_binds_is_only_backed_out_of() {
-        let dialog = |screen: &str| buys(&rows(screen), false);
+        let asks = |program: &str, screen: &str| {
+            let plugin = plugins::for_command(program);
+            buys(&rows(screen), plugin.as_ref().map(|plugin| &plugin.manifest))
+        };
+        let dialog = |screen: &str| asks("claude", screen);
         assert!(dialog(" Fast mode\n Draws from usage  credits at a higher rate.\n esc to cancel"));
         assert!(dialog(" Updates to Consumer Terms and Policies\n ❯ Continue"));
-        assert!(dialog(" ❯ Upgrade to Pro\n   Not now") && dialog(" › Upgrade to Plus\n   Later"));
+        assert!(dialog(" ❯ Upgrade to Pro\n   Not now"));
+        assert!(!dialog(" Select model\n ❯ 1. Haiku\n enter to confirm"));
+        let dialog = |screen: &str| asks("codex", screen);
+        assert!(dialog(" › Upgrade to Plus\n   Later"));
         assert!(dialog("  Use this reset?\n› 1. Use reset\n  2. Cancel"));
         assert!(dialog("Data shared with this app is subject to the app's terms of\n service"));
-        // OpenCode's own words, from its plugin, and a line that only speaks of its plan.
+        // Its plugin's words, and a line that only speaks of its plan.
+        let dialog = |screen: &str| asks("opencode", screen);
         assert!(dialog("   Free limit reached        esc\n\n   Subscribe to OpenCode Go for"));
         assert!(!dialog("Free usage limit reached. Subscribe to OpenCode Go to keep going"));
-        assert!(!dialog(" Select model\n ❯ 1. Haiku\n enter to confirm"));
+        // They say nothing about what another program asks.
+        assert!(!asks("make", "Free limit reached. Use this reset? [y/N]"));
         // A command's own question may agree to terms, as winget's does, but never buys.
         let ask = "Do you agree to all the source agreements terms?\n[Y] Yes  [N] No:";
-        assert!(dialog(ask) && !buys(&rows(ask), true));
-        assert!(buys(&rows("Add funds to go on? [y/N]"), true));
+        assert!(dialog(ask) && !asks("winget", ask));
+        assert!(asks("winget", "Add funds to go on? [y/N]"));
     }
 }

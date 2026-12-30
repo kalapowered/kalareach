@@ -4,7 +4,7 @@
 //! question, the screen, and what to press.
 
 use crate::agents::UNRUN;
-use crate::agents::terminal_card::{Offer, TerminalCard};
+use crate::agents::terminal_card::{self, Offer, TerminalCard};
 use crate::hub::Cx;
 use crate::plugins;
 use crate::shells::Shell;
@@ -138,7 +138,8 @@ impl Waits {
         let (pid, name) = front.map_or((0, ""), |front| (front.pid, front.name));
         // Some programs rename themselves to nothing that reads as a name.
         let name = if name.is_empty() { "Terminal" } else { name };
-        let (text, offer) = match found {
+        let plugin = plugins::for_command(name);
+        let (text, offer, back_only) = match found {
             Some(asked) => {
                 let now = Instant::now();
                 if asked.unsure && !self.card.up() && now < self.printed + UNSURE {
@@ -157,7 +158,6 @@ impl Waits {
                     answer,
                     stamp: self.stamp,
                     from: asked.from,
-                    own: asked.own,
                 };
                 // Another question gets another card, so that a phone hears of it, and only once
                 // it has stood still: it must not appear under a finger.
@@ -168,12 +168,15 @@ impl Waits {
                 }
                 // The output has stopped already, which is what a card waits for.
                 self.card.settled();
-                (Some(asked.text), Some(offer))
+                // No key on a card in our own words, about the shell's line, buys anything.
+                let manifest = plugin.as_ref().map(|plugin| &plugin.manifest);
+                let back_only = !asked.own && terminal_card::buys(&rows, manifest);
+                (Some(asked.text), Some(offer), back_only)
             }
-            None => (None, None),
+            None => (None, None, false),
         };
         self.card.offer = offer;
-        let key = self.card.look(cx, &rows, view.app_cursor(), name, text.as_deref(), false);
+        let key = self.card.look(cx, &rows, view.app_cursor(), name, text.as_deref(), back_only);
         if let Some(key) = key {
             key.types(cx, pid, view.offset());
         }
