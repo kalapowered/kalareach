@@ -64,11 +64,16 @@ fun cramped(): Boolean {
     return WindowInsets.isImeVisible && height < 480.dp
 }
 
-/** A short message above the bar. It goes by itself. */
+/**
+ * A short message above the bar. It goes by itself: after a moment, or where a computer keeps a tap
+ * waiting, once that is over.
+ */
 @Composable
 fun ProblemLine(model: AppModel, modifier: Modifier = Modifier) {
-    val problem = model.problem ?: return
-    LaunchedEffect(problem) {
+    val failed = model.problem
+    val problem = failed ?: model.slow.lastOrNull()?.let { stringResource(R.string.no_answer_yet, it) } ?: return
+    LaunchedEffect(failed) {
+        if (failed == null) return@LaunchedEffect
         delay(6_000)
         model.problem = null
     }
@@ -84,7 +89,7 @@ fun ProblemLine(model: AppModel, modifier: Modifier = Modifier) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.weight(1f).padding(vertical = Space.s)) { Text(problem, style = Type.secondary, color = p.ink) }
-        TextAction(stringResource(R.string.ok), { model.problem = null })
+        TextAction(stringResource(R.string.ok), { if (failed != null) model.problem = null else model.slow.clear() })
     }
 }
 

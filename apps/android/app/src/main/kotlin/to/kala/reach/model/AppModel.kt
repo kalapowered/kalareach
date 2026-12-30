@@ -14,11 +14,13 @@ import android.os.Bundle
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -261,10 +263,15 @@ class AppModel(
         if (over !is AskOver.Answered || answering.containsKey(ask)) return
         // What only showed the screen goes without a word, wherever it was answered.
         val open = openAsks.firstOrNull { it.id == ask }?.takeIf { it.ask.what !is AskWhat.InTerminal } ?: return
-        overtaken[ask] = Overtaken(open, over.`by`, over.reply)
+        overtake(open, over)
+    }
+
+    /** Shows for a moment who answered it. */
+    private fun overtake(open: OpenAsk, over: AskOver.Answered) {
+        overtaken[open.id] = Overtaken(open, over.`by`, over.reply)
         scope.launch {
             delay(2_500)
-            overtaken.remove(ask)
+            overtaken.remove(open.id)
         }
     }
 
@@ -438,6 +445,11 @@ class AppModel(
                 answering.remove(open.id)
             } catch (e: Trouble) {
                 answering[open.id] = Answering(open, allows, word, Answering.State.Failed, words(e))
+                // Its end came while this was on its way, so nobody has said yet who was faster.
+                (ended[open.id] as? AskOver.Answered)?.let {
+                    answering.remove(open.id)
+                    overtake(open, it)
+                }
             }
         }
     }
@@ -520,7 +532,9 @@ class AppModel(
         // A card that came back and is asked no more had its answer, from here or from elsewhere.
         val asked = asked()
         val cards = work.filter { (ask, card) -> card.ref == ref && (ask !in brought || ask in asked) }.values
-        val unsent = stores[ref]?.unsent == true || typed(cards.toList()).isNotEmpty()
+        // A message that failed before the app was started has no conversation here yet.
+        val failed = core.machines().any { it.machine.id == ref.machine && ref.session in it.unsent }
+        val unsent = failed || ref in kept || stores[ref]?.unsent == true || typed(cards.toList()).isNotEmpty()
         val front = session.front.takeUnless { session.kind == SessionKind.SHELL }
         return if (stops == null && !unsent) null else Ending(ref, stops, front, unsent)
     }
@@ -557,18 +571,24 @@ class AppModel(
      */
     suspend fun saysIfSlow(ref: SessionRef, work: suspend () -> Unit) = coroutineScope {
         val name = card(ref.machine)?.machine?.name ?: context.getString(R.string.computer)
-        val words = context.getString(R.string.no_answer_yet, name)
-        val slow = launch {
+        val late = launch {
             delay(5_000)
-            problem = words
+            slow.add(name)
+            try {
+                awaitCancellation()
+            } finally {
+                slow.remove(name)
+            }
         }
         try {
             work()
         } finally {
-            slow.cancel()
-            if (problem == words) problem = null
+            late.cancel()
         }
     }
+
+    /** The computers that let a tap wait, until they answer or it has failed. */
+    val slow = mutableStateListOf<String>()
 
     /** A session is on its way; a second tap, or a sheet opened again, doesn't start another. */
     var starting by mutableStateOf<String?>(null)

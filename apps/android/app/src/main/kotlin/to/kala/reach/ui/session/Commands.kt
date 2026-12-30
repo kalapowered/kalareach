@@ -82,6 +82,7 @@ import kotlinx.coroutines.launch
 import uniffi.kr_core.PaletteEntry
 import uniffi.kr_wire.Does
 import uniffi.kr_wire.PaletteCommand
+import uniffi.kr_wire.SessionKind
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -143,7 +144,7 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
         if (command.isKey) {
             model.scope.launch {
                 try {
-                    model.core.run(ref.machine, ref.session, front, command.id, null)
+                    model.saysIfSlow(ref) { model.core.run(ref.machine, ref.session, front, command.id, null) }
                 } catch (e: Trouble) {
                     model.problem = model.words(e)
                 }
@@ -186,11 +187,15 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
             stopping = false
         }
         model.interrupt(ref)
-        // The agent's own Stop, where it has one: it also holds back a message that waits, which
-        // a bare Esc would let run at once.
-        val own = model.core.palette(ref.machine, ref.session).takeIf { session.isAgent }
-            // Its own and no other: a skill may be called "stop" too.
-            ?.firstOrNull { it.command.id == "${session.app}/stop" }
+        // The Stop of what runs, where it has one: the computer says what became of it, and an
+        // agent's also holds back a message that waits, which a bare Esc would let run at once.
+        // A skill may be called "stop" too, so it goes by the whole name.
+        val own = when {
+            // A shell takes it all the time, and leaves it out of its list for the sake of this button.
+            session.kind == SessionKind.SHELL -> "shell/stop"
+            else -> (if (session.isAgent) "${session.app}/stop" else "screen/stop")
+                .takeIf { id -> model.core.palette(ref.machine, ref.session).any { it.command.id == id } }
+        }
         if (own == null) {
             model.core.press(ref.machine, ref.session, session.front, listOf(if (session.isAgent) "esc" else "ctrl+c"))
             return
@@ -198,7 +203,7 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
         pressed++
         model.scope.launch {
             try {
-                model.saysIfSlow(ref) { model.core.run(ref.machine, ref.session, session.front, own.command.id, null) }
+                model.saysIfSlow(ref) { model.core.run(ref.machine, ref.session, session.front, own, null) }
             } catch (e: Trouble) {
                 model.problem = model.words(e)
             }

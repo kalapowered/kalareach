@@ -79,6 +79,7 @@ import to.kala.reach.ui.terminal.TerminalPane
 import uniffi.kr_core.MachineLink
 import uniffi.kr_wire.Session
 import uniffi.kr_wire.SessionKind
+import uniffi.kr_wire.What
 
 private class OpenSession(val commands: Commands) : ViewModel()
 
@@ -119,7 +120,8 @@ fun SessionScreen(model: AppModel, ref: SessionRef) {
         // A session that was opened from a push may not be in the list yet.
         val missing = session == null && card?.link == MachineLink.Connected && store.loaded
         if (missing || store.ended) {
-            val typed = listOf(store.draft) + store.sending.map { it.text } + model.typedInCards(ref)
+            val held = store.items.mapNotNull { item -> (item.what as? What.Said)?.takeIf { it.held }?.text }
+            val typed = listOf(store.draft) + store.sending.map { it.text } + held + model.typedInCards(ref)
             Ended(model, typed.filter { it.isNotBlank() }.joinToString("\n\n"))
             return@Column
         }
