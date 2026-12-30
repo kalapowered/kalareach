@@ -18,6 +18,9 @@ const WAITS: Duration = Duration::from_millis(1200);
 /// How long a key may take to show. Until then, or until the screen changes, no other key goes in:
 /// two phones would answer two dialogs with what one of them saw.
 const SHOWS: Duration = Duration::from_secs(2);
+/// The rows of a command's screen that fit on a phone's card. One with more holds its buttons back
+/// until the person has scrolled to the top.
+const ROOM: usize = 8;
 
 /// Words of screens where a key buys something or agrees to terms, as they read without spaces. A
 /// phone may only back out of one: what it costs or says is answered in the terminal.
@@ -49,10 +52,15 @@ const BUYS: [&str; 22] = [
     "opencode.ai/go",
 ];
 
-fn buys(rows: &[String]) -> bool {
+/// Those of them that only agree to terms. winget and installers ask that as a plain question of
+/// their own, which names its answers and can be typed in the message box all the same.
+const AGREES: [&str; 3] = ["acceptterms", "consumerterms", "youagreeto"];
+
+/// `plain`: a command asks it, and no agent.
+fn buys(rows: &[String], plain: bool) -> bool {
     let chars = rows.iter().flat_map(|row| row.chars()).filter(|c| !c.is_whitespace());
     let shown: String = chars.flat_map(char::to_lowercase).collect();
-    BUYS.iter().any(|words| shown.contains(words))
+    BUYS.iter().any(|words| shown.contains(words) && !(plain && AGREES.contains(words)))
 }
 
 #[derive(Default)]
@@ -80,6 +88,8 @@ pub struct Offer {
     pub answer: bool,
     /// Part of which picture this is: it goes up when something else has typed.
     pub stamp: u64,
+    /// The row where what asks begins.
+    pub from: usize,
 }
 
 struct Up {
@@ -193,13 +203,14 @@ impl TerminalCard {
             return;
         };
         let since = *self.since.get_or_insert_with(Instant::now);
-        let rows = piece(rows);
         let offer = self.offer.as_ref();
+        let near = offer.map(|offer| near(rows, offer.from));
+        let rows = piece(rows);
         let seen = match offer {
             Some(offer) => of_command(&rows, offer.stamp),
             None => picture(&rows),
         };
-        let back_only = cut || buys(&rows);
+        let back_only = cut || buys(&rows, offer.is_some());
         let shown = |rows: Vec<String>| {
             let text = match headline {
                 "" if back_only => "Answer this one in the terminal.",
@@ -213,6 +224,11 @@ impl TerminalCard {
                 _ if back_only => vec!["esc".to_owned()],
                 Some(offer) => offer.keys.clone(),
                 None => keys(&rows),
+            };
+            // What only the terminal may answer is shown whole.
+            let rows = match near {
+                Some(near) if !back_only => near,
+                _ => rows,
             };
             AskWhat::InTerminal { text: text.to_owned(), keys, rows, seen }
         };
@@ -308,6 +324,12 @@ fn piece(rows: &[String]) -> Vec<String> {
     let end = rows.iter().rposition(|row| !row.trim().is_empty()).map_or(0, |at| at + 1);
     let rows = rows[..end].iter().map(|row| row.trim_end().to_owned());
     rows.skip_while(String::is_empty).collect()
+}
+
+/// The end of the screen, from where what asks begins.
+fn near(rows: &[String], from: usize) -> Vec<String> {
+    let end = rows.iter().rposition(|row| !row.trim().is_empty()).map_or(0, |at| at + 1);
+    piece(&rows[from.min(end.saturating_sub(ROOM))..])
 }
 
 /// Which picture of a command's screen this is. Two of its questions may differ by a number
@@ -410,18 +432,19 @@ mod tests {
 
     #[test]
     fn a_screen_that_sells_or_binds_is_only_backed_out_of() {
-        assert!(buys(&rows(
-            " Fast mode\n Draws from usage  credits at a higher rate.\n esc to cancel"
-        )));
-        assert!(buys(&rows(" Updates to Consumer Terms and Policies\n ❯ Accept terms")));
-        assert!(buys(&rows("  Use this reset?\n› 1. Use reset\n  2. Cancel")));
-        assert!(buys(&rows(
-            "Data shared with this app is subject to the app's terms of\n service"
-        )));
+        let dialog = |screen: &str| buys(&rows(screen), false);
+        assert!(dialog(" Fast mode\n Draws from usage  credits at a higher rate.\n esc to cancel"));
+        assert!(dialog(" Updates to Consumer Terms and Policies\n ❯ Accept terms"));
+        assert!(dialog("  Use this reset?\n› 1. Use reset\n  2. Cancel"));
+        assert!(dialog("Data shared with this app is subject to the app's terms of\n service"));
         // OpenCode 1.19 on a short screen, and what only speaks of its plan.
-        assert!(buys(&rows("   Free limit reached        esc\n\n   Subscribe to OpenCode Go for")));
-        assert!(!buys(&rows("Free usage limit reached. Subscribe to OpenCode Go to keep going")));
-        assert!(!buys(&rows(" Select model\n ❯ 1. Haiku\n enter to confirm")));
+        assert!(dialog("   Free limit reached        esc\n\n   Subscribe to OpenCode Go for"));
+        assert!(!dialog("Free usage limit reached. Subscribe to OpenCode Go to keep going"));
+        assert!(!dialog(" Select model\n ❯ 1. Haiku\n enter to confirm"));
+        // A command's own question may agree to terms, as winget's does, but never buys.
+        let ask = "Do you agree to all the source agreements terms?\n[Y] Yes  [N] No:";
+        assert!(dialog(ask) && !buys(&rows(ask), true));
+        assert!(buys(&rows("Add funds to go on? [y/N]"), true));
     }
 
     #[test]

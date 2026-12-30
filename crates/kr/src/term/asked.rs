@@ -54,6 +54,8 @@ pub struct Asked {
     pub above: bool,
     /// Only a ":" says that it asks, as also a line of output does that waits for something else.
     pub unsure: bool,
+    /// The row where what asks begins, which a card shows at least from.
+    pub from: usize,
 }
 
 pub fn asked(seen: &Seen) -> Option<Asked> {
@@ -85,9 +87,12 @@ fn line(seen: &Seen) -> Option<Asked> {
         .filter(|&first| seen.rows[first..=at].iter().all(|row| !row.trim().is_empty()))
         .map(|first| (first, joined(seen, first, at)))
         .filter(|(_, text)| !lettered(text).is_empty());
-    let (text, question) = match list {
-        Some((first, text)) => (text, Some(asked_over(&seen.rows[..first]))),
-        None => (joined(seen, start, at), None),
+    let (text, question, from) = match list {
+        Some((first, text)) => {
+            let (from, question) = asked_over(&seen.rows[..first]);
+            (text, Some(question), from)
+        }
+        None => (joined(seen, start, at), None, start),
     };
     let text = text.as_str();
     let named = choices(text);
@@ -100,6 +105,7 @@ fn line(seen: &Seen) -> Option<Asked> {
     let enter = |text: &str| Asked {
         text: question.clone().unwrap_or_else(|| headline(text)),
         keys: vec!["enter".to_owned()],
+        from,
         ..Asked::default()
     };
     // The answer is typed and waits for its Enter.
@@ -164,7 +170,7 @@ fn line(seen: &Seen) -> Option<Asked> {
     let mut keys = choices.clone();
     keys.push("enter".to_owned());
     let whole = seen.modes.is_some_and(|modes| modes.lines && modes.echo);
-    Some(Asked { text, keys, typed: choices, enter: whole, above: false, unsure })
+    Some(Asked { text, keys, typed: choices, enter: whole, above: false, unsure, from })
 }
 
 /// The text of the rows of one line.
@@ -180,11 +186,16 @@ fn joined(seen: &Seen, from: usize, to: usize) -> String {
     text.trim().to_owned()
 }
 
-/// The question over a list of answers: the nearest line that ends in "?", else the one right above.
-fn asked_over(above: &[String]) -> String {
-    let near = || above.iter().rev().take(6).take_while(|row| !row.trim().is_empty());
-    let found = near().find(|row| row.trim_end().ends_with('?')).or_else(|| near().next());
-    found.map_or_else(|| "Choose an answer".to_owned(), |row| row.trim().to_owned())
+/// The question over a list of answers and its row: the nearest line that ends in "?", else the one
+/// right above.
+fn asked_over(above: &[String]) -> (usize, String) {
+    let near =
+        || above.iter().enumerate().rev().take(6).take_while(|(_, row)| !row.trim().is_empty());
+    let found = near().find(|(_, row)| row.trim_end().ends_with('?')).or_else(|| near().next());
+    found.map_or_else(
+        || (above.len(), "Choose an answer".to_owned()),
+        |(at, row)| (at, row.trim().to_owned()),
+    )
 }
 
 /// The cursor stands under the line that asks: "Press Enter to continue", or "Go on? (y/n)" with
@@ -195,7 +206,8 @@ fn above(seen: &Seen, at: usize) -> Option<Asked> {
     let previous = row.checked_sub(1).map(|row| seen.rows[row].as_str());
     if presses(text, previous) {
         let keys = vec!["enter".to_owned()];
-        return Some(Asked { text: headline(text), keys, above: true, ..Asked::default() });
+        let text = headline(text);
+        return Some(Asked { text, keys, above: true, from: row, ..Asked::default() });
     }
     let named = choices(text);
     let yes = named.iter().any(|choice| choice.eq_ignore_ascii_case("y") || choice == "yes");
@@ -203,7 +215,7 @@ fn above(seen: &Seen, at: usize) -> Option<Asked> {
     (whole && yes && text.ends_with(['?', ':', ']', ')'])).then(|| {
         let keys = [named.as_slice(), &["enter".to_owned()]].concat();
         let (text, typed) = (headline(text), named);
-        Asked { text, keys, typed, enter: true, above: true, unsure: false }
+        Asked { text, keys, typed, enter: true, above: true, unsure: false, from: row }
     })
 }
 
@@ -407,7 +419,7 @@ fn drawn(seen: &Seen) -> Option<Asked> {
             ([named.clone(), owned(&["enter", "esc"])].concat(), named)
         }
     };
-    Some(Asked { text: headline(rows[at]), keys, typed, ..Asked::default() })
+    Some(Asked { text: headline(rows[at]), keys, typed, from: first + at, ..Asked::default() })
 }
 
 #[cfg(test)]

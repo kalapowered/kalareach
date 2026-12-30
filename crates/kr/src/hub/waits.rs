@@ -158,6 +158,7 @@ impl Waits {
                     enter: asked.enter,
                     answer,
                     stamp: self.stamp,
+                    from: asked.from,
                 };
                 // Another question gets another card, so that a phone hears of it, and only once
                 // it has stood still: it must not appear under a finger.

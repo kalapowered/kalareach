@@ -1398,6 +1398,7 @@ struct Card {
     ask: String,
     text: String,
     keys: Vec<String>,
+    rows: usize,
     seen: u64,
 }
 
@@ -1406,9 +1407,9 @@ impl Shell {
         let cards = self.phone.cards.lock().unwrap();
         let asks = cards.iter().flat_map(|card| &card.asks);
         asks.filter(|ask| ask.session == self.session).find_map(|ask| match &ask.what {
-            AskWhat::InTerminal { text, keys, seen, .. } => {
+            AskWhat::InTerminal { text, keys, rows, seen } => {
                 let (ask, text, keys) = (ask.id.clone(), text.clone(), keys.clone());
-                Some(Card { ask, text, keys, seen: *seen })
+                Some(Card { ask, text, keys, rows: rows.len(), seen: *seen })
             }
             _ => None,
         })
@@ -1445,10 +1446,13 @@ async fn a_question_in_the_line_is_put_in_front_of_the_person() {
     shell.prompt().await;
 
     // A question in a line: the card says it, with what to press, and the session needs the person.
-    let line = r#"bash -c 'read -p "Delete it? [y/N] " a; echo got-$a'"#;
+    // Of a full screen it shows the end only: more wouldn't fit, and a phone would hold its
+    // buttons back.
+    let line = r#"bash -c 'seq 60; read -p "Delete it? [y/N] " a; echo got-$a'"#;
     shell.say(line, Vec::new());
     let card = shell.carded("Delete it? [y/N]").await;
     assert_eq!(card.keys, ["y", "n", "enter"]);
+    assert_eq!(card.rows, 8);
     wait("needs you", || {
         let needs = matches!(shell.now().state, SessionState::NeedsYou { .. });
         (needs && shell.now().line == "Delete it? [y/N]").then_some(())
