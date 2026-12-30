@@ -200,7 +200,6 @@ impl Shell {
             Of::Row(id) if !cx.queued(SHELL_LINES).contains(id) || cx.stops_now() => return,
             Of::Row(id) => cx.waiting(id),
         };
-        let reads = self.reads();
         let was_ready = self.ready;
         let starts = self.run.is_none() && self.marked && self.unrun.is_none();
         if self.run.is_none() && self.marked {
@@ -212,7 +211,7 @@ impl Shell {
             unrun.since = since;
             unrun.typed.push_str(&line.text);
             unrun.typed.push('\n');
-            unrun.more = reads.open(&unrun.typed);
+            unrun.more = self.reads().open(&unrun.typed);
             (self.ready, self.waiting.prompted) = (false, None);
         }
         let mut bytes = keys.to_vec();
