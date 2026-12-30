@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     ) -> Bool {
         // Before the core starts: a notification that opened the app must find somebody listening.
         UNUserNotificationCenter.current().delegate = self
+        Attach.discardAll()
         start()
         watchNetwork()
         return true

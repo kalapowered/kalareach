@@ -45,13 +45,13 @@ struct Composer: View {
         @Bindable var store = store
         VStack(spacing: Space.xs) {
             if let offer = fileOffer { offerRow(offer) }
-            if !store.files.isEmpty { chips }
+            if !store.files.isEmpty || !store.coming.isEmpty { chips }
             HStack(alignment: .bottom, spacing: Space.xs) {
                 addMenu
                 HStack(alignment: .bottom, spacing: Space.xxs) {
                     MessageField(
                         text: $store.draft, cursor: $cursor, focused: $focused, placeholder: placeholder,
-                        mono: !agent, pasted: { Attach.take($0, into: store) })
+                        mono: !agent, pasted: { Attach.take($0, into: store) { model.problem = $0 } })
                     if !twoButtons { sendButton }
                 }
                 .padding(.leading, Space.m)
@@ -86,17 +86,19 @@ struct Composer: View {
         }
         .onChange(of: photos) { _, new in
             guard !new.isEmpty else { return }
-            Attach.take(photos: new, into: store)
+            Attach.take(photos: new, into: store) { model.problem = $0 }
             photos = []
         }
         .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-            if case .success(let urls) = result { Attach.take(files: urls, into: store) }
+            if case .success(let urls) = result { Attach.take(files: urls, into: store) { model.problem = $0 } }
         }
         .fullScreenCover(isPresented: $takingPhoto) {
             CameraPicker { image in
                 if let data = image.jpegData(compressionQuality: 0.9),
                    let url = Attach.picture(data, type: .jpeg, name: "photo") {
                     store.attach(url, name: url.lastPathComponent)
+                } else {
+                    model.problem = Attach.unread
                 }
             }
             .ignoresSafeArea()
@@ -148,6 +150,23 @@ struct Composer: View {
             HStack(spacing: 6) {
                 ForEach(store.files) { file in
                     AttachmentChip(file: file, retry: { store.upload(file.id) }, remove: { store.remove(file.id) })
+                }
+                ForEach(store.coming, id: \.self) { id in
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text("Getting the photo").font(Type.noteStrong)
+                        Button { store.coming.removeAll { $0 == id } } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.inkThird)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("Don't attach the photo")
+                    }
+                    .padding(.leading, Space.s)
+                    .background(Color.fill, in: Capsule())
+                    .fixedSize()
                 }
             }
         }

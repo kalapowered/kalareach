@@ -15,6 +15,20 @@ enum Attach {
         return folder.appending(path: name)
     }
 
+    /// Our copy isn't needed any more. Only one that stands where copies are put goes.
+    static func discard(_ copy: URL) {
+        let folder = copy.deletingLastPathComponent()
+        guard folder.deletingLastPathComponent().lastPathComponent == "attach" else { return }
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    /// Copies that an earlier run of the app left: nothing names them any more.
+    static func discardAll() {
+        try? FileManager.default.removeItem(at: URL.temporaryDirectory.appending(path: "attach"))
+    }
+
+    static let unread = "That couldn't be read, so it isn't attached."
+
     /// A photo goes as a JPEG with nothing in it about where or when it was taken. A screenshot or a
     /// GIF goes as it is.
     static func picture(_ data: Data, type: UTType?, name: String) -> URL? {
@@ -52,13 +66,15 @@ enum Attach {
     }
 
     @MainActor
-    static func take(_ providers: [NSItemProvider], into store: ConversationStore) {
+    static func take(
+        _ providers: [NSItemProvider], into store: ConversationStore, failed: @escaping @MainActor (String) -> Void
+    ) {
         for provider in providers {
             let types = provider.registeredContentTypes
             let type = types.first { $0.conforms(to: .image) } ?? types.first { $0.conforms(to: .data) } ?? .data
             let suggested = provider.suggestedName
             provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { source, _ in
-                guard let source else { return }
+                guard let source else { return onMain { failed(unread) } }
                 let name: String
                 if let suggested, !suggested.isEmpty {
                     name = (suggested as NSString).pathExtension.isEmpty
@@ -70,36 +86,48 @@ enum Attach {
                 if isPhoto(type) {
                     let plain = (name as NSString).deletingPathExtension
                     guard let data = try? Data(contentsOf: source),
-                          let copy = picture(data, type: type, name: plain) else { return }
+                          let copy = picture(data, type: type, name: plain) else { return onMain { failed(unread) } }
                     onMain { store.attach(copy, name: copy.lastPathComponent) }
                     return
                 }
                 let copy = Attach.place(name)
-                guard (try? FileManager.default.copyItem(at: source, to: copy)) != nil else { return }
+                guard (try? FileManager.default.copyItem(at: source, to: copy)) != nil else {
+                    return onMain { failed(unread) }
+                }
                 onMain { store.attach(copy, name: name) }
             }
         }
     }
 
     @MainActor
-    static func take(files: [URL], into store: ConversationStore) {
+    static func take(files: [URL], into store: ConversationStore, failed: (String) -> Void) {
         for file in files {
             let scoped = file.startAccessingSecurityScopedResource()
             defer { if scoped { file.stopAccessingSecurityScopedResource() } }
             let copy = place(file.lastPathComponent)
             if (try? FileManager.default.copyItem(at: file, to: copy)) != nil {
                 store.attach(copy, name: file.lastPathComponent)
+            } else {
+                failed(unread)
             }
         }
     }
 
+    /// A photo may have to come from iCloud first. Until it is in the bar, nothing is sent without it.
     @MainActor
-    static func take(photos: [PhotosPickerItem], into store: ConversationStore) {
+    static func take(
+        photos: [PhotosPickerItem], into store: ConversationStore, failed: @escaping @MainActor (String) -> Void
+    ) {
         for item in photos {
+            let id = UUID()
+            store.coming.append(id)
             Task {
                 let type = item.supportedContentTypes.first
-                guard let data = try? await item.loadTransferable(type: Data.self),
-                      let url = picture(data, type: type, name: "photo") else { return }
+                let data = try? await item.loadTransferable(type: Data.self)
+                // Taken out of the bar while it came.
+                guard store.coming.contains(id) else { return }
+                store.coming.removeAll { $0 == id }
+                guard let data, let url = picture(data, type: type, name: "photo") else { return failed(unread) }
                 store.attach(url, name: url.lastPathComponent)
             }
         }

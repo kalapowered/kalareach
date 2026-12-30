@@ -35,6 +35,8 @@ final class ConversationStore {
     /// What the person is writing. It stays when they leave and come back.
     var draft = ""
     var files: [PendingFile] = []
+    /// Photos that were picked and aren't in the bar yet.
+    var coming: [UUID] = []
     /// Held messages that the person has answered and the computer hasn't yet: here, so that a row
     /// drawn again stays deaf.
     var answeringHeld: Set<String> = []
@@ -161,6 +163,7 @@ final class ConversationStore {
                     machine: ref.machine, session: ref.session, path: file.local.path, name: file.name,
                     progress: relay)
                 set(id, .ready(attachment))
+                Attach.discard(file.local)
             } catch {
                 set(id, .failed(Trouble.words(error)))
             }
@@ -174,6 +177,7 @@ final class ConversationStore {
         guard let file = files.first(where: { $0.id == id }) else { return }
         draft = draft.replacingOccurrences(of: "[\(file.name)]", with: "")
         files.removeAll { $0.id == id }
+        Attach.discard(file.local)
     }
 
     private func set(_ id: UUID, _ state: PendingFile.State) {
@@ -188,7 +192,7 @@ final class ConversationStore {
     // MARK: Saying
 
     var canSend: Bool {
-        !uploading && !namesFailed && (!typed(in: session).isEmpty || files.contains { goes($0, to: session) })
+        !uploading && coming.isEmpty && !namesFailed && (!typed(in: session).isEmpty || files.contains { goes($0, to: session) })
     }
 
     /// Text that names a file which didn't get there waits for it, or for its name to go.
