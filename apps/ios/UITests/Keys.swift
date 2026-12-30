@@ -57,6 +57,22 @@ extension Screens {
         XCTAssertFalse(title.label.contains("typed while away"), "arrows went on after the row turned grey")
     }
 
+    func testPasteKeyLetsGoOfCtrl() {
+        UIPasteboard.general.string = "ls"
+        open("demo")
+        notNow()
+        tap("session-shell")
+        tap("pane-terminal")
+        let ctrl = app.buttons["Control"].firstMatch
+        XCTAssertTrue(ctrl.waitForExistence(timeout: 10))
+        ctrl.tap()
+        XCTAssertEqual(ctrl.value as? String, "on for one key")
+        app.buttons["Paste"].firstMatch.tap()
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow Paste"]
+        if allow.waitForExistence(timeout: 5) { allow.tap() }
+        wait(for: [expectation(for: NSPredicate(format: "value == 'off'"), evaluatedWith: ctrl)], timeout: 10)
+    }
+
     func testDictatedLinesLetGoOfCtrl() {
         open("demo", extra: ["-dictate", "echo one\necho two\n"])
         notNow()
