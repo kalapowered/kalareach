@@ -1601,13 +1601,35 @@ async fn a_sign_out_with_no_phones_says_nothing_of_phones() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn kr_uninstall_takes_the_computer_off_the_account() {
-    const OWNER: &str = "uli@example.com";
+    // Many people stop a program before they remove it.
+    for (owner, before) in [("uli@example.com", None), ("ulla@example.com", Some("stop"))] {
+        let machine = Machine::start();
+        sign_in_machine(&machine, owner);
+        assert_eq!(testing::book().account(owner).devices.len(), 1);
+        if let Some(before) = before {
+            said(&machine, &[before]);
+        }
+        let said = said(&machine, &["uninstall", "--yes"]);
+        assert!(said.starts_with("Signed out.\nKalaReach is removed."), "{said}");
+        assert_eq!(testing::book().account(owner).devices.len(), 0, "{before:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn kr_uninstall_says_so_where_the_computer_stays_on_the_account() {
+    const OWNER: &str = "ugo@example.com";
     let machine = Machine::start();
     sign_in_machine(&machine, OWNER);
-    assert_eq!(testing::book().account(OWNER).devices.len(), 1);
-    let done = machine::kr(&machine.home).args(["uninstall", "--yes"]).output().expect("kr runs");
+    testing::book().account(OWNER).down = true;
+    let said = said(&machine, &["uninstall", "--yes"]);
+    assert!(said.contains("so your phone may still list this computer.\nKalaReach is"), "{said}");
+}
+
+/// What a `kr` command that works prints.
+fn said(machine: &Machine, args: &[&str]) -> String {
+    let done = machine::kr(&machine.home).args(args).output().expect("kr runs");
     assert!(done.status.success(), "{done:?}");
-    assert_eq!(testing::book().account(OWNER).devices.len(), 0);
+    String::from_utf8(done.stdout).expect("text")
 }
 
 /// Runs `kr sign-in` in a terminal and types each answer after its question. Returns the screen up

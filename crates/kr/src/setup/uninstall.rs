@@ -4,11 +4,12 @@
 //! that are open keep running until they are closed.
 
 use super::traces;
-use crate::hub::ToMain;
 use crate::hub::client::Main;
+use crate::hub::{FromMain, ToMain};
 use crate::shell::{self, Shell};
 use crate::update::{self, versions};
 use crate::{hub, link, paths, plugins};
+use kr_wire::Got;
 use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -57,19 +58,39 @@ fn uninstall(args: &[String]) -> ExitCode {
     } else {
         None
     };
-    // Off the account first, or its list keeps this computer for good. Best effort, so that no
-    // uninstall hangs without a network.
-    if _lock.is_some()
-        && let Ok(mut main) = Main::start()
-    {
-        let _ = main.wait_for(Some(Duration::from_secs(10)));
-        let _ = main.ask(&ToMain::SignOut);
+    if _lock.is_some() {
+        leave_account();
     }
     if remove_all() {
         println!("KalaReach is removed. Open terminals keep running until you close them.");
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+/// Off the account first, or its list keeps this computer for good. Best effort, so that no
+/// uninstall hangs without a network.
+fn leave_account() {
+    if !paths::account().exists() {
+        return;
+    }
+    // `kr stop` came before: only the main process can sign out, so it is on for this moment.
+    let on = crate::system::switched_off() && crate::system::switch(true).is_ok();
+    let said = Main::start().ok().and_then(|mut main| {
+        main.wait_for(Some(Duration::from_secs(10))).ok()?;
+        main.ask(&ToMain::SignOut).ok()
+    });
+    if on {
+        let _ = crate::system::switch(false);
+    }
+    match said {
+        Some(FromMain::Got { got: Got::Done }) => println!("Signed out."),
+        // What it says after that is of phones that can still get in, and they can't.
+        Some(FromMain::Got { got: Got::Text { text } }) => {
+            println!("{}", text.lines().next().unwrap_or_default());
+        }
+        _ => println!("Your account may still list this computer. Remove it in the app."),
     }
 }
 
