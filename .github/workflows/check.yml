@@ -154,32 +154,44 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - run: scripts/android-launch.sh apps/android/app/build/outputs/apk/debug/app-debug.apk
 
-  # The plugins, which are a workspace of their own. Those that are code become WebAssembly modules,
-  # one for all systems. They are built twice, in folders of their own and with libraries fetched
-  # anew, and both have to be the same to the byte: so anybody can check what KalaReach downloads.
+  # The plugins, which are a workspace of their own and one day a repository of their own. So they are
+  # checked in a copy of their folder with nothing around it. Those that are code become WebAssembly
+  # modules, one for all systems. They are built twice, in two folders and with libraries fetched anew,
+  # and both have to be the same to the byte: so anybody can check what KalaReach downloads.
   plugins:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # What has passed isn't checked again until something in the folder changes.
+      - id: passed
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/modules
+          key: plugins-${{ hashFiles('plugins/**') }}
+      - if: steps.passed.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with: { workspaces: plugins, cache-on-failure: true }
-      - run: cargo fmt --all --check
-        working-directory: plugins
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-        working-directory: plugins
-      - run: cargo test --workspace --locked --no-fail-fast
-        working-directory: plugins
-      - run: rustup target add wasm32-unknown-unknown
-      - run: plugins/build.sh "$RUNNER_TEMP/modules"
-      - name: Build the same modules from a copy
+      - name: Check the plugins and build their modules
+        if: steps.passed.outputs.cache-hit != 'true'
         run: |
-          mkdir "$RUNNER_TEMP/copy"
-          git archive HEAD plugins rust-toolchain.toml | tar -x -C "$RUNNER_TEMP/copy"
-          CARGO_HOME=$RUNNER_TEMP/cargo "$RUNNER_TEMP/copy/plugins/build.sh" "$RUNNER_TEMP/again"
-          sha256sum "$RUNNER_TEMP"/modules/* "$RUNNER_TEMP"/again/*
+          cp -R plugins "$RUNNER_TEMP/alone"
+          export CARGO_TARGET_DIR=$PWD/plugins/target
+          "$RUNNER_TEMP/alone/check.sh"
+          "$RUNNER_TEMP/alone/build.sh" "$RUNNER_TEMP/modules"
+      - name: Build the same modules again
+        if: steps.passed.outputs.cache-hit != 'true'
+        env: { CARGO_HOME: "${{ runner.temp }}/cargo", CARGO_TARGET_DIR: "${{ runner.temp }}/target" }
+        run: |
+          plugins/build.sh "$RUNNER_TEMP/again"
           diff -r "$RUNNER_TEMP/modules" "$RUNNER_TEMP/again"
+      - if: steps.passed.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/modules
+          key: ${{ steps.passed.outputs.cache-primary-key }}
+      - run: cd "$RUNNER_TEMP/modules" && sha256sum ./*
       # A release compares its own with these.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: plugins, path: "${{ runner.temp }}/modules", if-no-files-found: error }
@@ -212,6 +224,10 @@ jobs:
         with: { persist-credentials: false, fetch-depth: 0 }
       - run: scripts/check-headers.sh
       - run: scripts/check-names.py
+      # The plugins will lie in a repository of their own. What the core needs of them comes out of
+      # their crates, never from a file in their folder.
+      - run: |
+          ! git grep -nE '\.\./plugins["/]' -- 'crates/*.rs' brand apps
       # On main that is everything since the last run that wasn't dropped, which may be several
       # pushes ago. Without one, or after a rewrite, it is the whole history.
       - name: Find the new commits
@@ -257,8 +273,7 @@ jobs:
       - run: git log --all --format=%B | gitleaks stdin --redact --no-banner
       - run: cargo-deny check
       - run: cargo-deny --manifest-path crates/kr-wire/Cargo.toml --config crates/kr-wire/deny.toml check licenses
-      - run: cargo-deny --manifest-path plugins/Cargo.toml --config crates/kr-wire/deny.toml check licenses
-      - run: cargo-deny --manifest-path plugins/Cargo.toml check advisories sources
+      - run: cargo-deny --manifest-path plugins/Cargo.toml check
       - run: actionlint
 
   # People from outside have signed CLA.md. cla.yml asks them and records it.
