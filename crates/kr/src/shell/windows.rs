@@ -89,10 +89,12 @@ pub fn folder(path: &Path) -> io::Result<()> {
 /// rights and is made anew for each version.
 pub fn shims(folder: &Path) -> io::Result<()> {
     let kr = paths::this_kr();
-    let shims = crate::plugins::stand_ins().into_iter();
+    let mut all = Ok(());
     // One that can't be replaced now is no reason to leave the others.
-    let made = shims.map(|name| shim(&kr, &folder.join(format!("{name}.exe"))));
-    made.fold(Ok(()), |all, made| all.and(made))
+    for name in crate::plugins::stand_ins() {
+        all = all.and(shim(&kr, &folder.join(format!("{name}.exe"))));
+    }
+    all
 }
 
 fn shim(kr: &Path, shim: &Path) -> io::Result<()> {
