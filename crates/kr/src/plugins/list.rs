@@ -329,6 +329,21 @@ pub fn pack(from: &Path, out: &Path) -> anyhow::Result<String> {
     Ok(body)
 }
 
+/// Written whole and then put in its place.
+fn keep(file: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    let new = file.with_extension("new");
+    let kept = || {
+        let mut out = std::fs::File::create(&new).map_err(download::disk)?;
+        out.write_all(bytes).map_err(download::disk)?;
+        out.sync_all().map_err(download::disk)?;
+        system::make_private(&new)?;
+        system::replace(&new, file)?;
+        Ok(())
+    };
+    // On a full disk, what there is of it would take the room that the next try needs.
+    kept().inspect_err(|_| drop(std::fs::remove_file(&new)))
+}
+
 /// What the list doesn't name goes, and what a version noted that has gone. An instance that runs has
 /// its own copy in memory.
 fn tidy(list: &List) {
