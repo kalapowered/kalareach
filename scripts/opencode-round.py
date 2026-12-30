@@ -737,7 +737,7 @@ def started_from_phone(r):
         r.chosen = None
     gone(pids)
     # What it had told the model was taken back on the way.
-    records = os.path.join(kr_home, "run", "opencode")
+    records = os.path.join(kr_home, "plugin-files", "opencode")
     left = [name for name in os.listdir(records) if name.endswith(".told")]
     assert not left, left
 
@@ -750,7 +750,7 @@ def killed(r):
     r.say("Reply with exactly one word: KIWI")
     r.wrote("KIWI")
     r.idle()
-    records = os.path.join(kr_home, "run", "opencode")
+    records = os.path.join(kr_home, "plugin-files", "opencode")
     told = lambda: {name for name in os.listdir(records) if name.endswith(".told")}
     left = wait("the note of what it told", told, 10)
     pids = ours()
