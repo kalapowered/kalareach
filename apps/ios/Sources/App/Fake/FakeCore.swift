@@ -136,7 +136,7 @@ final class FakeCore: CoreProtocol, @unchecked Sendable {
 
     func setPushToken(token: PushToken?) async throws {}
     func notifiesFinished() -> Bool { main { $0.whenDone } }
-    func setNotifyFinished(on: Bool) async throws { main { $0.whenDone = on } }
+    func setNotifyFinished(on: Bool) async throws { await MainActor.run { world.whenDone = on } }
 
     // MARK: The account
 
