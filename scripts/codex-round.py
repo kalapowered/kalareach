@@ -594,7 +594,8 @@ def held(r):
     """What waited when the person stopped Codex stays with them: nothing sends it until they
     say so, and then it goes once."""
     before = len(r.items())
-    r.say("Run the command: sleep 60")
+    # Not the same as in stop: Codex would wait for that one, which still runs.
+    r.say("Run the command: sleep 70")
     wait("the command", lambda: r.find("ran", lambda i: i["state"] == "running", before), 60)
     for word in ("MANGO", "PAPAYA"):
         r.say(f"Reply with exactly one word: {word}")
