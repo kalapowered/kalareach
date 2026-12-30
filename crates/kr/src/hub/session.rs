@@ -1006,8 +1006,8 @@ impl Task {
                     .unwrap_or(now),
                 // What `kr open` shows is the person's own doing.
                 interactive: hidden || reads,
-                // Nobody knows any more.
-                read: true,
+                // If its program still does, the next look sees it.
+                read: false,
                 front: resumed.front,
             });
             resume = resumed.over;
