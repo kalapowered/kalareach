@@ -331,7 +331,8 @@ fn what_was_for_one_program_is_no_start_for_the_words_of_the_next() {
 fn a_password_is_only_what_the_phone_typed() {
     for name in ["half-secret", "own-half-secret"] {
         let session = Session::start(name);
-        let script = "echo re''ady\nsleep 1\nstty -echo\nread x\nstty echo\necho got-$x.\n";
+        let script = "echo re''ady\nwhile [ ! -e go ]; do sleep 0.1; done\nstty -echo\nread x\n\
+                      stty echo\necho got-$x.\n";
         std::fs::write(session.folder.join("secret"), script).unwrap();
         let mut desk = session.attach_as("desk", true);
         let mut main = Conn::connect(&session.socket, "test", false).unwrap();
@@ -342,6 +343,7 @@ fn a_password_is_only_what_the_phone_typed() {
             _ => main.type_to(program, b"half").unwrap(),
         }
         desk.until("half");
+        std::fs::write(session.folder.join("go"), "").unwrap();
         // Only while the terminal doesn't show what is typed, so not before it is asked for.
         until("the question", || main.type_unshown(program, b"pw\r").is_ok());
         desk.until("got-pw.");
