@@ -340,7 +340,7 @@ impl Shell {
                 // it may be anything, and a later answer must not overtake it.
                 keep_from(cx, next, MORE);
             } else if let Some(now) = now.filter(|_| same && !taken_back)
-                && let Some(next) = next
+                && let Some(next) = next.clone()
                 && let Some(message) = cx.waiting(&next)
             {
                 // What was sent after an answer is no command for the shell either.
@@ -352,6 +352,11 @@ impl Shell {
                 } else if reader.asks {
                     keep(cx, &next);
                 }
+            } else if offered.reader.asks
+                && let Some(next) = next
+            {
+                // The one that asked has gone.
+                keep_rest(cx, &next);
             }
             return;
         }

@@ -3746,6 +3746,18 @@ async fn a_line_for_a_program_that_is_busy_for_a_moment_is_no_command() {
     let done = shell.done(asks).await;
     assert!(done.output.contains("hi Riley"), "{}", done.output);
     wait("the next command", || work.join("after").exists().then_some(())).await;
+    shell.back().await;
+
+    // Of two that come at once, as from two phones, it reads one and ends. The other was an answer too.
+    let asks = r#"bash -c 'read -p "Name: " x; echo "hello $x"'"#;
+    shell.begin(asks).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    shell.say("Riley", Vec::new());
+    shell.say("touch both", Vec::new());
+    let done = shell.done(asks).await;
+    assert!(done.output.contains("hello Riley"), "{}", done.output);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!work.join("both").exists());
 }
 
 /// sudo and its like take a line at once, whether something behind them reads or not. A shell there
