@@ -172,7 +172,11 @@ fn remove_each() -> bool {
         println!("Delete them there yourself, from '# >>> KalaReach' to '# <<< KalaReach'.");
         clean = false;
     }
-    let made = traces::read();
+    let made = traces::read().unwrap_or_else(|error| {
+        println!("Couldn't read what else KalaReach changed, so it stays: {}.", reason(&error));
+        clean = false;
+        String::new()
+    });
     let root = paths::root();
     let program = paths::program_root();
     if is_ours(&root) {

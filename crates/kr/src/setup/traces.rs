@@ -57,7 +57,12 @@ pub fn note_lines(file: &Path) {
 
 /// The start files that got our lines.
 pub fn with_lines() -> Vec<PathBuf> {
-    read().lines().filter_map(|line| line.strip_prefix(LINES)).map(PathBuf::from).collect()
+    read()
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.strip_prefix(LINES))
+        .map(PathBuf::from)
+        .collect()
 }
 
 /// Writes down which of the missing ones are there now. Outer ones are listed before inner ones.
@@ -105,25 +110,23 @@ fn note_in(file: &Path, what: &str) -> io::Result<()> {
     if said.lines().any(|line| line == what) {
         return Ok(());
     }
-    // The last line of a damaged one can be cut short.
-    if !said.is_empty() && !said.ends_with('\n') {
-        said.push('\n');
-    }
     said.push_str(what);
     said.push('\n');
     system::write_whole(file, said.as_bytes())
 }
 
-pub fn read() -> String {
-    read_from(&file()).unwrap_or_default()
+pub fn read() -> io::Result<String> {
+    read_from(&file())
 }
 
-/// Every line that still reads counts, whatever became of the others.
+/// Every line that still reads counts, whatever became of the others. The last one of a damaged file
+/// can be cut short, and would name another folder.
 fn read_from(file: &Path) -> io::Result<String> {
-    match std::fs::read(file) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
-        said => Ok(String::from_utf8_lossy(&said?).into_owned()),
-    }
+    let said = match std::fs::read(file) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+        said => String::from_utf8_lossy(&said?).into_owned(),
+    };
+    Ok(said.rfind('\n').map_or("", |end| &said[..=end]).to_owned())
 }
 
 /// Takes back what `said` lists. A folder that the person has put something in stays.
@@ -175,7 +178,7 @@ mod tests {
         note_in(&file, "path").expect("noted");
         let said = read_from(&file).expect("read");
         let lines: Vec<&str> = said.lines().collect();
-        assert_eq!((lines[0], lines[2], lines[3]), ("linger", "/home/sam/.co", "path"));
+        assert_eq!((lines.len(), lines[0], lines[2]), (3, "linger", "path"));
         std::fs::remove_dir_all(&folder).expect("removed");
     }
 }
