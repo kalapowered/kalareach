@@ -563,12 +563,22 @@ def command(item):
     return item["what"].get("detail") or item["what"]["title"]
 
 
+def only_this(r, ask):
+    """What the desk still draws of a question that is answered is no card of its own."""
+    until = time.time() + 1.5
+    while time.time() < until:
+        others = [one for one in r.asks() if one["id"] != ask["id"]]
+        check(not others, f"another card: {others}")
+        time.sleep(0.01)
+
+
 def allow(r):
     ask = r.ask_for(f"Run exactly this with {TOOL}: {touch('allowed.txt')}")
     check(touch("allowed.txt") in ask["what"]["detail"], ask["what"])
     check(r.state() == "needs_you", f"needs you, not {r.state()}")
     got = r.answer(ask, **{"is": "allow"})
     check(got["got"] == "done", f"allow: {got}")
+    only_this(r, ask)
     r.wait("file", lambda: r.exists("allowed.txt"), 20)
     r.finished()
     ran = [i["what"] for i in r.items() if i["what"]["is"] == "ran" and "allowed" in command(i)]
@@ -579,6 +589,7 @@ def deny(r):
     ask = r.ask_for(f"Run exactly this with {TOOL}: {touch('denied.txt')}")
     got = r.answer(ask, **{"is": "deny"})
     check(got["got"] == "done", f"deny: {got}")
+    only_this(r, ask)
     r.finished()
     time.sleep(1)
     check(not r.exists("denied.txt"), "denied.txt must not exist")
@@ -1033,6 +1044,8 @@ def attach(r):
     mine = [i["what"] for i in r.items() if i["what"]["is"] == "said" and i["place"] > mark]
     check(mine and "[Image" not in mine[0]["text"], f"my message: {mine}")
     check([f["name"] for f in mine[0].get("files", [])] == ["a red square.png"], f"its file: {mine}")
+    cards = [i["what"] for i in r.items() if i["what"]["is"] == "file" and i["place"] > mark]
+    check(not cards, f"a card for what I sent myself: {cards}")
 
 
 def restart(r):

@@ -2665,6 +2665,24 @@ fn the_cards_of_a_turn_stand_above_the_message_that_waited() {
     assert_eq!(shown(), wanted);
 }
 
+/// Claude Code links each picture that the person attached, in a folder of its own.
+#[test]
+fn a_picture_that_the_person_gave_gets_no_card_of_claudes() {
+    let script = r#"until [ -f 1.png ]; do sleep 0.1; done
+printf '\033]8;;file://%s\033\\[Image #1]\033]8;;\033\\\n' "$PWD/1.png"
+touch linked; read -r line"#;
+    let (claude, _main) =
+        StandIn::run("linked", script, &[asked("u1", "What is in this picture?")]);
+    claude.until_shown("the message is shown", "What is in this picture?");
+    let work = PathBuf::from(claude.home.work());
+    std::fs::write(work.join("1.png"), "x").unwrap();
+    until("it links the picture", || work.join("linked").exists());
+    // Longer than a look at the file takes.
+    std::thread::sleep(Duration::from_secs(1));
+    let kinds: Vec<Value> = claude.shown().iter().map(|item| item["what"]["is"].clone()).collect();
+    assert_eq!(kinds, ["said"]);
+}
+
 /// A conversation of weeks that is opened again has so many items that the plugin asks for more at
 /// once than for anything else.
 #[test]

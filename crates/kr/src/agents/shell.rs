@@ -21,7 +21,7 @@ use crate::plugins;
 use crate::shell::kr_in;
 use crate::shells::{self, Marks};
 use crate::system;
-use crate::term::{Mark, Marked, Place, View, key_bytes};
+use crate::term::{Gift, Mark, Marked, Place, View, key_bytes};
 use data_encoding::BASE64;
 use kr_wire::{Got, PaletteCommand, SessionKind, What, Why};
 use serde::{Deserialize, Serialize};
@@ -303,7 +303,9 @@ impl Shell {
                     continue;
                 }
                 Mark::Gave(gift) => {
-                    if self.run.is_some() {
+                    // An agent also links what the person gave it. Its plugin tells of what it made.
+                    let linked = self.agent && matches!(gift, Gift::Path(_));
+                    if self.run.is_some() && !linked {
                         self.files.give(cx, marked.at, gift);
                     }
                     continue;
