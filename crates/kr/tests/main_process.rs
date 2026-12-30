@@ -1471,6 +1471,10 @@ fn a_conversation_goes_on_after_a_restart_of_the_computer() {
             let entry = home.list()["sessions"][0].clone();
             entry["agent"]["opens"] == "--resume conversation" && entry["had_window"] == windowed
         });
+        claude.write(&[asked("u2", "\n  Now another\nin the same folder")]);
+        until("its last message is too", || {
+            home.list()["sessions"][0]["agent"]["said"] == "Now another"
+        });
         drop(main);
         drop(window);
         home.holder(&claude.id).close().unwrap();
@@ -1491,7 +1495,7 @@ fn a_conversation_goes_on_after_a_restart_of_the_computer() {
             let session = session();
             let first = session["commands"][0].clone();
             (!windowed || session["id"] == "window")
-                && session["detail"] == "Claude Code stopped"
+                && session["detail"] == "Claude Code stopped: Now another"
                 && first["name"] == "Continue in Claude Code"
         };
         until("it is there", || !windowed || session()["id"] == "window");
@@ -1500,7 +1504,7 @@ fn a_conversation_goes_on_after_a_restart_of_the_computer() {
         let id = session()["id"].as_str().unwrap().to_owned();
         home.type_into(&id, &format!("printf '\\033]133;A;aid={id}\\007'\r"));
         until("it is offered", || offered() && status(home).len() == 1);
-        assert_eq!(session()["line"], "Claude Code stopped");
+        assert_eq!(session()["line"], session()["detail"]);
         // Nobody has used it, and an update comes.
         std::thread::sleep(Duration::from_secs(4));
         assert!(offered(), "{}", session());

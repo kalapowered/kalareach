@@ -401,7 +401,11 @@ impl Cx {
     /// the agent's own words go in.
     pub fn took(&self, id: &str) -> bool {
         let session = &self.session;
-        self.hub.talk(session, |talk| talk.took(session, id, now())) == Some(true)
+        let took = self.hub.talk(session, |talk| talk.took(session, id, now())) == Some(true);
+        if took {
+            self.hub.list.notify_one();
+        }
+        took
     }
 
     /// "Delete" on a held message, which needs no agent.

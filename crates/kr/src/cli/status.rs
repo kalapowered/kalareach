@@ -238,7 +238,7 @@ fn row(listed: &Listed, home: &str, now: u64) -> [String; 4] {
         listed.number.to_string(),
         out::fit(&name(session), 24),
         out::fit(&out::folder(&clean(&session.folder), home), 32),
-        out::fit(&doing(session, now), 64),
+        out::fit(&doing(session, now), DOING),
     ]
 }
 
@@ -247,6 +247,9 @@ fn at_the_prompt(session: &Session) -> bool {
     session.app.as_deref() == Some("shell")
         && !matches!(session.state, SessionState::Working { .. })
 }
+
+/// How much room there is for what a session does.
+const DOING: usize = 64;
 
 /// What a session does, in words.
 fn doing(session: &Session, now: u64) -> String {
@@ -262,7 +265,9 @@ fn doing(session: &Session, now: u64) -> String {
     }
     match session.state {
         SessionState::Idle if !line.is_empty() => {
-            format!("{line} {}", ago(session.active, now))
+            // The line can be long, and somebody's own words. When it was stays to be seen.
+            let ago = format!(" ({})", ago(session.active, now));
+            out::fit(&line, DOING - ago.chars().count()) + &ago
         }
         SessionState::Idle if agent => "ready".to_owned(),
         SessionState::Idle if at_the_prompt(session) => {

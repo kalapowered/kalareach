@@ -340,6 +340,17 @@ impl Talk {
         })
     }
 
+    /// The first words of the last message that was sent.
+    pub fn last_said(&self) -> Option<&str> {
+        self.items.iter().rev().find_map(|item| match &item.what {
+            What::Said { text, queued: false, held: false, .. } => {
+                let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+                Some(&line[..line.floor_char_boundary(200)])
+            }
+            _ => None,
+        })
+    }
+
     pub fn item(&self, id: &str) -> Option<&Item> {
         self.items.iter().rev().find(|item| item.id == id)
     }
@@ -511,6 +522,7 @@ mod tests {
         message(&mut talk, "kr-1");
         message(&mut talk, "kr-2");
         assert_eq!(talk.queued("a"), ["kr-1", "kr-2"]);
+        assert_eq!(talk.last_said(), None, "none of them was sent");
         assert!(talk.queued("b").is_empty());
         assert!(talk.claim("s", "kr-1", "a").is_err(), "nothing holds it yet");
         talk.hold("s", "kr-1");
@@ -527,6 +539,7 @@ mod tests {
         // The agent takes the first one, and may say so twice: nothing is left to send.
         assert!(talk.took("s", "kr-1", 5).0);
         assert!(talk.took("s", "kr-1", 6).0);
+        assert_eq!(talk.last_said(), Some("kr-1"));
         assert_eq!(row(&talk, "kr-1"), Some((false, false)));
         assert!(talk.queued("a").is_empty());
         assert!(!talk.took("s", "kr-3", 7).0);

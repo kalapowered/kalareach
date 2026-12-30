@@ -243,7 +243,8 @@ impl Live {
         self.info.detail = if at_the_prompt { self.ran.clone() } else { String::new() };
         let stopped = self.agent.as_ref().filter(|agent| agent.stopped && !agent.passed);
         if let Some(agent) = stopped.filter(|_| at_the_prompt) {
-            self.info.detail = format!("{} stopped", agent.name);
+            let colon = if agent.said.is_empty() { "" } else { ": " };
+            self.info.detail = format!("{} stopped{colon}{}", agent.name, agent.said);
             // Where the iPhone's list looks.
             self.info.line.clone_from(&self.info.detail);
         }
@@ -693,7 +694,12 @@ impl Hub {
                 restored: live.restored,
                 unused: live.unused,
                 start: false,
-                agent: live.agent.clone(),
+                agent: live.agent.clone().map(|mut agent| {
+                    if !agent.stopped {
+                        agent.said = live.talk.last_said().unwrap_or_default().to_owned();
+                    }
+                    agent
+                }),
             })
             .collect();
         for entry in &open {
@@ -1035,6 +1041,9 @@ impl Hub {
             // What it said once stays where it was said.
             let known = live.talk.item(&item.id).and_then(|known| known.from.clone());
             item.from = known.or_else(|| Some(live.info.folder.clone()));
+        }
+        if live.agent.is_some() && matches!(item.what, What::Said { queued: false, .. }) {
+            self.list.notify_one();
         }
         let event = live.talk.put(session, item);
         live.dirty = true;

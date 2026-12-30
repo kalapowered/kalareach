@@ -61,6 +61,9 @@ pub struct Agent {
     pub typed: String,
     /// It opens the conversation only here.
     pub folder: String,
+    /// How the last message to it began, which tells two in one folder apart. The conversation
+    /// itself doesn't outlast a restart. Filled in as the list is written.
+    pub said: String,
     /// The computer restarted, and it hasn't been opened since.
     pub stopped: bool,
     /// But something else was run.
