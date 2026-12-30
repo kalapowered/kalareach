@@ -183,11 +183,16 @@ class ConversationStore(
     private fun take(event: ConversationEvent) {
         when (event) {
             is ConversationEvent.Items -> {
+                // Earlier ones, loaded because the person reads back, are nothing new. Nor is what was
+                // here before the app was left, which comes again when it is back.
+                val first = items.firstOrNull()?.place
+                val held = if (event.fresh) items.associateBy { it.id } else emptyMap()
+                val new = first == null || event.items.any { (event.fresh || it.place >= first) && held[it.id] != it }
                 merge(event.items, event.fresh)
                 older = event.older
                 loaded = true
                 loadingOlder = false
-                changes++
+                if (new) changes++
             }
             is ConversationEvent.Outbox -> {
                 if (event.sending.size > sending.size) changes++
