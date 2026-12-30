@@ -47,26 +47,44 @@ concurrency:
 
 permissions:
   contents: read
-
-# As in `check`, or its cache would not fit.
-env:
-  CARGO_PROFILE_DEV_DEBUG: "0"
+  # To find what an earlier run built.
+  actions: read
 
 jobs:
-  iphone-tests:
-    # An Intel Mac, as in `check`: GitHub often has no other to give.
-    runs-on: macos-26-intel
-    timeout-minutes: 60
+  commit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.find.outputs.sha }}
+      built: ${{ steps.find.outputs.built }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false, fetch-depth: 0 }
-      - name: Go to the commit
-        if: inputs.commit != ''
+      - id: find
         env:
-          COMMIT: ${{ inputs.commit }}
+          COMMIT: ${{ inputs.commit || github.sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git checkout --detach "$COMMIT"
-          git merge-base --is-ancestor HEAD origin/main || { echo "::error::This commit is not on main."; exit 1; }
+          sha=$(git rev-parse --verify "$COMMIT^{commit}")
+          git merge-base --is-ancestor "$sha" origin/main || { echo "::error::This commit is not on main."; exit 1; }
+          built=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=built-$sha" \
+              --jq '[.artifacts[] | select(.expired | not)] | length > 0')
+          echo "sha=$sha" >>"$GITHUB_OUTPUT"
+          echo "built=$built" >>"$GITHUB_OUTPUT"
+
+  # Once for each commit: the runs after the first take what it built.
+  build:
+    needs: commit
+    if: needs.commit.outputs.built == 'false'
+    # An Intel Mac, as in `check`: GitHub often has no other to give.
+    runs-on: macos-26-intel
+    timeout-minutes: 40
+    # As in `check`, or its cache would not fit.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, ref: "${{ needs.commit.outputs.sha }}" }
       - run: for _ in 1 2 3 4 5; do rustup toolchain install && exit 0; sleep 30; done; rustup toolchain install
         shell: bash
       # The app's crates as `check` built them, only read here. kr is built in a folder of its own,
@@ -74,13 +92,31 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with: { shared-key: iphone-build, save-if: false }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: { workspaces: . -> target/kr, cache-on-failure: true }
+        with: { shared-key: iphone-tests, workspaces: . -> target/kr }
       - run: rustup target add x86_64-apple-ios
-      - name: Build kr, the app and its tests
-        run: |
+      - run: |
           cargo build --locked -p kr --target-dir target/kr &
-          scripts/ios-build.sh "$RUNNER_TEMP/derived" build-for-testing
+          scripts/ios-build.sh "$PWD/target/ios" build-for-testing
           wait $!
+      # In a tar file, because an artifact forgets which files can be run.
+      - run: |
+          tar -czf built.tar.gz target/kr/debug/kr target/ios/Build/Products/*.xctestrun \
+              target/ios/Build/Products/Debug-iphonesimulator/*.app*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "built-${{ needs.commit.outputs.sha }}", path: built.tar.gz, retention-days: 1, compression-level: 0 }
+
+  test:
+    needs: [commit, build]
+    if: ${{ !cancelled() && needs.commit.result == 'success' && needs.build.result != 'failure' }}
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, ref: "${{ needs.commit.outputs.sha }}" }
+      - env:
+          BUILT: built-${{ needs.commit.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download -R "$GITHUB_REPOSITORY" -n "$BUILT" && tar -xzf built.tar.gz
       # The account's shell, as on a person's Mac.
       - run: sudo chsh -s /bin/zsh "$USER"
       - name: Run the tests
@@ -89,7 +125,7 @@ jobs:
           KR_DEVICE: ${{ inputs.device }}
           KR_TEXT: ${{ inputs.text }}
           KR_LOOK: ${{ inputs.look }}
-        run: apps/ios/scripts/ui-test.py target/kr/debug/kr "$RUNNER_TEMP/derived" "$RUNNER_TEMP/results" "$TESTS"
+        run: apps/ios/scripts/ui-test.py target/kr/debug/kr target/ios "$RUNNER_TEMP/results" "$TESTS"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: results, path: "${{ runner.temp }}/results", retention-days: 3 }
