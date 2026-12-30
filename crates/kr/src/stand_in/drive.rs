@@ -627,7 +627,7 @@ impl Drive<'_> {
         match address.parse::<SocketAddr>() {
             Ok(address) if address.ip().is_loopback() => {
                 // The words that the proxy puts in are for this server only.
-                let look = move || crate::system::ports_of(pid).contains(&address.port());
+                let look = move || crate::system::answers_at(pid, address);
                 if !tokio::task::spawn_blocking(look).await.unwrap_or_default() {
                     return refused("the server doesn't listen there");
                 }
