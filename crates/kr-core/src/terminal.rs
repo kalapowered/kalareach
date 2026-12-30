@@ -92,6 +92,13 @@ enum Ask {
     Stop,
 }
 
+/// Whether a line reads as a question for a password or another secret, so that an app takes what is
+/// typed next for one also where the computer can't say so: on Windows, and behind ssh.
+#[uniffi::export]
+pub fn asks_secret(line: String) -> bool {
+    kr_vt::asks_secret(&line)
+}
+
 /// A session's terminal on this phone. Input waits here while the phone is offline, and nothing is
 /// typed twice.
 #[derive(uniffi::Object)]

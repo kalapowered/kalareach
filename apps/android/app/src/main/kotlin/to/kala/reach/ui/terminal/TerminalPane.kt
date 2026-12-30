@@ -96,6 +96,7 @@ import to.kala.reach.ui.session.Commands
 import uniffi.kr_core.MachineLink
 import uniffi.kr_core.RemoteTerminal
 import uniffi.kr_core.TerminalScreen
+import uniffi.kr_core.asksSecret
 import uniffi.kr_core.safePaste
 import uniffi.kr_wire.Session
 import uniffi.kr_wire.SessionKind
@@ -291,10 +292,14 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
                         delay(400)
                     }
                 }
+                // The computer can't say that a password is asked for on Windows or behind ssh, so
+                // the line with the cursor is read too, before anything is typed there.
+                val asked = Cursor.screens(emulator).map { Cursor.line(emulator) }.distinctUntilChanged()
+                    .map(::asksSecret).distinctUntilChanged()
                 // Ctrl or Alt held in the key row is for one letter, typed as it is. A password is
                 // never composed: the word would stand on the screen, and the keyboard may keep it.
-                combine(words, snapshotFlow { (mods.bits != 0) to hidden }) { builds, (held, unshown) ->
-                    builds && !unshown && !(held && composer.getComposedText().isEmpty())
+                combine(words, asked, snapshotFlow { (mods.bits != 0) to hidden }) { builds, asks, (held, unshown) ->
+                    builds && !asks && !unshown && !(held && composer.getComposedText().isEmpty())
                 }.collect { wanted -> if (wanted != composer.isComposeModeActive) composer.toggleComposeMode() }
             }
         }

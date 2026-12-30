@@ -5,6 +5,7 @@
 //! any one of them.
 
 use crate::system::Modes;
+use kr_vt::{names_secret, words};
 
 /// How far above the end of the screen a drawn question is looked for.
 const ABOVE: usize = 24;
@@ -19,21 +20,6 @@ const ASKS_WHICH: [&str; 9] =
     ["what", "which", "who", "whom", "whose", "where", "when", "why", "how"];
 /// How a program says that it waits for a key and nothing else.
 const PRESS: [&str; 3] = [" press enter ", " press return ", " press any key "];
-/// What names a secret, which nobody is asked to send as a message.
-const SECRETS: [&str; 12] = [
-    " password ",
-    " passphrase ",
-    " pass phrase ",
-    " passcode ",
-    " pin ",
-    " otp ",
-    " token ",
-    " secret ",
-    " api key ",
-    " access key ",
-    " private key ",
-    " verification code ",
-];
 /// The names of keys, which are pressed and never typed out.
 const KEYS: [&str; 8] = ["esc", "enter", "up", "down", "left", "right", "tab", "space"];
 
@@ -243,14 +229,6 @@ fn headline(text: &str) -> String {
     text.trim_end().to_owned()
 }
 
-/// The words of a text, in lower case, with one space before and after each.
-fn words(text: &str) -> String {
-    let lower = text.to_lowercase();
-    let words: Vec<&str> =
-        lower.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).collect();
-    format!(" {} ", words.join(" "))
-}
-
 fn presses(text: &str, previous: Option<&str>) -> bool {
     let text = words(text);
     // One of several lines that each start by naming a key is a list of keys, not a wait.
@@ -258,11 +236,6 @@ fn presses(text: &str, previous: Option<&str>) -> bool {
         // What a key would only interrupt goes on by itself and waits for nobody.
         && !text.contains(" to interrupt ")
         && !previous.is_some_and(|previous| words(previous).starts_with(" press "))
-}
-
-fn names_secret(text: &str) -> bool {
-    let text = words(text);
-    SECRETS.iter().any(|secret| text.contains(secret))
 }
 
 /// Whether the question asks for one of several: "Your choice?", "Pick a number?".

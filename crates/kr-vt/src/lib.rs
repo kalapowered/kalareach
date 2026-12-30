@@ -5,6 +5,8 @@
 
 mod cut;
 mod query;
+mod secret;
 
 pub use cut::{Control, Cutter, LONGEST, Piece};
 pub use query::{asks, command_number, whole};
+pub use secret::{asks_secret, names_secret, words};
