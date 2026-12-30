@@ -272,11 +272,12 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
             Modifier.fillMaxWidth().testTag("say"),
             placeholder = { Text(stringResource(R.string.tell_instead_hint)) },
         )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Row(Modifier.fillMaxWidth().watched(still), horizontalArrangement = Arrangement.End) {
             TextAction(stringResource(R.string.cancel), { work.say = null })
             // The words stay until they have arrived.
             TextAction(
-                stringResource(R.string.send), { model.answer(open, Answer.Deny(text.trim())) },
+                stringResource(R.string.send),
+                { if (still.counts()) model.answer(open, Answer.Deny(text.trim())) },
                 enabled = text.isNotBlank() && answering?.state != Answering.State.Sending,
             )
         }
@@ -365,6 +366,8 @@ private fun Questions(model: AppModel, open: OpenAsk, questions: List<Question>,
     val work = remember(open.id) { model.work(open.id) }
     val picked = work.picked
     val typed = work.typed
+    // What was picked before may stand here already when the card comes up.
+    val still = remember(open.id) { Still() }
     val answering = model.answering[open.id]
     // Where the one question is the headline above, its choices need the air that its words would give.
     val bare = questions.size == 1 && !(compact && !headline(questions.single().text))
@@ -431,12 +434,14 @@ private fun Questions(model: AppModel, open: OpenAsk, questions: List<Question>,
                 else -> R.string.choose_answer
             }),
         {
-            val replies = questions.map { q ->
-                QuestionReply(q.id, q.choices.map { it.id }.filter { it in picked[q.id].orEmpty() }, typed[q.id]?.trim()?.ifEmpty { null })
+            if (still.counts()) {
+                val replies = questions.map { q ->
+                    QuestionReply(q.id, q.choices.map { it.id }.filter { it in picked[q.id].orEmpty() }, typed[q.id]?.trim()?.ifEmpty { null })
+                }
+                model.answer(open, Answer.Replies(replies))
             }
-            model.answer(open, Answer.Replies(replies))
         },
-        Modifier.fillMaxWidth().padding(top = Space.xs).testTag("send-answer"),
+        Modifier.fillMaxWidth().padding(top = Space.xs).watched(still).testTag("send-answer"),
         enabled = complete && answering?.state != Answering.State.Sending && !done,
         height = if (compact) 48.dp else 54.dp,
     )
