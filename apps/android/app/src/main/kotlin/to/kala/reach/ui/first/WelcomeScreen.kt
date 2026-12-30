@@ -112,7 +112,7 @@ fun WelcomeScreen(model: AppModel) {
                 KalaButton(
                     stringResource(R.string.scan_code),
                     { model.go(Go.Pair(scan = true)) },
-                    Modifier.fillMaxWidth().widthIn(max = 520.dp),
+                    Modifier.widthIn(max = 520.dp).fillMaxWidth(),
                     icon = Icons.Rounded.QrCodeScanner,
                 )
                 TextAction(stringResource(R.string.type_the_code), { model.go(Go.Pair(scan = false)) })
