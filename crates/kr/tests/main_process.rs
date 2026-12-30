@@ -1641,11 +1641,12 @@ fn a_new_main_process_knows_whether_claude_code_works() {
     let script = r#"
         rule=$(printf '\342\224\200%.0s' $(seq 40))
         prompt() {
-            printf '\033[2J\033[H%s\r\n\342\235\257\r\n%s\r\n' "$rule" "$rule"
-            printf '  \342\217\270 manual mode on \302\267 %s\r\n' "$1"
+            printf '\033[2J\033[H%s\r\n\342\235\257 %s\r\n%s\r\n' "$rule" "$2" "$rule"
+            printf '  \342\217\270 manual mode on%b\r\n' "$1"
         }
-        prompt 'esc to interrupt'; read -r line
-        prompt '? for shortcuts'; read -r line
+        prompt ' \302\267 esc to interrupt'; read -r line
+        prompt '' 'and then'; read -r line
+        prompt ' \302\267 ? for shortcuts'; read -r line
     "#;
     let (claude, main) = StandIn::run("works", script, &[asked("u1", "Write a long text")]);
     let hook = |name: &str| {
@@ -1659,6 +1660,17 @@ fn a_new_main_process_knows_whether_claude_code_works() {
     main.stop();
     let main = Main::start(&claude.home);
     until("it still works", || claude.works() == (true, true));
+
+    // With a half line of the desk's in its prompt, it doesn't say there that it works.
+    claude.home.type_into(&claude.id, "\r");
+    main.stop();
+    let main = Main::start(&claude.home);
+    until("it works behind a half line", || claude.works() == (true, true));
+    let looks = Instant::now();
+    while looks.elapsed() < Duration::from_secs(4) {
+        assert_eq!(claude.works(), (true, true), "a half line stands in the prompt");
+        std::thread::sleep(Duration::from_millis(100));
+    }
 
     // It has answered, and somebody's own hook takes its time.
     let mut answer = wrote("a1", "That was it");

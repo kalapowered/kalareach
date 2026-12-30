@@ -970,7 +970,7 @@ impl Follow {
         let in_view = screen::mode(&rows).is_some() && screen::panel(&rows).is_none();
         let works = match self.status() {
             Some(false) => false,
-            _ if in_view => say::turns(&rows),
+            _ if in_view => self.runs(),
             status => begun.is_some() || status == Some(true) && self.reading.turn,
         };
         let left = self.taking.as_ref().map_or(0, |taking| taking.left);
@@ -986,8 +986,12 @@ impl Follow {
     }
 
     /// Whether it says below its prompt that a turn runs. A subagent in the background is none.
+    /// With a half line in the prompt it doesn't say so, and only what it writes down tells.
     pub(super) fn runs(&self) -> bool {
-        say::turns(&self.screen.rows())
+        let rows = self.screen.rows();
+        let draft = screen::prompt(&rows).is_some_and(|held| !say::empty(&held));
+        let asked = self.reading.turn && !self.reading.answered;
+        say::turns(&rows) || draft && asked && self.status() == Some(true)
     }
 
     /// Stop is done.
