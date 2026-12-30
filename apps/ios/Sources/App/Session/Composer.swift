@@ -11,6 +11,8 @@ struct Composer: View {
     let session: Session?
     /// False while the program is still starting: what is sent then would answer its first question.
     let ready: Bool
+    /// The program's screen isn't there to be seen, so nothing is sent to it.
+    let waiting: Bool
     @Binding var focused: Bool
 
     @Environment(AppModel.self) private var model
@@ -27,6 +29,7 @@ struct Composer: View {
     private var placeholder: String {
         guard let session else { return "Message" }
         if session.isAgent { return "Message \(session.displayName)" }
+        if waiting { return "Waiting for the screen" }
         // While a program has the screen or a command runs, what is typed goes to it.
         if let screen = store.screen {
             return "Type into \(screen.title.isEmpty ? session.displayName : screen.title)"

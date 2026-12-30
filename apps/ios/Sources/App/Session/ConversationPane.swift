@@ -21,6 +21,8 @@ struct ConversationPane: View {
     @State private var arrowHeld = false
     /// Counts what the person did that moves a full-screen program's cursor.
     @State private var acted = 0
+    /// A program's screen has stayed empty for so long that empty is what it shows.
+    @State private var stayedEmpty = false
     @Environment(\.verticalSizeClass) private var tall
     /// How high the pane is, which is what limits the card above the bar.
     @State private var height: CGFloat = 0
@@ -64,6 +66,25 @@ struct ConversationPane: View {
         .onChange(of: store.sending.count) { old, new in if new > old { acted += 1 } }
         .onChange(of: commands?.pressed) { _, _ in acted += 1 }
         .onChange(of: visible) { _, visible in if !visible { typing = false } }
+        .task(id: drawingNothing) {
+            stayedEmpty = false
+            guard drawingNothing != nil else { return }
+            try? await Task.sleep(for: .seconds(10))
+            stayedEmpty = !Task.isCancelled
+        }
+    }
+
+    /// The number of the program whose screen has nothing on it yet, on a computer that is reached.
+    private var drawingNothing: UInt64? {
+        guard let session, session.kind == .screen, store.link == .connected else { return nil }
+        let drawn = store.screen.map { $0.cursor != nil || $0.rows.contains { !$0.allSatisfy(\.isWhitespace) } }
+        return drawn == true ? nil : session.front
+    }
+
+    /// A program has the screen and the phone has no picture of it, or an old one: what is typed or
+    /// confirmed now would go to something that nobody can see.
+    private var unseen: Bool {
+        session?.kind == .screen && (store.link != .connected || drawingNothing != nil && !stayedEmpty)
     }
 
     private var working: Bool {
@@ -79,13 +100,18 @@ struct ConversationPane: View {
     }
 
     /// Under a full-screen program the arrows are keys of their own, and while a file is being edited
-    /// a pull turns the pages, so the row of commands leaves both out.
-    private var keysElsewhere: Set<String> {
-        guard store.screen != nil, let commands else { return [] }
+    /// a pull turns the pages, so the row of commands leaves both out. It leaves Enter out too while
+    /// that would confirm something that nobody can see.
+    private var leftOut: Set<String> {
+        guard let commands else { return [] }
+        var keys: [String] = []
+        if store.screen != nil {
+            let editing = commands.entries.contains { $0.command.id.hasSuffix("/save") }
+            keys = ["up", "down", "left", "right"] + (editing ? ["page-up", "page-down"] : [])
+        }
+        if unseen { keys.append("enter") }
         let ids = commands.shown.map(\.command.id)
-        let editing = commands.entries.contains { $0.command.id.hasSuffix("/save") }
-        let elsewhere = ["up", "down", "left", "right"] + (editing ? ["page-up", "page-down"] : [])
-        return Set(ids.filter { id in elsewhere.contains { id.hasSuffix("/\($0)") } })
+        return Set(ids.filter { id in keys.contains { id.hasSuffix("/\($0)") } })
     }
 
     /// Goes at once, without the pause that a command has.
@@ -97,7 +123,7 @@ struct ConversationPane: View {
     }
 
     private var bottom: some View {
-        let offered = showsStarts ? Set(commands?.starts.map(\.id) ?? []) : keysElsewhere
+        let offered = showsStarts ? Set(commands?.starts.map(\.id) ?? []) : leftOut
         // While something is typed on a low screen, the program's text needs the room.
         let cramped = store.screen != nil && typing && tall == .compact
         let cards = model.cards(for: store.ref)
@@ -148,7 +174,8 @@ struct ConversationPane: View {
             if let question = session?.password {
                 PasswordBar(store: store, question: question, typing: $typing).id(question)
             } else {
-                Composer(store: store, session: session, ready: model.awaitedName(store.ref) == nil, focused: $typing)
+                let ready = model.awaitedName(store.ref) == nil && !unseen
+                Composer(store: store, session: session, ready: ready, waiting: unseen, focused: $typing)
             }
         }
         .padding(.top, Space.xxs)
