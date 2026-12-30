@@ -48,8 +48,10 @@ use tokio::runtime::Handle;
 use tokio::sync::{Notify, OwnedMutexGuard, mpsc, watch};
 use tokio::time::{Instant, sleep, timeout};
 
-/// How often it is looked whether a process is still there.
+/// How often it is looked whether a process is still there: first after something else came to the
+/// front, as a shell may show its prompt before the last program is quite gone, and in the long run.
 const LOOK: Duration = Duration::from_millis(500);
+const CALM: Duration = Duration::from_secs(4);
 /// An instance has five seconds for what is left when its process has ended.
 const LEFT: Duration = Duration::from_millis(5500);
 /// An instance that holds more bytes than this starts anew when it can, but not more often than so.
@@ -400,11 +402,15 @@ impl Follower {
 
     /// Ends the instance once its process has ended or the session is over.
     async fn watch(self: Arc<Self>) {
+        let mut look = LOOK;
         while self.is_there() {
             self.gives_back();
             // What a phone can show changes with its app, which nobody tells.
             self.cx.hub.plugins.phones(&self.cx.session);
-            let _ = timeout(LOOK, self.stirred.notified()).await;
+            look = match timeout(look, self.stirred.notified()).await {
+                Ok(()) => LOOK,
+                Err(_) => (look * 2).min(CALM),
+            };
         }
         lock(&self.cx.hub.plugins.all).retain(|one| !Arc::ptr_eq(one, &self));
         let instance = lock(&self.instance).take();
