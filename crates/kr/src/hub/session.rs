@@ -255,10 +255,10 @@ impl Cx {
         self.screens.belongs_to(of);
     }
 
-    /// The first word of the command line that runs now.
+    /// The first program that the command line names that runs now.
     pub(super) fn typed_word(&self) -> Option<String> {
         let word =
-            |live: &mut super::Live| live.command.split_whitespace().next().map(str::to_owned);
+            |live: &mut super::Live| live.starts.split_whitespace().next().map(str::to_owned);
         self.hub.live(&self.session, word).flatten()
     }
 

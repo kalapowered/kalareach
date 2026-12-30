@@ -8,6 +8,7 @@ use super::typing::Job;
 use super::{Follower, process, talk};
 use crate::agents::{self, made};
 use crate::hub::session::now;
+use crate::shells::{self, Shell};
 use crate::system;
 use kr_engine::Asked;
 use kr_plugin_api::{Error, Made, Reopens, Reply, Want};
@@ -141,9 +142,13 @@ impl Follower {
     fn reopens(&self, with: Option<Reopens>) {
         let Some(with) = with else { return self.cx.nothing_to_open() };
         let shell = system::process(self.shell).map(|shell| shell.name).unwrap_or_default();
-        let quote = agents::quoter(&shell);
-        let word = |word: &String| if agents::plain(word) { word.clone() } else { quote(word) };
-        let words: Vec<String> = with.args.iter().map(word).collect();
+        let shell = Shell::reading(&shell);
+        let word = |word: &String| match shells::plain(word) {
+            true => Some(word.clone()),
+            false => shell.quote(word),
+        };
+        let words: Option<Vec<String>> = with.args.iter().map(word).collect();
+        let Some(words) = words else { return self.cx.nothing_to_open() };
         let folder = Some(with.folder.as_str()).filter(|folder| !folder.is_empty());
         self.cx.goes_on_in(folder, &self.module.id, &with.name, &words.join(" "));
     }
