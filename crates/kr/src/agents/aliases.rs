@@ -3,12 +3,13 @@
 //! The person's own shortcuts: the aliases that their shell knows, how often their history says
 //! they use each, and the buttons for them.
 
-use crate::agents::button;
+use crate::agents::{button, claude, codex, opencode};
 use crate::plugins;
 use crate::{paths, system};
 use kr_wire::{InstalledApp, PaletteCommand};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::ffi::OsString;
 
 /// More than anybody picks from. People with a big shell set-up have some two hundred.
 const MOST: usize = 300;
@@ -55,25 +56,31 @@ pub struct Alias {
 }
 
 impl Alias {
-    /// It starts this agent, and has neither words for it nor a conversation of its own. One that
-    /// is cut short may have more.
+    /// It starts this agent, and a conversation can be opened with it: it says nothing to the agent
+    /// and picks no conversation of its own. One that is cut short may have more.
     pub fn only_starts(&self, app: &str) -> bool {
-        let own = ["-c", "--continue", "-r", "--resume", "resume", "-w", "--worktree", "-s"];
-        let more = |word: &str| {
-            own.iter().any(|own| word.split('=').next() == Some(*own))
-                || word.contains(['"', '\'', ';', '&', '|', '…'])
-        };
-        let mut words = self.means.split_whitespace();
-        if words.clone().any(more) {
+        // More than one command, or words that only a shell takes apart.
+        if self.means.contains(['"', '\'', ';', '&', '|', '…']) {
             return false;
         }
         let name = |word: &str| word.rsplit('/').next().unwrap_or_default().to_owned();
-        let agent = |word: &str| !word.contains('=') && name(word).contains(app);
-        let program = words.find(|word| agent(word));
+        let mut words = self.means.split_whitespace();
+        let agent = |word: &&str| !word.contains('=') && name(word).contains(app);
+        let Some(program) = words.find(agent) else { return false };
+        let mut words: Vec<&str> = words.collect();
         // `claude review` says something to it, and `claude-wrapper run` doesn't.
-        program.is_some_and(|program| {
-            name(program) != app || words.next().is_none_or(|word| word.starts_with('-'))
-        })
+        let wrapped = name(program) != app;
+        if wrapped {
+            let own = words.iter().take_while(|word| !word.starts_with(['-', '/'])).count();
+            words.drain(..own);
+        }
+        let told = || words.iter().map(OsString::from).collect::<Vec<_>>();
+        match app {
+            "claude" => claude::args::only_settings(&words, wrapped),
+            "codex" => codex::args::only_settings(&told()),
+            "opencode" => opencode::args::only_settings(&told()),
+            _ => words.is_empty(),
+        }
     }
 }
 
@@ -308,30 +315,58 @@ mod tests {
 
     #[test]
     fn an_alias_that_only_starts_an_agent_is_told_apart() {
-        let only_starts = |means: &str| {
+        let only_starts = |app: &str, means: &str| {
             let alias = Alias { name: "c".into(), means: means.into(), uses: 0, agent: true };
-            alias.only_starts("claude")
+            alias.only_starts(app)
         };
-        for starts in [
-            "claude",
-            "claude --model haiku --permission-mode manual",
-            "env -u ANTHROPIC_API_KEY claude-wrapper run --dangerously-skip-permissions",
-            "/opt/bin/claude --verbose",
+        for (app, starts) in [
+            ("claude", "claude"),
+            ("claude", "claude --model haiku --permission-mode manual"),
+            ("claude", "claude --add-dir ../a ../b --effort=high --debug --verbose"),
+            (
+                "claude",
+                "env -u ANTHROPIC_API_KEY claude-wrapper run --dangerously-skip-permissions",
+            ),
+            ("claude", "claude-wrapper run --account work --model opus"),
+            ("claude", "/opt/bin/claude --verbose"),
+            ("codex", "codex -c model_reasoning_effort=high -m gpt --search"),
+            ("codex", "codex-wrapper run --cd /w"),
+            ("opencode", "opencode --model a/b --auto"),
         ] {
-            assert!(only_starts(starts), "{starts}");
+            assert!(only_starts(app, starts), "{starts}");
         }
-        for more in [
-            "claude review",
-            "claude --resume",
-            "claude --resume=abc",
-            "claude \"fix the tests\"",
-            "claude; clear",
-            "cd ~/shop && claude",
-            "claude --append-system-prompt-file a/very/long/path…",
-            "codex",
-            "c2",
+        for (app, more) in [
+            ("claude", "claude review"),
+            ("claude", "claude --resume"),
+            ("claude", "claude --resume=abc"),
+            ("claude", "claude \"fix the tests\""),
+            ("claude", "claude --permission-mode plan /review"),
+            ("claude", "claude --dangerously-skip-permissions review"),
+            ("claude", "claude-wrapper run /review"),
+            ("claude", "claude-wrapper run --dangerously-skip-permissions /review"),
+            ("claude", "claude --debug --continue"),
+            ("claude", "claude -- review"),
+            ("claude", "claude; clear"),
+            ("claude", "cd ~/shop && claude"),
+            ("claude", "claude --append-system-prompt-file a/very/long/path…"),
+            ("claude", "codex"),
+            ("claude", "c2"),
+            ("codex", "codex resume --last"),
+            ("codex", "codex -m gpt fork"),
+            ("codex", "codex --search agents"),
+            ("codex", "codex --search review"),
+            ("codex", "codex --worktree"),
+            // An old conversation keeps its permissions, and Codex takes no others from us.
+            ("codex", "codex --yolo"),
+            ("codex", "codex -c sandbox_mode=read-only"),
+            ("opencode", "opencode -s ses_1"),
+            ("opencode", "opencode --fork"),
+            ("opencode", "opencode -p fix"),
+            ("opencode", "opencode --auto mini"),
+            ("opencode", "opencode mini"),
+            ("opencode", "opencode sub"),
         ] {
-            assert!(!only_starts(more), "{more}");
+            assert!(!only_starts(app, more), "{more}");
         }
     }
 

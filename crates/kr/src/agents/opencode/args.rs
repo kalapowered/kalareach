@@ -85,6 +85,16 @@ pub fn plan(args: &[OsString]) -> Option<Plan> {
     Some(plan)
 }
 
+/// Whether these words only set something, so that `-s` and a conversation can follow them.
+pub fn only_settings(words: &[OsString]) -> bool {
+    let whole = |plan: Plan| {
+        plan.folder.is_none()
+            && plan.first == plan.again
+            && plan.first.first().is_none_or(|first| first != "mini")
+    };
+    plan(words).is_some_and(whole)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

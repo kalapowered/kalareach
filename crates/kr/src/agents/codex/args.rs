@@ -255,6 +255,14 @@ pub fn plan(args: &[OsString]) -> Option<Plan> {
     Some(plan)
 }
 
+/// Whether these words only set something, so that `resume` and a conversation can follow them and
+/// we can still stand in.
+pub fn only_settings(words: &[OsString]) -> bool {
+    let says_nothing = plan(words).is_some_and(|plan| plan.screen == plan.options);
+    let resumes = [words, &["resume".into(), "conversation".into()]].concat();
+    says_nothing && plan(&resumes).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
