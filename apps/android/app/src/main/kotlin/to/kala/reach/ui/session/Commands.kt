@@ -170,7 +170,23 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
             stopping = false
         }
         model.interrupt(ref)
-        model.core.press(ref.machine, ref.session, session.front, listOf(if (session.isAgent) "esc" else "ctrl+c"))
+        // The agent's own Stop, where it has one: it also holds back a message that waits, which
+        // a bare Esc would let run at once.
+        val own = model.core.palette(ref.machine, ref.session).takeIf { session.isAgent }
+            // Its own and no other: a skill may be called "stop" too.
+            ?.firstOrNull { it.command.id == "${session.app}/stop" }
+        if (own == null) {
+            model.core.press(ref.machine, ref.session, session.front, listOf(if (session.isAgent) "esc" else "ctrl+c"))
+            return
+        }
+        pressed++
+        model.scope.launch {
+            try {
+                model.core.run(ref.machine, ref.session, session.front, own.command.id, null)
+            } catch (e: Trouble) {
+                model.problem = model.words(e)
+            }
+        }
     }
 
     fun pin(command: PaletteCommand, pinned: Boolean) {
