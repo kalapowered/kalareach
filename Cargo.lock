@@ -1991,21 +1991,15 @@ dependencies = [
  "data-encoding",
  "flate2",
  "futures-util",
- "kr-bash",
  "kr-brand",
- "kr-cmd",
  "kr-core",
  "kr-engine",
- "kr-fish",
  "kr-hold",
  "kr-net",
  "kr-plugin-api",
  "kr-plugins",
- "kr-powershell",
- "kr-sh",
  "kr-vt",
  "kr-wire",
- "kr-zsh",
  "libc",
  "netdev",
  "qrcodegen",
@@ -2153,6 +2147,15 @@ dependencies = [
 [[package]]
 name = "kr-plugins"
 version = "0.1.0"
+dependencies = [
+ "kr-bash",
+ "kr-cmd",
+ "kr-fish",
+ "kr-plugin",
+ "kr-powershell",
+ "kr-sh",
+ "kr-zsh",
+]
 
 [[package]]
 name = "kr-powershell"

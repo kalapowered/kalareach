@@ -9,6 +9,7 @@
 // The other tests use the rest of it.
 #[allow(dead_code)]
 mod machine;
+mod plugin;
 mod port;
 
 use kr_core::*;
