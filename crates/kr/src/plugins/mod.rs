@@ -30,7 +30,8 @@ pub use known::is_parent;
 pub use known::is_picker;
 pub use known::{
     Script, around, called, command_name, drawn_by, for_shell, in_package, is_pager, is_shell, led,
-    led_to, named_after_agent, panes_of, script_of, shows, slow, stays, waits,
+    led_to, named_after_agent, panes_of, runs_shell, script_of, shows, slow, started_as, stays,
+    waits,
 };
 pub use module::Module;
 

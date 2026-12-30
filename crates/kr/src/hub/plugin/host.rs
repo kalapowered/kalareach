@@ -5,9 +5,10 @@
 
 use super::{Follower, lock, wants};
 use crate::link::files_folder;
-use crate::plugins::module;
-use crate::{really, stand_in, system};
-use kr_engine::{Asked, Down, Instance, Level, May};
+use crate::plugins::{self, module};
+use crate::{paths, stand_in, system};
+use kr_engine::{Asked, Down, Instance, Level, Limits, May};
+use kr_plugin_api::manifest::Where;
 use kr_plugin_api::{Event, On, Program, Role, Start, Want};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -113,7 +114,7 @@ impl Follower {
             known: known.unwrap_or_default(),
             waits: self.waits(),
             drawn: self.drawn,
-            away: false,
+            away: self.drawn && plugins::terminal_of(&self.process.name) == Some(Where::Away),
             parcel,
         };
         self.tells_all();
@@ -187,11 +188,7 @@ fn own_program(follower: &Follower) -> Option<kr_engine::Program> {
         let path = stand_in::real_program(&rules.command)?;
         return Some(kr_engine::Program { path, before: Vec::new(), lines });
     }
-    let path = PathBuf::from(&process.path);
-    let name = path.file_stem()?.to_string_lossy().into_owned();
-    let commands = &follower.module.manifest.program.commands;
-    // Something else runs it, which is told the script first: `node codex.js`.
-    let script = process.args.get(1).filter(|_| !commands.contains(&name) && name == "node");
-    let before = script.map(OsString::from).into_iter().collect();
-    Some(kr_engine::Program { path, before, lines })
+    let before = plugins::started_as(&process.path, &process.args, &follower.module.id)?;
+    let before = before.iter().map(OsString::from).collect();
+    Some(kr_engine::Program { path: PathBuf::from(&process.path), before, lines })
 }

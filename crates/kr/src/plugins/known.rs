@@ -215,6 +215,19 @@ pub fn led_to(program: &Program) -> Option<String> {
     for_command(&name).filter(|one| !one.program.agent && !one.program.leads).map(|_| name)
 }
 
+/// What stands in front of a program's own arguments: nothing if this file is the program itself, and
+/// for `node --no-warnings codex.js` all that Node needs to run it. None if neither can be told, so
+/// that it isn't started again as something else.
+pub fn started_as<'a>(path: &str, args: &'a [String], id: &str) -> Option<&'a [String]> {
+    let is_it = |one: Option<Arc<Plugin>>| one.is_some_and(|one| one.id == id);
+    let exe = command_name(path);
+    if is_it(for_command(exe)) || is_it(in_package(path, exe)) {
+        return Some(&[]);
+    }
+    let rest = args.get(1..)?;
+    rest.get(..=script_of(exe, rest)?.at?)
+}
+
 /// What a program does that runs scripts, with these arguments.
 pub struct Script {
     pub plugin: Arc<Plugin>,
@@ -308,6 +321,27 @@ mod tests {
             "sudo opencode",
         ] {
             assert!(!shows(&program(line)), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_program_starts_again_as_it_was_started() {
+        let as_codex = |path: &str, args: &str| {
+            let args: Vec<String> = args.split(' ').map(str::to_owned).collect();
+            started_as(path, &args, "codex").map(|before| before.join(" "))
+        };
+        for (path, args, before) in [
+            ("/x/bin/codex", "codex resume", Some("")),
+            (
+                "/usr/bin/node",
+                "node /x/@openai/codex/bin/codex.js",
+                Some("/x/@openai/codex/bin/codex.js"),
+            ),
+            ("/usr/bin/node", "node --no-warnings codex.js resume", Some("--no-warnings codex.js")),
+            ("/usr/bin/node", "node -r ./hook.js codex.js", Some("-r ./hook.js codex.js")),
+            ("/usr/bin/git", "git commit", None),
+        ] {
+            assert_eq!(as_codex(path, args).as_deref(), before, "{args}");
         }
     }
 
