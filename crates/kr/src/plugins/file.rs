@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! One plugin file, `<id>.toml`: what KalaReach knows about one program. `docs/plugins.md` says
-//! what each line means. It is data only: nothing in it runs but what a button types.
+//! One plugin file, `<id>.toml`: what KalaReach knows about one program. `docs/plugins.md` in
+//! kalareach-plugins says what each line means. It is data only: nothing in it runs but what a button
+//! types.
 
 use super::keys;
 use super::old::Old;
