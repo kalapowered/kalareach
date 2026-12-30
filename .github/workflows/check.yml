@@ -29,9 +29,9 @@ concurrency:
 jobs:
   # Lint and test are apart, so that neither waits for the other. On Linux and the Mac the tests are
   # too much for one job, and the files in the crates' `tests` folders are shared out by the first
-  # letter of their name. The main process's are the slowest and have a job of their own, with the
-  # account's. On the Mac, the slowest here, those of the phones run with the unit tests, and the
-  # rest is another job. With the iPhone app that makes five Macs, all that GitHub gives us at once.
+  # letter of their name, so that each job gets about a third of the time: the main process's with
+  # the account's, the conversations' with the core's, and all others with the unit tests. With the
+  # iPhone app that makes five Macs, all that GitHub gives us at once.
   rust:
     name: ${{ matrix.do }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -43,15 +43,16 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-24.04, do: lint }
-          - { os: ubuntu-24.04, do: test, tests: "--lib --bins --test '[!am]*'" }
+          - { os: ubuntu-24.04, do: test, tests: "--lib --bins --test '[!acm]*'" }
+          - { os: ubuntu-24.04, do: integration-tests, tests: "--test 'c*'" }
           - { os: ubuntu-24.04, do: main-process-tests, tests: "--test '[am]*'" }
           - { os: windows-2025, do: lint }
           - { os: windows-2025, do: test }
           # The Intel Mac: releases are built for both kinds, and jobs for the other kind waited
           # up to a quarter of an hour for a runner and were then dropped.
           - { os: macos-26-intel, do: lint }
-          - { os: macos-26-intel, do: test, tests: "--lib --bins --test 'p*'" }
-          - { os: macos-26-intel, do: integration-tests, tests: "--test '[!amp]*'" }
+          - { os: macos-26-intel, do: test, tests: "--lib --bins --test '[!acm]*'" }
+          - { os: macos-26-intel, do: integration-tests, tests: "--test 'c*'" }
           - { os: macos-26-intel, do: main-process-tests, tests: "--test '[am]*'" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
