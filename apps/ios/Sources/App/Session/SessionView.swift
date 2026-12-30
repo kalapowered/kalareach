@@ -171,6 +171,8 @@ private struct SessionHeader: View {
         }
         .padding(.leading, 6)
         .padding(.trailing, Space.s)
+        // On an iPad the window's own buttons stand in this corner, where they would cover Back.
+        .containerCornerOffset(.leading, sizeToFit: true)
         .frame(minHeight: 52)
         .background(Color.ground)
         .hairline(.bottom)
