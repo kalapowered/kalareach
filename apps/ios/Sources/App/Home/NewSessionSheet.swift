@@ -37,6 +37,8 @@ struct NewSessionSheet: View {
                         if card.link.isConnected {
                             folderList(card)
                             apps(card)
+                            // With large text the band below would leave this list no room.
+                            if type.isAccessibilitySize, card.machine.canShowWindows { windowToggle(card) }
                         } else {
                             QuietLine(text: "\(card.machine.name) isn't answering right now.")
                         }
@@ -248,7 +250,9 @@ struct NewSessionSheet: View {
                 Text(failure).font(Type.noteStrong).foregroundStyle(.danger).multilineTextAlignment(.center)
             }
             // Above the button, where it is in sight however long the list of programs is.
-            if let card, card.link.isConnected, card.machine.canShowWindows { windowToggle(card) }
+            if !type.isAccessibilitySize, let card, card.link.isConnected, card.machine.canShowWindows {
+                windowToggle(card)
+            }
             Button(action: start) {
                 if starting {
                     HStack(spacing: Space.xs) {

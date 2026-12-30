@@ -196,6 +196,7 @@ struct RowStyle: ButtonStyle {
 private struct MachineHeader: View {
     let card: MachineCard
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
         HStack(spacing: Space.s) {
@@ -207,7 +208,8 @@ private struct MachineHeader: View {
                         Text(card.machine.name)
                             .font(Type.machineName)
                             .foregroundStyle(card.asleep ? Color.inkThird : Color.ink)
-                            .lineLimit(2)
+                            .lineLimit(type.isAccessibilitySize ? 4 : 2)
+                            .fixedSize(horizontal: false, vertical: true)
                         Image(systemName: "chevron.right")
                             .font(.footnote.weight(.semibold))
                             .foregroundStyle(.inkThird)

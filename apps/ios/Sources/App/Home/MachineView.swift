@@ -158,8 +158,15 @@ struct MachineView: View {
             VStack(spacing: Space.xs) {
                 ProblemLine()
                 if card.link.isConnected {
-                    Button("New session on \(card.machine.name)") {
+                    Button {
                         model.newSession = NewSessionRequest(machine: machine)
+                    } label: {
+                        // With a long name or large text the button would fill the screen, and the
+                        // page already says which computer this is.
+                        ViewThatFits(in: .horizontal) {
+                            Text("New session on \(card.machine.name)").fixedSize()
+                            Text("New session")
+                        }
                     }
                     .buttonStyle(.primary)
                     .padding(.horizontal, Space.page)

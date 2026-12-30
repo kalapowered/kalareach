@@ -42,7 +42,10 @@ struct SessionRow: View {
 
     @ViewBuilder
     private func title(now: Date) -> some View {
-        let name = Text(session.displayName).font(Type.name).foregroundStyle(.ink).lineLimit(2)
+        // The name takes the lines it needs: a list row would else hold it to one with large text.
+        let name = Text(session.displayName).font(Type.name).foregroundStyle(.ink)
+            .lineLimit(type.isAccessibilitySize ? 3 : 2)
+            .fixedSize(horizontal: false, vertical: true)
         let place = Text(folder).font(Type.monoSmall).foregroundStyle(.inkThird).lineLimit(1).truncationMode(.head)
         let state = Text(needs ? "Needs you" : session.stateWords(now: now))
             .font(needs ? Type.secondStrong : Type.second)
@@ -123,7 +126,9 @@ struct SessionRow: View {
     }
 
     private func second(_ text: String) -> some View {
-        Text(text).font(Type.second).foregroundStyle(.inkSecond).lineLimit(type.isAccessibilitySize ? 3 : 1)
+        // How long it has waited stands at the end of the line, so large text gives it a second one.
+        Text(text).font(Type.second).foregroundStyle(.inkSecond)
+            .lineLimit(type.isAccessibilitySize ? 3 : type > .large ? 2 : 1)
     }
 
     private var lastWords: String {
