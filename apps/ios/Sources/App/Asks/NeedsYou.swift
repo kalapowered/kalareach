@@ -107,7 +107,7 @@ private struct NeedsYouView: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .onAppear { advance() }
-        .onChange(of: model.openAsks.map(\.id)) { _, _ in check() }
+        .onChange(of: model.waitingAsks.map(\.id)) { _, _ in check() }
         .onChange(of: model.answering) { _, _ in check() }
         // Swiped away: the same as "Not now" for all of them.
         .onDisappear {
@@ -175,7 +175,7 @@ private struct NeedsYouView: View {
 
     private func check() {
         guard let shown, faster == nil else { return }
-        if model.openAsks.contains(where: { $0.id == shown.id }) { return }
+        if model.waitingAsks.contains(where: { $0.id == shown.id }) { return }
         switch model.answering[shown.id]?.state {
         case .sending, .done: return
         default: break

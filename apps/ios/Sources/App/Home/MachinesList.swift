@@ -150,8 +150,8 @@ struct MachinesList: View {
 
     /// "1 needs you, 2 working", or nothing.
     private var summary: String? {
-        let waiting = Set(model.openAsks.map(\.ref))
-        let needs = model.machines.filter(\.live).flatMap { card in
+        let waiting = Set(model.waitingAsks.map(\.ref))
+        let needs = model.machines.filter(\.link.isConnected).flatMap { card in
             card.sessions.filter {
                 $0.signal == .needsYou || waiting.contains(SessionRef(machine: card.machine.id, session: $0.id))
             }

@@ -157,7 +157,7 @@ final class AppModel {
     /// Every ask that waits, the one that has waited longest first, those answered "Not now" last.
     var openAsks: [OpenAsk] {
         let later = Set(later)
-        return machines.filter(\.live).flatMap { card in
+        return machines.filter { !$0.gone }.flatMap { card in
             card.asks.filter { !withdrawn.contains(OpenAsk.key(card.machine.id, $0.id)) }.map { ask in
                 OpenAsk(machine: card.machine, session: card.sessions.first { $0.id == ask.session }, ask: ask)
             }
@@ -168,9 +168,15 @@ final class AppModel {
         }
     }
 
+    /// Those that can be answered now, which are the ones that count. One of a computer that is
+    /// offline stays in its session.
+    var waitingAsks: [OpenAsk] {
+        openAsks.filter { card($0.machine.id)?.link.isConnected == true }
+    }
+
     /// The asks that should come up by themselves.
     var asksToShow: [OpenAsk] {
-        openAsks.filter { !putAside.contains($0.id) }
+        waitingAsks.filter { !putAside.contains($0.id) }
     }
 
     func putAside(_ ask: String) { putAside.insert(ask) }
