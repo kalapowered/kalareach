@@ -278,6 +278,16 @@ private struct PermissionAnswer: View {
     private var busy: Bool { answering?.state == .sending || answering?.state == .done }
 
     var body: some View {
+        content
+            .onAppear {
+                telling = model.drafts[open.mark]?.telling ?? false
+                say = model.drafts[open.mark]?.say ?? ""
+            }
+            .onChange(of: telling) { _, new in model.drafts[open.mark, default: AnswerDraft()].telling = new }
+            .onChange(of: say) { _, new in model.drafts[open.mark, default: AnswerDraft()].say = new }
+    }
+
+    private var content: some View {
         VStack(spacing: Space.xs) {
             if telling {
                 TextField("What should \(open.ask.appName) do instead?", text: $say, axis: .vertical)
@@ -390,6 +400,19 @@ private struct QuestionAnswer: View {
     private var busy: Bool { answering?.state == .sending || answering?.state == .done }
 
     var body: some View {
+        content
+            .onAppear {
+                picked = model.drafts[open.mark]?.picked ?? [:]
+                typed = model.drafts[open.mark]?.typed ?? [:]
+            }
+            .onChange(of: picked) { _, new in model.drafts[open.mark, default: AnswerDraft()].picked = new }
+            .onChange(of: typed) { _, new in
+                let secret = Set(questions.filter(\.secret).map(\.id))
+                model.drafts[open.mark, default: AnswerDraft()].typed = new.filter { !secret.contains($0.key) }
+            }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: Space.m) {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.m) {

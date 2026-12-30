@@ -239,7 +239,8 @@ private struct SessionCard: View {
         Capped(limit: limit) {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.xs) {
-                    AskCard(open: open, openTerminal: openTerminal)
+                    // One card for each ask: what was chosen for one must not stand on the next.
+                    AskCard(open: open, openTerminal: openTerminal).id(open.mark)
                     if others > 0 {
                         Text(others == 1 ? "1 more after this" : "\(others) more after this")
                             .font(Type.note)

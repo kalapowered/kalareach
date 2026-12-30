@@ -70,6 +70,8 @@ final class AppModel {
     var withdrawn: Set<String> = []
     /// Answers on their way, or confirmed a moment ago.
     var answering: [String: Answering] = [:]
+    /// By the ask's `mark`.
+    @ObservationIgnored var drafts: [String: AnswerDraft] = [:]
     /// How each ask that ended did so, so that a screen showing it can say who was faster.
     private(set) var ended: [String: AskOver] = [:]
     /// The session on screen, whose asks show in its conversation already.

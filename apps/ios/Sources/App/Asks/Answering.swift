@@ -20,6 +20,16 @@ struct Answering: Equatable {
     var allows: Bool
 }
 
+/// What is half written on an ask's card. A card comes and goes with its screen, its sheet and its
+/// computer, and this stays until the app is closed. A secret is not kept here.
+struct AnswerDraft {
+    var picked: [String: Set<String>] = [:]
+    var typed: [String: String] = [:]
+    /// "Tell it what to do instead" is open, and its words.
+    var telling = false
+    var say = ""
+}
+
 extension AppModel {
     func answer(_ open: OpenAsk, with answer: Answer) {
         let allows: Bool
