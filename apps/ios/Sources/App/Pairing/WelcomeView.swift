@@ -25,10 +25,13 @@ struct WelcomeView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
-                // A quarter of the screen at most, so both steps and both buttons are in view.
+                // A quarter of the screen at most, so both steps and both buttons are in view, and less on a
+                // phone of 5.8 inches, where the steps below need the room.
                 DoorScene()
                     .frame(maxWidth: 402)
-                    .containerRelativeFrame(.vertical) { height, _ in min(244, height * 0.25) }
+                    .containerRelativeFrame(.vertical) { height, _ in
+                        min(244, height * 0.25, max(96, height - 456))
+                    }
                 Text("\(Text(Brand.wordStart).foregroundStyle(Color.ink))\(Text(Brand.wordEnd).foregroundStyle(Color.sage))")
                     .font(.custom(Brand.wordmarkFont, size: 36, relativeTo: .largeTitle))
                     .accessibilityLabel(Brand.name)
