@@ -39,7 +39,28 @@ pub fn launch(module: &Arc<Module>, args: Vec<OsString>) -> ExitCode {
     let packages = packages.into_iter().filter(|package| !package.ends_with('/')).collect();
     let wraps = Wraps { name: rules.command.clone(), packages };
     let given = args.clone();
-    super::launch(wraps, &args, |_| Some(()), |place, ()| stand_in(place, module, rules, given))
+    // On Linux its server may wait for ever for a place to watch files with.
+    let blind = !rules.unwatched.is_empty() && !super::sys::can_watch_files();
+    if blind {
+        for (name, value) in &rules.unwatched {
+            // SAFETY: no other thread runs yet.
+            unsafe { std::env::set_var(name, value) };
+        }
+    }
+    super::launch(
+        wraps,
+        &args,
+        |_| Some(()),
+        |place, ()| {
+            if blind {
+                tracing::warn!(
+                    "no inotify instance is left, so {} watches no files",
+                    rules.command
+                );
+            }
+            stand_in(place, module, rules, given)
+        },
+    )
 }
 
 /// The reason, when the program has to run plainly.

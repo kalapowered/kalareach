@@ -106,6 +106,11 @@ pub fn plain(name: &str, mut program: std::process::Command, args: &[OsString]) 
     }
 }
 
+/// It has no limit here.
+pub fn can_watch_files() -> bool {
+    true
+}
+
 /// A folder that only this person can read.
 pub fn private_folder(folder: &Path) -> io::Result<()> {
     std::fs::create_dir_all(folder)?;

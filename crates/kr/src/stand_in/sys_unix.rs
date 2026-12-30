@@ -57,6 +57,23 @@ pub fn plain(name: &str, mut program: std::process::Command, args: &[OsString]) 
     ExitCode::from(126)
 }
 
+/// Whether the person still has room to watch files. One place is for a library that watches, and
+/// one for the runtime around it.
+pub fn can_watch_files() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: plain calls, and what they gave is closed again at once.
+        let tried = [(); 2].map(|()| unsafe { libc::inotify_init1(libc::IN_CLOEXEC) });
+        for place in tried.into_iter().filter(|&place| place >= 0) {
+            // SAFETY: it was just made here.
+            unsafe { libc::close(place) };
+        }
+        tried.iter().all(|&place| place >= 0)
+    }
+    #[cfg(not(target_os = "linux"))]
+    true
+}
+
 /// A folder that only this person can read.
 pub fn private_folder(folder: &Path) -> io::Result<()> {
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(folder)
