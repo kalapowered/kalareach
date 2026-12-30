@@ -60,6 +60,7 @@ import to.kala.reach.ui.Confirm
 import to.kala.reach.ui.ProblemLine
 import to.kala.reach.ui.rememberNow
 import uniffi.kr_core.MachineLink
+import uniffi.kr_core.Trouble
 import uniffi.kr_wire.MachineSettings
 import uniffi.kr_wire.Phone
 
@@ -93,9 +94,13 @@ fun MachineScreen(model: AppModel, id: String) {
     var reload by remember { mutableStateOf(0) }
 
     LaunchedEffect(id, connected, reload) {
-        if (connected) runCatching { model.core.phones(id) }
-            .onSuccess { phones = it }
-            .onFailure { model.problem = model.words(it) }
+        if (!connected) return@LaunchedEffect
+        // Only what went wrong there: that the person left the page meanwhile is no failure.
+        try {
+            phones = model.core.phones(id)
+        } catch (e: Trouble) {
+            model.problem = model.words(e)
+        }
     }
 
     Column(Modifier.fillMaxSize().background(p.ground).statusBarsPadding()) {
