@@ -2359,6 +2359,56 @@ input()
     allow(now.id.clone()).await.expect("allowed");
 }
 
+/// An agent also links what the person gave it, as Claude Code does with an attached picture, which it
+/// keeps in a folder of its own. That is nothing that the agent has made.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_an_agent_only_links_gets_no_card() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    let work = machine.home.join("work");
+    for name in ["before.png", "given.png"] {
+        std::fs::write(work.join(name), "png").unwrap();
+    }
+    let link = |name: &str| {
+        format!(r#"printf '\033]8;;file://%s\007a picture\033]8;;\007\n' "$PWD/{name}""#)
+    };
+    let files = || -> Vec<String> {
+        let all = shell.items().into_iter();
+        all.filter_map(|item| match item.what {
+            What::File { file } => Some(file.name),
+            _ => None,
+        })
+        .collect()
+    };
+    shell.run(&link("before.png")).await;
+    wait("the picture of another program", || (files() == ["before.png"]).then_some(())).await;
+
+    let claude = machine.home.join("claude");
+    let script = r#"#!/usr/bin/env python3
+import os, sys, time
+# Started once more for the list of its commands.
+if len(sys.argv) > 1:
+    sys.exit()
+while not os.path.exists("go"):
+    time.sleep(0.05)
+print("\033]8;;file://" + os.getcwd() + "/given.png\007[Image #1]\033]8;;\007", flush=True)
+open("linked", "w").close()
+input()
+"#;
+    std::fs::write(&claude, script).unwrap();
+    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    shell.start_program(claude.to_str().unwrap()).await;
+    wait("Claude Code in front", || (shell.now().app.as_deref() == Some("claude")).then_some(()))
+        .await;
+    std::fs::write(work.join("go"), "").unwrap();
+    wait("the link", || work.join("linked").exists().then_some(())).await;
+    // Longer than a look at the file takes.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(files(), ["before.png"]);
+}
+
 /// The desk and the phone answer in the same moment, while the file changes under the question. It
 /// is over once, on both sides, and a yes from the phone never counts for what it didn't show.
 #[tokio::test(flavor = "multi_thread")]
