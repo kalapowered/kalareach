@@ -185,7 +185,14 @@ final class ConversationStore {
     // MARK: Saying
 
     var canSend: Bool {
-        !uploading && (!typed(in: session).isEmpty || files.contains { goes($0, to: session) })
+        !uploading && !namesFailed && (!typed(in: session).isEmpty || files.contains { goes($0, to: session) })
+    }
+
+    /// Text that names a file which didn't get there waits for it, or for its name to go.
+    private var namesFailed: Bool {
+        files.contains { file in
+            if case .failed = file.state { draft.contains("[\(file.name)]") } else { false }
+        }
     }
 
     /// The computer says whether a file that the text doesn't name gets there, as to an agent or
