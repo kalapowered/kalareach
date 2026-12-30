@@ -173,10 +173,17 @@ fun ConversationPane(
     val nearTop by remember {
         derivedStateOf {
             val last = list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            last >= list.layoutInfo.totalItemsCount - 3
+            last >= list.layoutInfo.totalItemsCount - AHEAD
         }
     }
-    LaunchedEffect(nearTop, store.older, store.items.size) { if (nearTop) store.loadOlder() }
+    val reachable = model.card(store.ref.machine)?.link == MachineLink.Connected
+    LaunchedEffect(nearTop, store.older, store.items.size, reachable) {
+        // Again when it was lost on the way: nothing here would change by that.
+        while (nearTop && store.older && reachable) {
+            store.loadOlder()
+            delay(5_000)
+        }
+    }
     LaunchedEffect(store.changes) { store.seen() }
 
     // Nothing yet: the Start buttons take the conversation's place.
@@ -282,6 +289,9 @@ fun ConversationPane(
         }
     }
 }
+
+/** Earlier rows are asked for this many before the first one, so that reading back doesn't stop for them. */
+private const val AHEAD = 30
 
 /** Nothing yet: an empty shell offers to start things, two in a row. */
 @Composable
