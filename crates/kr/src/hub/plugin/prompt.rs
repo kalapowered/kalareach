@@ -26,9 +26,11 @@ pub struct Reopen {
 }
 
 impl Reopen {
-    /// The prompt that comes now is the one that was waited for, and so is what starts there.
-    pub fn is_due(&self) -> bool {
-        self.since.elapsed() <= LEAVES && self.parcel.from.has_waiting(self.parcel.person)
+    /// When whoever waits for it asked, and until when they do. None if the prompt that comes now
+    /// isn't the one that was waited for, or nobody waits any more.
+    pub fn due(&self) -> Option<(Instant, Instant)> {
+        let person = self.parcel.from.waiting(self.parcel.person);
+        person.filter(|_| self.since.elapsed() <= LEAVES)
     }
 }
 
@@ -75,7 +77,7 @@ impl Follower {
         let Some(command) = self.alone_as() else {
             return asked.failed(Error::Failed, "it wasn't started by a command of its own");
         };
-        if !self.has_waiting(person) {
+        if self.waiting(person).is_none() {
             return asked.failed(Error::Failed, "nobody waits for that any more");
         }
         // Asked now, while the program is still there: a file whose name can't be typed stays shut.
@@ -88,10 +90,11 @@ impl Follower {
         asked.done();
     }
 
-    /// This person still waits, and nobody has pressed Stop since they asked.
-    fn has_waiting(&self, person: u64) -> bool {
+    /// When this person asked, and until when they wait. None if they don't any more, or if somebody
+    /// has pressed Stop since they asked.
+    fn waiting(&self, person: u64) -> Option<(Instant, Instant)> {
         let asked = self.state().people.get(&person).map(|person| (person.read, person.by));
-        asked.is_some_and(|(read, by)| Instant::now() < by && !self.cx.stopped_since(read))
+        asked.filter(|(read, by)| Instant::now() < *by && !self.cx.stopped_since(*read))
     }
 
     /// The word that the person typed for this program. None if more was in that line, which would

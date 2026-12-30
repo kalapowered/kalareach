@@ -28,7 +28,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
 use std::time::Duration;
-use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 const HISTORY: usize = 50;
@@ -607,15 +606,26 @@ impl Shell {
         cx.commands(self.palette(cx));
     }
 
-    /// Starts a program again with a file, once it was left for that. Gives the line it typed.
-    pub async fn reopen(&mut self, cx: &Cx, command: &str, file: Option<&str>) -> Option<String> {
-        let line = match file {
+    /// Starts a program again with a file, once it was left for that. Gives the line that does it.
+    pub async fn reopen(
+        &mut self,
+        cx: &Cx,
+        command: &str,
+        file: Option<&str>,
+        done: Done,
+    ) -> Option<String> {
+        let text = match file {
             Some(file) => format!("{command} {}", self.reads().quote(file)?),
             None => command.to_owned(),
         };
-        // Nobody waits to hear of it: the program is there to be seen.
-        self.say(cx, &line, &[], oneshot::channel().0).await;
-        Some(line)
+        if self.begun || self.run.is_some() || self.asking.is_some() || self.is_early() {
+            // It would wait for something else first, and nobody knows how long.
+            return None;
+        }
+        let line =
+            Typing { text: text.clone(), files: Vec::new(), of: Of::Phone(done), own: false };
+        self.type_at_prompt(cx, line).await;
+        Some(text)
     }
 
     /// Types the line and submits it. While a command runs, it goes to that command.
@@ -636,22 +646,25 @@ impl Shell {
         if self.run.is_some() || !self.marked && !first {
             return self.type_line(cx, line, b"", None).await;
         }
-        let early = self.wipe.is_some()
+        match line {
+            Typing { text, files, of: Of::Phone(done), .. } if first || self.is_early() => {
+                self.say_later(cx, None, false, &text, &files, done);
+            }
+            line => self.type_at_prompt(cx, line).await,
+        }
+    }
+
+    /// The prompt that a line could be typed at now is still to come.
+    fn is_early(&self) -> bool {
+        self.wipe.is_some()
             || match &self.unrun {
-                _ if first => true,
                 // The shell still has the line before this one, which this isn't the rest of. Where
                 // something was put aside, it comes back in between.
                 Some(before) => !before.more,
                 // It draws the prompt. One that an earlier version set up may not have told of that:
                 // see `asides`.
                 None => self.between || self.asides != Some(false) && !self.ready && !self.goes_on,
-            };
-        match line {
-            Typing { text, files, of: Of::Phone(done), .. } if early => {
-                self.say_later(cx, None, false, &text, &files, done);
             }
-            line => self.type_at_prompt(cx, line).await,
-        }
     }
 
     /// Types a command at the prompt.

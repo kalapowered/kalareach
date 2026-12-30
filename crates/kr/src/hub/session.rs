@@ -224,6 +224,8 @@ pub struct Cx {
     to: Option<hold::Program>,
     /// When the request came in that is being done now.
     pub(super) read: Option<Instant>,
+    /// Nothing is typed for it from then on, because whoever asked has been told that it failed.
+    by: Option<Instant>,
     /// The one way for what is on the screen: what one program still had to send mustn't come after
     /// the next one's.
     screens: Arc<text::Sender>,
@@ -236,12 +238,12 @@ pub struct Cx {
 impl Cx {
     pub(super) fn new(hub: Arc<Hub>, session: String, hold: Client) -> Cx {
         let (screens, keeps, reopen) = (Arc::default(), Arc::default(), Arc::default());
-        Cx { hub, session, hold, to: None, read: None, screens, keeps, reopen }
+        Cx { hub, session, hold, to: None, read: None, by: None, screens, keeps, reopen }
     }
 
     /// The same for something that nobody has asked for just now.
     pub(super) fn for_nobody(&self) -> Cx {
-        Cx { to: None, read: None, ..self.clone() }
+        Cx { to: None, read: None, by: None, ..self.clone() }
     }
 
     /// Shows the text of the screen to the phones. `of`: the process whose screen it is, or 0 for
@@ -288,10 +290,13 @@ impl Cx {
         drop(before);
     }
 
-    fn take_reopen(&self) -> Option<plugin::Reopen> {
+    /// What is to be started at this prompt, and what goes with the wish of the person who waits for
+    /// that.
+    fn take_reopen(&self) -> Option<(Cx, plugin::Reopen)> {
         // By itself, because the next look may need a lock of its own.
-        let reopen = self.reopens().take();
-        reopen.filter(plugin::Reopen::is_due)
+        let reopen = self.reopens().take()?;
+        let (read, by) = reopen.due()?;
+        Some((Cx { read: Some(read), by: Some(by), ..self.clone() }, reopen))
     }
 
     fn reopens(&self) -> MutexGuard<'_, Option<plugin::Reopen>> {
@@ -583,7 +588,7 @@ impl Cx {
     pub async fn type_in(&self, bytes: &[u8]) -> Result<bool, hold::Closed> {
         match self.to {
             Some(program) => self.type_to(program, bytes).await,
-            None if !stops(bytes) && self.stopped() => Ok(false),
+            None if !stops(bytes) && (self.stopped() || self.is_late()) => Ok(false),
             None => self.hold.type_in(bytes).await.map(|()| true),
         }
     }
@@ -600,9 +605,11 @@ impl Cx {
         if self.stopped() {
             return Ok(hold::TypedIf::Refused { failed: "stops".into() });
         }
+        let until = Instant::now() + TAKES;
+        let until = self.by.map_or(until, |by| by.min(until));
         let (keys, stops) = (Some(since.keys), Some(since.stops));
         let only_if = hold::If { program: self.to, keys, stops, reads, ..hold::If::default() };
-        match self.hold.type_if(&only_if, bytes, Instant::now() + TAKES).await? {
+        match self.hold.type_if(&only_if, bytes, until).await? {
             // A session that an earlier version holds: remove this once none of those is open.
             hold::TypedIf::Unsupported => Ok(match self.type_in(bytes).await? {
                 true => hold::TypedIf::Done,
@@ -619,6 +626,16 @@ impl Cx {
         // misses comes on top of these.
         let stops = self.hold.info().await?.desk.stops;
         Ok((!self.stopped()).then_some(stops))
+    }
+
+    /// Whoever asked for this has been told by now that it failed.
+    pub fn is_late(&self) -> bool {
+        self.by.is_some_and(|by| by <= Instant::now())
+    }
+
+    /// When that is.
+    pub fn by(&self) -> Option<Instant> {
+        self.by
     }
 
     /// Whether a phone has stopped what runs since this was asked for.
@@ -847,6 +864,8 @@ pub(super) struct Task {
     command: Option<Running>,
     /// The line that starts a program again, and what the last one left for it.
     arriving: Option<(String, plugin::Parcel)>,
+    /// What becomes of that line.
+    starts_again: Option<oneshot::Receiver<Got>>,
     /// The shell prints our marks. One that only says where its prompt is doesn't count.
     marked: bool,
     /// When its prompt was last there, in milliseconds since 1970.
@@ -1053,6 +1072,7 @@ impl Task {
             recheck: None,
             tries: 0,
             arriving: None,
+            starts_again: None,
             save: None,
             unsaved: None,
             asked_to_save: Vec::new(),
@@ -1294,12 +1314,14 @@ impl Task {
         self.marks(&marks);
         // The shell reads again, so the program is gone and the next one can be started.
         if marks.iter().any(|marked| matches!(marked.mark, Mark::Ready { .. }))
-            && let Some(reopen) = self.cx.take_reopen()
+            && let Some((cx, reopen)) = self.cx.take_reopen()
             && let Front::Shell(shell) = &mut self.shell
         {
+            let (done, typed) = oneshot::channel();
             let file = reopen.file.as_deref();
-            let line = shell.reopen(&self.cx, &reopen.command, file).await;
+            let line = shell.reopen(&cx, &reopen.command, file, done).await;
             self.arriving = line.map(|line| (line, reopen.parcel));
+            self.starts_again = Some(typed);
         }
         if self.view.full_screen() || self.view.reads_lines() {
             self.opened();
@@ -3025,6 +3047,10 @@ impl Task {
     async fn type_waiting(&mut self) {
         if let Front::Shell(shell) = &mut self.shell {
             shell.go_on(&self.cx, &self.view).await;
+        }
+        if let Some(Ok(Got::No { .. })) = self.starts_again.as_mut().map(|typed| typed.try_recv()) {
+            // Nothing starts then, and whoever waits hears that.
+            self.arriving = None;
         }
         let asks_to_look = self.asks_to_look.take();
         let waits = matches!(&self.shell, Front::Shell(shell) if shell.waits_for_prompt(&self.cx));

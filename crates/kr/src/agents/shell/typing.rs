@@ -29,6 +29,7 @@ pub(super) const IN_THE_WAY: &str = "Something is typed at the prompt already. S
 pub(super) const TYPED: &str =
     "Nothing was sent, because something else was typed just now. Look, then send it again.";
 pub(super) const STARTED: &str = "Nothing was sent, because a command started just before.";
+const LATE: &str = "Nothing was sent, because the shell took too long. Send it again.";
 const RESTARTS: &str = "Nothing was sent, because KalaReach restarts right now. Send it again.";
 
 /// Who waits for the line.
@@ -124,7 +125,10 @@ impl Shell {
 
     /// When to look again at what the shell says to one of our keys.
     pub fn answers_by(&self) -> Option<Instant> {
-        let asked = self.asking.as_ref().map(|asking| asking.since + self.patience());
+        let asked = self.asking.as_ref().map(|asking| {
+            let answers = asking.since + self.patience();
+            asking.cx.by().map_or(answers, |by| answers.min(by))
+        });
         asked.into_iter().chain(self.wipes_at()).min()
     }
 
@@ -151,6 +155,7 @@ impl Shell {
         let (key, patience) = (self.reads().aside_keys(), self.patience());
         let Some(asking) = &mut self.asking else { return };
         let said = match asking.said.take() {
+            _ if asking.cx.is_late() => agents::no(Why::NotNow, LATE),
             Some(said) => said,
             None if asking.since.elapsed() < patience => return,
             // Its keys are somebody else's now. That nothing stands there is what counts.
@@ -235,6 +240,9 @@ impl Shell {
             None => agents::type_in(cx, &bytes).await,
             Some(since) => match cx.type_alone(&since, None, &bytes).await {
                 Ok(TypedIf::Done) => Got::Done,
+                Ok(TypedIf::Refused { failed }) if failed == "late" => {
+                    agents::no(Why::NotNow, LATE)
+                }
                 Ok(TypedIf::Refused { .. }) => agents::no(Why::NotNow, TYPED),
                 Ok(_) => agents::unread(),
                 Err(Closed) => agents::no(Why::Gone, "This session has ended."),

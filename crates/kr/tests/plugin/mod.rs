@@ -634,6 +634,29 @@ async fn a_module_asks_about_files_and_starts_its_program_again() {
     assert_ne!(shell.now().front, before);
 }
 
+/// A button is given up after five seconds. If the shell takes longer than that to say that nothing
+/// stands at its prompt, nothing starts there any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_does_not_start_again_for_somebody_who_gave_up() {
+    let mut machine = Machine::start();
+    let silent = "__kr_aside() { :; }";
+    start_with(&machine.home, silent, silent, "function __kr_aside; end");
+    small(&machine.home);
+    machine.restart();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.start_program("./small").await;
+    shell.kind(SessionKind::Agent).await;
+    let (id, session, front) = (&shell.machine, &shell.session, shell.now().front);
+    let again = shell.core.run(id.clone(), session.clone(), front, "small/again".to_owned(), None);
+    assert!(again.await.is_err());
+    shell.prompt().await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(shell.wrote_count("opened late.txt"), 0);
+    // The prompt takes a line all the same.
+    shell.run("echo here").await;
+}
+
 /// `KR_OLD`: a released `kr` from before `type_if`, which holds the session then. Its holder can't
 /// look at the moment in which it types.
 #[tokio::test(flavor = "multi_thread")]
