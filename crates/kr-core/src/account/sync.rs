@@ -77,15 +77,18 @@ fn keep_list(written: &mut Written, account: &str, devices: Vec<Listed>) {
 }
 
 /// Tells our server of the removals that it hasn't heard of. True if it took one.
-async fn say(shared: &Shared, server: &Accounts, signed: &Signed) -> bool {
-    let unsaid: Vec<(Removal, BTreeMap<String, String>)> = lock(&shared.account.written)
+async fn say(shared: &Arc<Shared>, server: &Accounts, signed: &Signed) -> bool {
+    let unsaid: Vec<(Removal, BTreeMap<String, String>, bool)> = lock(&shared.account.written)
         .removals
         .iter()
         .filter(|sent| sent.unsaid && sent.removal.account == signed.at.account)
-        .map(|sent| (sent.removal.clone(), sent.computers.clone()))
+        .map(|sent| {
+            let computer = sent.phone.is_none() || sent.quiet;
+            (sent.removal.clone(), sent.computers.clone(), computer)
+        })
         .collect();
     let mut took = false;
-    for (removal, computers) in unsaid {
+    for (removal, computers, computer) in unsaid {
         // Our server hears only of the pairings on computers that are on the account.
         let mut said = removal.clone();
         if let Some(by) = &mut said.by {
@@ -101,6 +104,12 @@ async fn say(shared: &Shared, server: &Accounts, signed: &Signed) -> bool {
                 sent.unsaid = false;
             }
         });
+        // It looked when it heard that this phone is gone, maybe before our server knew why, and
+        // would stay signed in until its next look.
+        if computer {
+            let shared = shared.clone();
+            shared.handle.clone().spawn(async move { look(&shared, &removal.removed).await });
+        }
     }
     took
 }
