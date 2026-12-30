@@ -160,13 +160,18 @@ pub fn takes_words(rows: &[String], cursor_shown: bool) -> bool {
 /// that is up has its model and folder, or more hints, under the box.
 pub fn is_up(rows: &[String], cursor_shown: bool) -> bool {
     takes_words(rows, cursor_shown)
-        && the_box(rows).is_some_and(|at| rows[at + 1..].iter().any(|row| row.contains(" · ")))
+        && the_box(rows).is_some_and(|at| {
+            let under = &rows[at + 1..];
+            // Somebody pressed Enter in the box of its start, which says so with such a dot too.
+            under.iter().any(|row| row.contains(" · ") && !row.contains("Waiting for startup"))
+        })
 }
 
-/// The row of the box: it starts with Codex's mark. A menu's chosen line has a number after it.
+/// The row of the box: it starts with Codex's mark, which is another one at Ultra effort. A
+/// menu's chosen line has a number after it.
 fn the_box(rows: &[String]) -> Option<usize> {
     rows.iter().rposition(|row| {
-        let Some(rest) = row.strip_prefix('›') else { return false };
+        let Some(rest) = row.strip_prefix(['›', '»']) else { return false };
         let numbered = rest.trim_start().split_once('.');
         !numbered.is_some_and(|(number, _)| number.parse::<u8>().is_ok())
     })
@@ -174,7 +179,9 @@ fn the_box(rows: &[String]) -> Option<usize> {
 
 /// Whether the update offer is up with "Update now" lit, as Codex draws it first.
 pub fn offers_to_update(rows: &[String]) -> bool {
+    // Not a conversation in the list to resume that is called "Update now".
     rows.iter().any(|row| row.trim_start().starts_with("› 1. Update now"))
+        && rows.iter().any(|row| row.contains("Skip until next version"))
 }
 
 pub fn updating(rows: &[String]) -> bool {
@@ -259,8 +266,13 @@ mod tests {
             true
         ));
         assert!(!is_up(&rows("› 1. Update now\n  2. Skip\n  enter continue · esc skip"), false));
-        assert!(offers_to_update(&rows("  Update available\n› 1. Update now\n  2. Skip")));
-        assert!(!offers_to_update(&rows("  Update available\n  1. Update now\n› 2. Skip")));
+        assert!(!is_up(&rows("› fix it\n  Waiting for startup · esc cancel"), true));
+        assert!(is_up(&rows("» Ask Codex to do anything\n  gpt-6 · ~/work"), true));
+        assert!(!offers_to_update(&rows("› 1. Update now\n  2. Another conversation")));
+        let offer = "  Update available\n› 1. Update now\n  2. Skip\n  3. Skip until next version";
+        assert!(offers_to_update(&rows(offer)));
+        let skipped = "  1. Update now\n› 2. Skip\n  3. Skip until next version";
+        assert!(!offers_to_update(&rows(skipped)));
     }
 
     #[test]
