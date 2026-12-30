@@ -136,7 +136,8 @@ struct TerminalSurface: UIViewRepresentable {
         override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
             guard gesture === swipe else { return super.gestureRecognizerShouldBegin(gesture) }
             let speed = swipe.velocity(in: self)
-            return abs(speed.y) > abs(speed.x) && controller.wheel != nil
+            // With text selected, a drag moves the end of the selection.
+            return abs(speed.y) > abs(speed.x) && controller.wheel != nil && !controller.view.hasActiveSelection
         }
 
         /// The terminal's own pans wait for this one, which gives way at once where it has nothing to do.
