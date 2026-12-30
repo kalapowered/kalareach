@@ -32,11 +32,12 @@ const BASH: [(&str, &str); 2] = [
 const ALLOW: &str = "\
 function said($scope) { $now = Get-ExecutionPolicy -Scope $scope; if ($now -ne 'Undefined') { $now } }
 $set = @('MachinePolicy', 'UserPolicy', 'CurrentUser', 'LocalMachine' | ForEach-Object { said $_ })[0]
-if (-not $set) {
+$new = -not $set
+if ($new) {
     Set-ExecutionPolicy RemoteSigned -Scope CurrentUser -Force -ErrorAction SilentlyContinue
     $set = said CurrentUser
 }
-if ($set -in 'RemoteSigned', 'Unrestricted', 'Bypass') { 'ok' }
+if ($set -in 'RemoteSigned', 'Unrestricted', 'Bypass') { if ($new) { 'set' } else { 'ok' } }
 elseif ((said MachinePolicy) -or (said UserPolicy)) { 'administrator' }
 else { $set }";
 
@@ -51,7 +52,11 @@ pub fn add(shell: Shell) -> io::Result<()> {
         return add_to_bash(&bash_home());
     }
     let program = program(shell).ok_or(io::ErrorKind::NotFound)?;
-    allow_scripts(&program)?;
+    if allow_scripts(&program)? {
+        println!(
+            "{shell} now runs scripts from this computer: its execution policy is RemoteSigned."
+        );
+    }
     block::add(&profile(shell)?, &lines())
 }
 
@@ -186,7 +191,8 @@ fn program(shell: Shell) -> Option<PathBuf> {
     found.is_file().then_some(found)
 }
 
-fn allow_scripts(program: &Path) -> io::Result<()> {
+/// Returns whether it changed the person's execution policy.
+fn allow_scripts(program: &Path) -> io::Result<bool> {
     let said = Command::new(program)
         .args(["-NoProfile", "-NonInteractive", "-Command", ALLOW])
         // One PowerShell started by the other would look for its modules in the wrong places.
@@ -194,7 +200,8 @@ fn allow_scripts(program: &Path) -> io::Result<()> {
         .stdin(Stdio::null())
         .output()?;
     let why = match String::from_utf8_lossy(&said.stdout).trim() {
-        "ok" => return Ok(()),
+        "ok" => return Ok(false),
+        "set" => return Ok(true),
         "administrator" => {
             "an administrator of this computer doesn't let PowerShell run scripts".to_owned()
         }
