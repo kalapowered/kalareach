@@ -391,20 +391,28 @@ impl Follow {
                 }
                 // The files of turns that the conversation doesn't hold yet. Those it holds keep
                 // the ones that were listed when they happened.
-                let held = |item: &Value| {
-                    let ours = item["clientId"].as_str().filter(|id| id.starts_with("kr-"));
-                    ours.or(item["id"].as_str()).is_some_and(|id| self.cx.has(id))
-                };
+                let held: Vec<bool> = items.iter().map(|item| self.holds(item)).collect();
+                // The conversation may be there already, or its newest part: from before a restart
+                // or an update. What is older than that and isn't there would be added after the
+                // newest, so it stays out.
+                let newest = held.iter().rposition(|held| *held);
+                let older = |at: usize| newest.is_some_and(|newest| at < newest);
                 let mut made: Vec<MadeBack> = made
                     .into_iter()
-                    .filter(|made| !items[made.items.clone()].iter().any(held))
+                    .filter(|made| !older(made.items.end - 1))
+                    .filter(|made| !held[made.items.clone()].contains(&true))
                     .collect();
                 made.reverse();
                 for (at, item) in items.iter().enumerate() {
-                    let done = item["status"] != "inProgress";
-                    self.show(item, done);
-                    if !done {
-                        self.keep_going(item.clone());
+                    if held[at] || !older(at) {
+                        let done = item["status"] != "inProgress";
+                        self.show(item, done);
+                        if !done {
+                            self.keep_going(item.clone());
+                        }
+                    } else {
+                        // What is left out may begin or end a review.
+                        self.reviews(item);
                     }
                     // Below the last item of their turn, as when it happened.
                     while let Some(made) = made.pop_if(|made| made.items.end == at + 1) {
@@ -580,13 +588,30 @@ impl Follow {
         self.cx.line(line);
     }
 
-    fn show(&mut self, item: &Value, done: bool) {
+    /// Whether the conversation has this item of Codex's.
+    fn holds(&self, item: &Value) -> bool {
+        match item["clientId"].as_str().filter(|id| id.starts_with("kr-")) {
+            Some(ours) => self.cx.has(ours),
+            None => {
+                let shown = items::shown(item, true, &self.folder);
+                shown.iter().any(|(id, _)| self.cx.has(id))
+            }
+        }
+    }
+
+    fn reviews(&mut self, item: &Value) {
         match item["type"].as_str() {
             Some("enteredReviewMode") => self.reviewing = true,
             Some("exitedReviewMode") => self.reviewing = false,
-            // What the reviewer was told to do, which the person didn't say.
-            Some("userMessage") if self.reviewing => return,
             _ => {}
+        }
+    }
+
+    fn show(&mut self, item: &Value, done: bool) {
+        self.reviews(item);
+        // What the reviewer was told to do, which the person didn't say.
+        if self.reviewing && item["type"] == "userMessage" {
+            return;
         }
         // A message of ours keeps the id that it had while it waited in the queue.
         let ours = item["clientId"].as_str().filter(|id| id.starts_with("kr-"));
