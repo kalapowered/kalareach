@@ -25,10 +25,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Lint and test are apart, so that neither waits for the other. On the Mac, the slowest here, the
-  # tests are too much for one job: those in the crates' `tests` folders whose name starts with "m"
-  # (the main process's, the slowest) have one, the rest of those folders another, and all others
-  # go with the lint.
+  # Lint and test are apart, so that neither waits for the other. On Linux and the Mac the tests are
+  # too much for one job. The main process's are the slowest and have a job of their own, with the
+  # account's, so that no half waits long for the other: the files in the crates' `tests` folders
+  # whose name starts with "a" or "m". On the Mac, the slowest here, the rest of those folders is
+  # another job, and all others go with the lint.
   rust:
     name: ${{ matrix.do }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -36,14 +37,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025]
-        do: [lint, test]
-        # The Intel Mac: releases are built for both kinds, and jobs for the other kind waited
-        # up to a quarter of an hour for a runner and were then dropped.
         include:
-          - { os: macos-26-intel, do: lint-and-unit-tests }
-          - { os: macos-26-intel, do: integration-tests }
-          - { os: macos-26-intel, do: main-process-tests }
+          - { os: ubuntu-24.04, do: lint }
+          - { os: ubuntu-24.04, do: test, tests: "--lib --bins --test '[!am]*'" }
+          - { os: ubuntu-24.04, do: main-process-tests, tests: "--test '[am]*'" }
+          - { os: windows-2025, do: lint }
+          - { os: windows-2025, do: test }
+          # The Intel Mac: releases are built for both kinds, and jobs for the other kind waited
+          # up to a quarter of an hour for a runner and were then dropped.
+          - { os: macos-26-intel, do: lint-and-unit-tests, tests: "--lib --bins" }
+          - { os: macos-26-intel, do: integration-tests, tests: "--test '[!am]*'" }
+          - { os: macos-26-intel, do: main-process-tests, tests: "--test '[am]*'" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -56,7 +60,7 @@ jobs:
         with: { key: "${{ matrix.do }}", cache-on-failure: true }
       - if: matrix.do == 'lint' && runner.os == 'Linux'
         run: cargo fmt --all --check
-      - if: matrix.do == 'lint' || matrix.do == 'lint-and-unit-tests'
+      - if: startsWith(matrix.do, 'lint')
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # A test that hangs ends its step, not only the job's time, so that the log stays and names it.
       # A test follows the account's own shell, which on a person's Mac is zsh.
@@ -64,22 +68,14 @@ jobs:
         run: sudo chsh -s /bin/zsh "$USER"
       # Tests of a list that the shell opens and of tmux panes do nothing where fzf or tmux is missing.
       # Linux only: on the Intel Mac, Homebrew builds both from source, which takes many minutes.
-      - if: matrix.do == 'test' && runner.os == 'Linux'
+      - if: matrix.tests && runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -qq -y fzf tmux
-      - if: matrix.do == 'test'
+      # Without `tests`, all of them.
+      - if: matrix.do != 'lint'
         timeout-minutes: 15
-        run: cargo test --workspace --locked --no-fail-fast
-      - if: matrix.do == 'lint-and-unit-tests'
-        timeout-minutes: 15
-        run: cargo test --workspace --locked --no-fail-fast --lib --bins
-      - if: matrix.do == 'lint-and-unit-tests'
+        run: cargo test --workspace --locked --no-fail-fast ${{ matrix.tests }}
+      - if: contains(matrix.tests, '--lib')
         run: cargo test --workspace --locked --no-fail-fast --doc
-      - if: matrix.do == 'integration-tests'
-        timeout-minutes: 15
-        run: cargo test --workspace --locked --no-fail-fast --test '[!m]*'
-      - if: matrix.do == 'main-process-tests'
-        timeout-minutes: 15
-        run: cargo test --workspace --locked --no-fail-fast --test 'm*'
 
   # The iPhone app is built here, on the Intel Mac, which GitHub has to give at once. `iphone` builds
   # it on an Apple silicon Mac and starts it, for a release.
