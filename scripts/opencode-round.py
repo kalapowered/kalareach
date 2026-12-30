@@ -723,7 +723,9 @@ def long_one(r):
         run(f"opencode session import '{file.name}'; opencode --session {session}")
         last = lambda item: item["text"] == f"Row {length}"
         wait("the last row", lambda: r.find("said", last, before), 60)
-        texts = [item["text"] for item in r.items()[before:] if item["is"] in ("note", "said")]
+        # On a slow computer it says so first.
+        texts = [item["text"] for item in r.items()[before:] if item["is"] in ("note", "said")
+                 and item["text"] != "OpenCode took a while to start."]
         assert texts[:2] == first, texts[:3]
         quit(r)
 
@@ -855,6 +857,8 @@ def computer_restarts(r):
         json.dump(saved, file)
     r.main.start()
     button = wait("the button", lambda: r.session() and r.button("shell/continue"), 60)
+    if WINDOWS:
+        desk.id = r.session()["id"]
     assert button["name"] == "Continue in OpenCode", button
     stopped = "OpenCode stopped: Reply with exactly one word: LEMON"
     assert r.session()["detail"] == stopped, r.session()
@@ -940,7 +944,12 @@ def main():
                 if step is start:
                     break
                 # So that one failure doesn't become all the ones after it.
-                for undo in (lambda: r.press("opencode/stop"), lambda: r.settle(30)):
+                for undo in (
+                    lambda: r.press("opencode/stop"),
+                    lambda: r.settle(30),
+                    # The steps after `quit` start an OpenCode of their own.
+                    lambda: STEPS.index(step) > STEPS.index(quit) and quit(r),
+                ):
                     try:
                         undo()
                     except Exception:
