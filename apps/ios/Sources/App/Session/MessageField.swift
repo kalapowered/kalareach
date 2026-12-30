@@ -26,6 +26,9 @@ struct MessageField: UIViewRepresentable {
         view.adjustsFontForContentSizeCategory = true
         view.accessibilityIdentifier = "message-field"
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // A draft that comes back is typed on at its end.
+        view.text = text
+        view.selectedRange = NSRange(location: (text as NSString).length, length: 0)
         return view
     }
 
@@ -91,7 +94,15 @@ struct MessageField: UIViewRepresentable {
             let location = view.selectedRange.location
             if field.cursor != location { DispatchQueue.main.async { self.field.cursor = location } }
         }
-        func textViewDidBeginEditing(_ view: UITextView) { field.focused = true }
+        func textViewDidBeginEditing(_ view: UITextView) {
+            field.focused = true
+            // The tap that brings up the keyboard leaves the cursor at the start of text that was
+            // there before the field: a draft that came back is typed on at its end.
+            DispatchQueue.main.async {
+                guard view.selectedRange == NSRange() else { return }
+                view.selectedRange = NSRange(location: (view.text as NSString).length, length: 0)
+            }
+        }
         func textViewDidEndEditing(_ view: UITextView) { field.focused = false }
     }
 }
