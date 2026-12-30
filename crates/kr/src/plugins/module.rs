@@ -395,6 +395,9 @@ fn read_own(id: &str) -> Result<Module, String> {
     }
     let file = own_folder().join(format!("{id}.wasm"));
     let bytes = std::fs::read(file).map_err(|error| error.to_string())?;
+    if !bytes.starts_with(b"\0asm") {
+        return Err("it isn't a WebAssembly module".to_owned());
+    }
     Module::new(id, Code::new(&bytes)?)
 }
 
