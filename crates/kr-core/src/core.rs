@@ -451,10 +451,15 @@ impl Core {
         {
             let mut model = self.shared.model();
             let known = model.machine(&machine).and_then(|r| r.session(&session));
+            let here = known.as_ref().is_some_and(|session| session.front == front);
             let known = known.and_then(|s| s.commands.iter().find(|c| c.id == command));
+            // Stop, and what is done to one message, say nothing of the buttons.
+            let button = here && known.is_some() && does(&command) != Some("stop");
             let before = known.map_or(0, |known| known.used);
             model.order.used(&command, before, now());
-            model.order.stay(&(machine.clone(), session.clone()));
+            if button {
+                model.order.stay(&(machine.clone(), session.clone()));
+            }
         }
         self.shared.save_soon();
         if value.as_ref().is_some_and(|value| value.len() > LONGEST) {
