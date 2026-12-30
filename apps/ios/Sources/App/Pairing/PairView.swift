@@ -20,6 +20,7 @@ struct PairView: View {
     @State private var badCode = false
     @State private var camera = AVCaptureDevice.authorizationStatus(for: .video)
     @State private var odd = false
+    @State private var windows = false
     /// How much of the field belongs to a code that failed, once a new one is typed behind it.
     @State private var spent = 0
     /// The code was typed, so the screen stays as it was while it connects.
@@ -103,6 +104,13 @@ struct PairView: View {
                         }
                     }
                     status
+                    // Another computer may have no kr yet, and then `kr pair` means nothing there.
+                    if !model.machines.isEmpty, !typing, step == nil {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text("New computer? Run this there first").font(Type.secondStrong)
+                            InstallLine(windows: $windows)
+                        }
+                    }
                 }
                 .frame(maxWidth: 520)
                 .frame(maxWidth: .infinity)
