@@ -163,6 +163,7 @@ pub(crate) fn open(
                 newest: 0,
                 number: 0,
                 unsure: VecDeque::new(),
+                streaming: false,
                 lapsed: false,
                 waiting: VecDeque::new(),
                 stopped: stopped.clone(),
@@ -191,8 +192,9 @@ fn draw(
     let mut quiet = Quiet::default();
     loop {
         let Some(show) = next.take().or_else(|| shown.blocking_recv()) else { return };
-        if stopped.load(Ordering::Relaxed) {
-            return;
+        // Left: nothing more is drawn. A problem is still said, about what was typed and never went.
+        if stopped.load(Ordering::Relaxed) && !matches!(show, Show::Problem(_)) {
+            continue;
         }
         match show {
             Show::Draw(mut bytes, mut end) => {
@@ -272,6 +274,8 @@ struct Terminal {
     number: u64,
     /// Input that the machine hasn't said it typed.
     unsure: VecDeque<Input>,
+    /// A stream is up that took all of `unsure`, and takes what is typed next.
+    streaming: bool,
     /// Input was given up while the phone was offline, and what follows it goes the same way
     /// until there is a connection.
     lapsed: bool,
@@ -347,6 +351,17 @@ fn writer(mut to: SendStream) -> mpsc::UnboundedSender<Term> {
 
 impl Terminal {
     async fn run(mut self) {
+        self.serve_until_left().await;
+        // What was typed while there was no stream to the machine goes with this screen, so say so.
+        let unread = std::iter::from_fn(|| self.asked.try_recv().ok())
+            .any(|ask| matches!(ask, Ask::Type(..)));
+        let cut_off = !self.streaming || self.remote.connection.borrow().is_none();
+        if cut_off && (unread || !self.unsure.is_empty()) {
+            let _ = self.show.send(Show::Problem(LAPSED)).await;
+        }
+    }
+
+    async fn serve_until_left(&mut self) {
         let mut connections = self.remote.connection.clone();
         let mut links = self.remote.link.clone();
         loop {
@@ -370,7 +385,7 @@ impl Terminal {
                 let served = connection.stable_id();
                 match self.serve(connection, &mut connections, &mut links).await {
                     Over::Done => return,
-                    Over::Again => {}
+                    Over::Again => self.streaming = false,
                 }
                 // Only the stream broke: don't spin while the connection stands.
                 if connections.borrow().as_ref().map(Connection::stable_id) == Some(served) {
@@ -521,6 +536,7 @@ impl Terminal {
             Err(over) => return over,
         };
         let mut out = writer(to);
+        self.streaming = true;
         self.check_held();
         for Input { number, bytes, .. } in &self.unsure {
             let _ = out.send(Term::Input { number: *number, bytes: bytes.clone() });

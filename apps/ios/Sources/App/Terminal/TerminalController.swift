@@ -231,18 +231,27 @@ final class TerminalController {
     /// slows the output down instead of piling it up.
     private final class Screen: TerminalScreen, @unchecked Sendable {
         private weak var controller: TerminalController?
+        /// Kept apart: the core has a last word after the screen is left and the controller gone.
+        private let tell: (String) -> Void
 
         @MainActor
-        init(_ controller: TerminalController) { self.controller = controller }
+        init(_ controller: TerminalController) {
+            self.controller = controller
+            tell = controller.tell
+        }
 
-        private func onScreen(_ work: @MainActor (TerminalController) -> Void) {
+        private func onMain(_ work: @MainActor () -> Void) {
             if Thread.isMainThread {
-                MainActor.assumeIsolated { if let controller { work(controller) } }
+                MainActor.assumeIsolated { work() }
             } else {
                 DispatchQueue.main.sync {
-                    MainActor.assumeIsolated { if let controller { work(controller) } }
+                    MainActor.assumeIsolated { work() }
                 }
             }
+        }
+
+        private func onScreen(_ work: @MainActor (TerminalController) -> Void) {
+            onMain { if let controller { work(controller) } }
         }
 
         func clear() { onScreen { $0.clear() } }
@@ -250,7 +259,7 @@ final class TerminalController {
         func size(size: TermSize) { onScreen { $0.sized(size) } }
         // The session's screen shows both of these from what the machine list says.
         func link(link: MachineLink) {}
-        func problem(text: String) { onScreen { $0.tell(text) } }
+        func problem(text: String) { onMain { tell(text) } }
         func ended() {}
     }
 

@@ -95,6 +95,26 @@ impl Screen {
     }
 }
 
+/// A terminal view that is left, and keeps what it is told.
+#[derive(Default)]
+struct Left {
+    drawn: Mutex<Vec<u8>>,
+    told: Mutex<String>,
+}
+
+impl TerminalScreen for Left {
+    fn clear(&self) {}
+    fn draw(&self, bytes: Vec<u8>) {
+        self.drawn.lock().unwrap().extend(bytes);
+    }
+    fn size(&self, _size: TermSize) {}
+    fn link(&self, _link: MachineLink) {}
+    fn problem(&self, text: String) {
+        self.told.lock().unwrap().push_str(&text);
+    }
+    fn ended(&self) {}
+}
+
 async fn wait(what: &str, mut until: impl FnMut() -> bool) {
     let started = Instant::now();
     while !until() {
@@ -290,6 +310,18 @@ async fn the_apps_core_does_everything_against_a_real_kr() {
     terminal.type_in(b"echo Mark-b$((1+1))\n".to_vec());
     wait("the output after the restart", || screen.drawn("Mark-b2")).await;
     wait("the machine again", || screen.connected()).await;
+
+    // What was typed while the computer was away goes with a screen that is left, and it says so.
+    let left = Arc::new(Left::default());
+    let other = core.terminal(id.clone(), session.clone(), size, left.clone());
+    wait("the second screen", || !left.drawn.lock().unwrap().is_empty()).await;
+    machine.turn_off();
+    wait("the computer away", || !screen.connected()).await;
+    other.type_in(b"echo never\n".to_vec());
+    other.stop();
+    wait("the word of it", || left.told.lock().unwrap().contains("may not have arrived")).await;
+    machine.turn_on();
+    wait("the computer back", || screen.connected()).await;
 
     // Files, both ways.
     let bytes: Vec<u8> = (0..2_000_000).map(|i| (i % 251) as u8).collect();
