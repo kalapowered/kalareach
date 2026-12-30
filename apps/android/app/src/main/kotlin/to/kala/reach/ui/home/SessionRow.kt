@@ -154,7 +154,7 @@ fun SessionRow(
                     )
                     val detail = (ask.what as? AskWhat.Permission)?.detail
                     if (!detail.isNullOrBlank()) {
-                        Text(detail, style = Type.monoSmall, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(start(detail), style = Type.monoSmall, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 says -> Text(
@@ -167,6 +167,13 @@ fun SessionRow(
             }
         }
     }
+}
+
+/** The first line of what is asked, as much as a row could show: a screen reader reads out all it is given. */
+internal fun start(detail: String): String {
+    val all = detail.trim()
+    val line = all.lineSequence().first().take(200)
+    return if (line.length < all.length) line.trimEnd() + "…" else line
 }
 
 @Composable
