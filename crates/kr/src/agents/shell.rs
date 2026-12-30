@@ -679,7 +679,8 @@ impl Shell {
         // An alias of the person's may do more than start it.
         let aliases = self.aliases_now();
         let alias = |word: &str| {
-            aliases.iter().find(|alias| alias.name == word && alias.only_starts(&agent.app))
+            let starts = |alias: &Alias| alias.agent && alias.only_starts(&agent.app);
+            aliases.iter().find(|alias| alias.name == word && starts(alias))
         };
         let reads = self.reads();
         let start = match agent.typed.split(' ').find_map(alias) {

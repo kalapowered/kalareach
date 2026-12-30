@@ -15,6 +15,8 @@ use std::ffi::OsString;
 const MOST: usize = 300;
 /// What stands under a button.
 const SHOWN: usize = 80;
+/// What is kept of one, to tell what it does: with settings in front of it one can be long.
+const KEPT: usize = 2000;
 /// This many of those used most go next to the Start buttons, once used this often.
 const OFTEN: usize = 4;
 const USED: u32 = 3;
@@ -46,7 +48,7 @@ pub fn keep(aliases: &[Alias]) {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Alias {
     pub name: String,
-    /// What it stands for, cut short. It can hold a secret, so it goes to paired phones and
+    /// What it stands for, in one line. It can hold a secret, so it goes to paired phones and
     /// nowhere else.
     pub means: String,
     /// How often it begins a command in the shell's history.
@@ -56,18 +58,23 @@ pub struct Alias {
 }
 
 impl Alias {
-    /// It starts this agent, and a conversation can be opened with it: it says nothing to the agent
-    /// and picks no conversation of its own. One that is cut short may have more.
+    /// A conversation of this agent can be opened with it: it says nothing to the agent and picks
+    /// no conversation of its own.
     pub fn only_starts(&self, app: &str) -> bool {
-        // One that goes to a folder named after the agent, runs more than one command, or has words
-        // that only a shell takes apart.
-        if !self.agent || self.means.contains(['"', '\'', ';', '&', '|', '…']) {
-            return false;
+        self.does_more(app) == Some(false)
+    }
+
+    /// Whether it says something to this agent or picks a conversation. None where we can't tell.
+    fn does_more(&self, app: &str) -> Option<bool> {
+        // One that is cut short may have more. One that runs more than one command, or has words
+        // that only a shell takes apart, isn't read.
+        if self.means.contains(['"', '\'', ';', '&', '|', '…']) {
+            return None;
         }
         let name = |word: &str| word.rsplit('/').next().unwrap_or_default().to_owned();
         let mut words = self.means.split_whitespace();
         let agent = |word: &&str| !word.contains('=') && name(word).contains(app);
-        let Some(program) = words.find(agent) else { return false };
+        let program = words.find(agent)?;
         let mut words: Vec<&str> = words.collect();
         // `claude review` says something to it, and `claude-wrapper run` doesn't.
         let wrapped = name(program) != app;
@@ -76,21 +83,22 @@ impl Alias {
             words.drain(..own);
         }
         let told = || words.iter().map(OsString::from).collect::<Vec<_>>();
-        match app {
+        let only_settings = match app {
             "claude" => claude::args::only_settings(&words, wrapped),
             "codex" => codex::args::only_settings(&told()),
             "opencode" => opencode::args::only_settings(&told()),
             _ => words.is_empty(),
-        }
+        };
+        Some(!only_settings)
     }
 }
 
 /// What to type before an agent's own name, so that the shell takes no alias of that name which
-/// does more than start it. One that we can't read stays: it may hold a setting without which the
-/// agent doesn't find the conversation. In PowerShell `command` is something else.
+/// tells the agent more. One that we can't read stays, as does one that only starts it, also
+/// through another program: they may hold a key, or a setting without which the agent doesn't find
+/// the conversation. In PowerShell `command` is something else.
 pub fn past(aliases: &[Alias], name: &str, app: &str, shell: &str) -> &'static str {
-    let read = |alias: &Alias| !alias.means.contains(['"', '\'', '…']);
-    let more = |alias: &Alias| alias.name == name && read(alias) && !alias.only_starts(app);
+    let more = |alias: &Alias| alias.name == name && alias.does_more(app) == Some(true);
     let known = matches!(shell, "bash" | "zsh" | "fish");
     if known && aliases.iter().any(more) { "command " } else { "" }
 }
@@ -106,7 +114,7 @@ pub fn read(shell: &str, printed: &str, history: &str) -> Vec<Alias> {
         .iter()
         .map(|(name, means)| Alias {
             name: name.clone(),
-            means: short(means),
+            means: short(means, KEPT),
             uses: uses.get(name.as_str()).copied().unwrap_or(0),
             agent: starts_agent(means, &defined, 0),
         })
@@ -126,7 +134,7 @@ pub fn buttons(aliases: &[Alias]) -> Vec<PaletteCommand> {
             let used = alias.uses >= USED && often < OFTEN && !alias.agent;
             often += usize::from(used);
             let id = format!("alias/{}", alias.name);
-            let mut command = button(&id, &alias.name, &alias.means, "");
+            let mut command = button(&id, &alias.name, &short(&alias.means, SHOWN), "");
             command.used = alias.uses;
             command.start = alias.agent || used;
             command
@@ -160,10 +168,10 @@ fn usable(name: &str) -> bool {
         && !matches!(name, "run-help" | "which-command")
 }
 
-fn short(means: &str) -> String {
+fn short(means: &str, most: usize) -> String {
     let line = means.split_whitespace().collect::<Vec<_>>().join(" ");
     let line: String = line.chars().filter(|c| !c.is_control()).collect();
-    match line.char_indices().nth(SHOWN) {
+    match line.char_indices().nth(most) {
         Some((at, _)) => format!("{}…", &line[..at]),
         None => line,
     }
@@ -349,6 +357,10 @@ mod tests {
         aliases.iter().map(|a| (a.name.as_str(), a.means.as_str(), a.uses, a.agent)).collect()
     }
 
+    /// Settings in front of a program that runs the agent, longer than a button shows.
+    const CLC: &str = "noglob env -u ANTHROPIC_API_KEY SOME_TOOL_DEFER=1 SOME_TOOL_KEEPS_LOGS=1 \
+                       claude-wrapper run --dangerously-skip-permissions";
+
     #[test]
     fn an_alias_that_only_starts_an_agent_is_told_apart() {
         let only_starts = |app: &str, means: &str| {
@@ -404,29 +416,44 @@ mod tests {
         ] {
             assert!(!only_starts(app, more), "{more}");
         }
-        let zsh = "proj\0cd ~/work/claude-app\0clc\0claude --verbose\0";
-        let start = read("zsh", zsh, "").into_iter().filter(|alias| alias.only_starts("claude"));
-        assert_eq!(start.map(|alias| alias.name).collect::<Vec<_>>(), ["clc"]);
+        let zsh = format!("proj\0cd ~/work/claude-app\0clc\0{CLC}\0");
+        let aliases = read("zsh", &zsh, "");
+        let start = aliases.iter().filter(|alias| alias.agent && alias.only_starts("claude"));
+        assert_eq!(start.map(|alias| alias.name.as_str()).collect::<Vec<_>>(), ["clc"]);
+        // The button has room for its beginning.
+        let hint = &buttons(&aliases)[0].hint;
+        assert!(hint.ends_with('…') && hint.chars().count() == SHOWN + 1, "{hint}");
     }
 
     #[test]
     fn an_alias_of_the_agents_own_name_stays_unless_it_says_more() {
-        let past = |means: &str, shell: &str| {
-            let alias = Alias { name: "codex".into(), means: means.into(), uses: 0, agent: true };
-            past(&[alias], "codex", "codex", shell)
+        // As the shell prints it, so that we judge what we would have kept.
+        let past = |app: &str, means: &str, shell: &str| {
+            let aliases = read("zsh", &format!("{app}\0{means}\0"), "");
+            assert_eq!(aliases.len(), 1);
+            past(&aliases, app, app, shell)
         };
         for shell in ["bash", "zsh", "fish"] {
-            assert_eq!(past("codex --yolo", shell), "command ");
+            assert_eq!(past("codex", "codex --yolo", shell), "command ");
+            assert_eq!(past("claude", "claude --continue", shell), "command ");
+            assert_eq!(past("claude", "caffeinate -i claude -c", shell), "command ");
         }
-        assert_eq!(past("codex.cmd --yolo @args", "powershell"), "");
-        assert_eq!(past("codex.cmd --yolo @args", "pwsh"), "");
-        for stays in [
-            "codex --search",
-            "CODEX_HOME=\"$HOME/.codex-work\" codex",
-            "codex -c model_reasoning_effort='high'",
-            "codex -c a_setting_that_is_longer_than_what_stands_under_a_button…",
+        assert_eq!(past("codex", "codex.cmd --yolo @args", "powershell"), "");
+        assert_eq!(past("codex", "codex.cmd --yolo @args", "pwsh"), "");
+        for (app, stays) in [
+            ("codex", "codex --search"),
+            ("codex", "CODEX_HOME=\"$HOME/.codex-work\" codex"),
+            ("codex", "codex -c model_reasoning_effort='high'"),
+            ("claude", "CLAUDE_CONFIG_DIR=\"$HOME/.claude-work\" claude"),
+            ("claude", "op run --env-file=.env -- claude"),
+            ("claude", "aws-vault exec work -- claude"),
+            ("claude", "caffeinate -i claude --dangerously-skip-permissions"),
+            ("claude", CLC),
+            ("claude", "source ~/.keys && claude"),
+            // Another alias.
+            ("claude", "clc"),
         ] {
-            assert_eq!(past(stays, "zsh"), "", "{stays}");
+            assert_eq!(past(app, stays, "zsh"), "", "{stays}");
         }
         assert_eq!(super::past(&[], "codex", "codex", "zsh"), "");
     }
