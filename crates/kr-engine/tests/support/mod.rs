@@ -5,7 +5,7 @@
 
 #![allow(dead_code)]
 
-use kr_engine::api::{self, Event, Hook, Host as HostInfo, Os, Reply, Role, Start, Want};
+use kr_engine::api::{self, Event, Hook, Host as HostInfo, On, Os, Reply, Role, Start, Want};
 use kr_engine::{Asked, Code, Down, Host, Instance, Level, Limits, Local, May};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -119,6 +119,10 @@ impl Host for Notes {
 
     fn cancelled(&self, id: u64) {
         self.note(Heard::Cancelled(id));
+    }
+
+    fn lasts(&self, on: &On) -> bool {
+        *on == On::Person { person: 1 }
     }
 
     fn log(&self, level: Level, line: String) {

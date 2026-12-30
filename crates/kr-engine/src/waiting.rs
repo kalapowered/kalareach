@@ -100,7 +100,7 @@ impl Waiting {
 
     /// At most so many bytes, or whole lines, of which the first may be longer than that.
     pub fn take(&mut self, most: usize, lines: bool) -> (Piece, Vec<u8>) {
-        let mut piece = Piece { at: self.at, again: self.again, ..Piece::default() };
+        let mut piece = Piece { again: self.again, ..Piece::default() };
         self.again = false;
         let mut bytes = Vec::new();
         let taken = if lines {
@@ -110,14 +110,16 @@ impl Waiting {
             bytes.extend_from_slice(&self.bytes[..taken]);
             taken
         };
+        piece.at = self.at;
         self.drop_first(taken);
         piece.over = self.over && self.bytes.is_empty();
         piece.exit = self.exit.filter(|_| piece.over);
         (piece, bytes)
     }
 
-    /// Puts whole lines into `to`, and says how many bytes of what waits they were.
-    fn lines(&self, most: usize, starts: &mut Vec<u64>, to: &mut Vec<u8>) -> usize {
+    /// Puts whole lines into `to`, and says how many bytes of what waits they were. They stand
+    /// behind each other in the stream, so it ends before one that is too long.
+    fn lines(&mut self, most: usize, starts: &mut Vec<u64>, to: &mut Vec<u8>) -> usize {
         let mut taken = 0;
         while taken < self.bytes.len() {
             let rest = &self.bytes[taken..];
@@ -129,13 +131,17 @@ impl Waiting {
                 Some(cut) => cut::strings(&rest[..end], cut, to),
                 None => to.extend_from_slice(&rest[..end]),
             }
-            if before > 0 && to.len() > most {
+            let length = to.len() - before;
+            if before > 0 && (to.len() > most || length > self.longest) {
                 to.truncate(before);
                 break;
             }
-            if to.len() - before > self.longest {
-                to.truncate(before);
-            } else if self.cut.is_some() {
+            if length > self.longest {
+                to.clear();
+                self.drop_first(end);
+                continue;
+            }
+            if self.cut.is_some() {
                 starts.push(self.at + taken as u64);
             }
             taken += end;

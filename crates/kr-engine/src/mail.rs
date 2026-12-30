@@ -5,7 +5,6 @@
 
 use crate::api::{self, Error, Event, Reply, Screen};
 use crate::streams::Stream;
-use crate::wasm::Code;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, Weak};
@@ -51,7 +50,7 @@ pub enum Mail {
         id: u64,
         given: Given,
     },
-    Renew(Arc<Code>),
+    Renew,
     /// After the last event.
     End,
     Stop,

@@ -16,7 +16,7 @@ fn ends(name: &str, fault: &str) -> Wrong {
     let plugin = Plugin::start(name, limits());
     plugin.fault(fault, &[]);
     let down = plugin.down();
-    assert!(down.again && !down.back, "{down:?}");
+    assert!(down.again, "{down:?}");
     plugin.told("start 2");
     plugin.fault("saved", b"it works");
     assert_eq!(plugin.told("saved"), b"it works");
@@ -198,31 +198,20 @@ fn a_request_that_the_host_forgets_fails() {
 }
 
 #[test]
-fn a_new_version_that_goes_wrong_at_once_gives_way_to_the_old_one() {
-    let plugin = Plugin::start("version", limits());
+fn a_new_start_gives_back_its_memory() {
+    let plugin = Plugin::start("memory", limits());
     let instance = plugin.instance.as_ref().unwrap();
     assert!(instance.memory() < 8 << 20);
     plugin.fault("hold", &[]);
     plugin.fault("saved", b"");
     plugin.told("saved");
     assert!(instance.memory() > 40 << 20, "{}", instance.memory());
-    // The same one again gives back its memory.
-    instance.renew(code());
+    instance.renew();
     assert_eq!(plugin.down().why, None);
     plugin.told("start 2");
-    let since = Instant::now();
-    while instance.memory() > 8 << 20 {
-        assert!(since.elapsed() < Duration::from_secs(20));
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    instance.renew(Arc::new(Code::new(module()).unwrap()));
-    assert_eq!(plugin.down().why, None);
-    plugin.told("start 3");
-    plugin.fault("panic", &[]);
-    assert!(plugin.down().back);
-    plugin.told("start 4");
-    plugin.fault("panic", &[]);
-    assert!(!plugin.down().back, "there is no other one");
+    plugin.fault("saved", b"");
+    plugin.told("saved");
+    assert!(instance.memory() < 8 << 20, "{}", instance.memory());
 }
 
 #[test]
@@ -231,7 +220,7 @@ fn it_starts_again_only_when_nobody_waits_for_it_and_misses_nothing() {
     let instance = plugin.instance.as_ref().unwrap();
     plugin.ask(Want::Forget { item: "a".into() }, &[]);
     plugin.hear("the request", |heard| matches!(heard, Heard::Want(..)).then_some(()));
-    instance.renew(code());
+    instance.renew();
     for n in 0..100_u8 {
         plugin.fault("saved", &[n]);
         if n == 50 {
@@ -276,7 +265,7 @@ fn of_many_screens_it_gets_the_last_with_all_rows_that_changed() {
             ..Default::default()
         }));
     };
-    plugin.fault("work", &20_000_000_u64.to_le_bytes());
+    plugin.fault("work", &3_000_000_u64.to_le_bytes());
     screen(1, vec![(0, row("a")), (1, row("b"))]);
     screen(2, vec![(1, row("c"))]);
     screen(3, vec![(2, row("d"))]);

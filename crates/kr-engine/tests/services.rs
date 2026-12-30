@@ -4,7 +4,7 @@
 
 mod support;
 
-use kr_engine::api::{Error, Http, Piece, Reply, Run, Want};
+use kr_engine::api::{Error, Http, On, Piece, Reply, Run, Want};
 use kr_engine::{Program, Stream};
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -190,7 +190,9 @@ fn what_a_given_up_request_would_have_taken_comes_with_the_next() {
     let _to = runtime().block_on(written).unwrap();
     // And the other way: in the order in which it was told.
     for n in 0..100_u8 {
-        plugin.ask(Want::Tell { to: of }, &[n; 100]);
+        plugin.ask(Want::Tell { to: of, on: On::Nobody }, &[n; 100]);
+        // For a wish that is over: it isn't sent.
+        plugin.ask(Want::Tell { to: of, on: On::Person { person: 2 } }, &[n; 7]);
     }
     let mut came = vec![0; 100 * 100];
     let read = tokio::io::AsyncReadExt::read_exact(&mut from, &mut came);
@@ -280,6 +282,7 @@ fn it_talks_http_to_its_own_program_and_to_nobody_else() {
         // Half an answer.
         "HTTP/1.1 200 OK\r\nContent-Length: 500\r\nConnection: close\r\n\r\nhel",
         "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n[\"0123456789\",|\"a\"]",
+        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\ndone",
         "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\ndata: 1\n|data: |2\n",
     ]);
     let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
@@ -301,6 +304,12 @@ fn it_talks_http_to_its_own_program_and_to_nobody_else() {
 
     let cut = Http { cut: Some(4), ..http(format!("http://127.0.0.1:{port}/c")) };
     assert_eq!(plugin.get(Want::Http(cut), &[]).1, b"[\"0123\",\"a\"]");
+
+    // What it is for is over, or still goes on.
+    let on =
+        |person| Http { on: On::Person { person }, ..http(format!("http://127.0.0.1:{port}/d")) };
+    assert_eq!(failed(&plugin.get(Want::Http(on(2)), &[]).0), Error::NotSent);
+    assert!(matches!(plugin.get(Want::Http(on(1)), &[]).0, Reply::Http { status: 200, .. }));
 
     let events = Want::HttpStream(http(format!("http://localhost:{port}/events")));
     let of = stream(&plugin.get(events, &[]).0);
@@ -324,7 +333,7 @@ fn closed_streams_and_given_up_requests_are_told_apart() {
         failed(&plugin.get(Want::Next { of, most: 1, lines: false, now: false }, &[]).0),
         Error::Gone
     );
-    assert_eq!(failed(&plugin.get(Want::Tell { to: of }, b"x").0), Error::Gone);
+    assert_eq!(failed(&plugin.get(Want::Tell { to: of, on: On::Nobody }, b"x").0), Error::Gone);
     // The host hears that nobody waits for its answer any more.
     plugin.ask(Want::Forget { item: "a".into() }, &[]);
     let id = plugin.hear("the request", |heard| match heard {

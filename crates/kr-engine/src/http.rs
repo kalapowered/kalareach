@@ -5,18 +5,21 @@
 use crate::api::{Error, Http};
 use crate::cut;
 use crate::files::Failed;
-use crate::life::kib;
+use crate::life::{Lasts, Room};
+use crate::streams::OVER;
 use reqwest::{Client, Method, Response, Url};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Mutex, OwnedSemaphorePermit};
 use tokio::time::timeout;
 
 /// If the plugin names no limit.
 const WITHIN: Duration = Duration::from_secs(15);
 /// A longer answer is none, also if its strings are cut.
 const LARGEST: usize = 64 << 20;
+/// Only one at a time grows beyond this.
+const SMALL: usize = 1 << 20;
 /// How long we trust that a port is the program's, or isn't. To look costs much on a Mac.
 const ITS: Duration = Duration::from_secs(60);
 const NOT_ITS: Duration = Duration::from_millis(500);
@@ -50,15 +53,17 @@ impl Local {
         its
     }
 
-    /// Sends a request and gives the answer as soon as its head is there.
-    pub async fn send(&self, asked: Http, body: Vec<u8>) -> Result<Response, Failed> {
+    /// Sends a request, if what it is for still lasts then, and gives the answer as soon as its head
+    /// is there.
+    pub async fn send(&self, asked: Http, body: Vec<u8>, lasts: Lasts) -> Result<Response, Failed> {
         let refused = |words: &str| (Error::NotAllowed, format!("{}: {words}", asked.url));
         let url = Url::parse(&asked.url).map_err(|_| refused("not an address"))?;
         let here = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
         if url.scheme() != "http" || !here {
             return Err(refused("not on this computer"));
         }
-        if !self.is_its(url.port_or_known_default().unwrap_or(80)).await {
+        let port = url.port_or_known_default().unwrap_or(80);
+        if !self.is_its(port).await {
             return Err(refused("not served by its program"));
         }
         let method = Method::from_bytes(asked.method.as_bytes());
@@ -70,10 +75,15 @@ impl Local {
         if !body.is_empty() {
             request = request.body(body);
         }
+        if !lasts() {
+            return Err((Error::NotSent, OVER.into()));
+        }
         match timeout(within(&asked), request.send()).await {
             Ok(Ok(answer)) => Ok(answer),
             // It never got there, so it can be asked again.
             Ok(Err(why)) if why.is_connect() || why.is_builder() => {
+                // Whoever listens there next may be somebody else.
+                self.known.lock().await.remove(&port);
                 Err((Error::NotSent, why.to_string()))
             }
             Ok(Err(why)) => Err((Error::Unsure, why.to_string())),
@@ -93,27 +103,21 @@ pub async fn body(
     within: Duration,
     cut: Option<u32>,
     most: usize,
-    room: &Arc<Semaphore>,
+    room: &Room,
 ) -> Result<(Vec<u8>, Option<OwnedSemaphorePermit>), Failed> {
     let too_large = || (Error::TooLarge, "the answer is too large".to_owned());
     let largest = if cut.is_some() { LARGEST } else { most };
     let mut bytes = Vec::new();
-    let mut has = None::<OwnedSemaphorePermit>;
+    let mut turn = None;
     let all = async {
-        while let Some(more) =
-            answer.chunk().await.map_err(|why| (Error::Unsure, why.to_string()))?
-        {
+        let unsure = |why: reqwest::Error| (Error::Unsure, why.to_string());
+        while let Some(more) = answer.chunk().await.map_err(unsure)? {
             if bytes.len() + more.len() > largest {
                 return Err(too_large());
             }
             bytes.extend_from_slice(&more);
-            let needs = kib(bytes.len() as u64) as usize;
-            let missing = needs - has.as_ref().map_or(0, |has| has.num_permits());
-            if let Ok(more) = room.clone().acquire_many_owned(missing as u32).await {
-                match &mut has {
-                    Some(has) => has.merge(more),
-                    None => has = Some(more),
-                }
+            if bytes.len() > SMALL && turn.is_none() {
+                turn = room.large.acquire().await.ok();
             }
         }
         Ok(())
@@ -126,8 +130,8 @@ pub async fn body(
         if bytes.len() > most {
             return Err(too_large());
         }
-        has = has.and_then(|mut has| has.split(kib(bytes.len() as u64) as usize));
     }
+    let has = room.take(bytes.len() as u64).await;
     Ok((bytes, has))
 }
 

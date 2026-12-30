@@ -3,7 +3,7 @@
 //! One life of a plugin, from a start to its end: the requests that it has open and its streams.
 //! What takes long is done by tasks beside it, and their answers are messages again.
 
-use crate::api::{self, Error, Event, Http, Reply, Request, Want};
+use crate::api::{self, Error, Event, Http, On, Reply, Request, Want};
 use crate::files::{self, Failed, May, failed};
 use crate::http;
 use crate::instance::Keeper;
@@ -37,8 +37,7 @@ pub struct Life {
     next: u64,
     /// What people wait for.
     pub wishes: HashSet<Wish>,
-    /// For what is read, in KiB.
-    room: Arc<Semaphore>,
+    room: Room,
     looks: Arc<Semaphore>,
     asks: Arc<Semaphore>,
 }
@@ -113,7 +112,7 @@ impl Life {
             streams: HashMap::new(),
             next: 1,
             wishes: HashSet::new(),
-            room: Arc::new(Semaphore::new(limits.waiting >> 10)),
+            room: Room::new(limits.waiting.max(limits.message())),
             looks: Arc::new(Semaphore::new(AT_ONCE)),
             asks: Arc::new(Semaphore::new(AT_ONCE)),
         })
@@ -231,9 +230,9 @@ impl Life {
                     What::Sent
                 }
             },
-            Want::Tell { to } => {
+            Want::Tell { to, on } => {
                 match self.streams.get(&to) {
-                    Some(stream) => stream.tell(tail, asked),
+                    Some(stream) => stream.tell(tail, asked, lasts(keeper, on)),
                     None => asked.failed(Error::Gone, "the stream is closed"),
                 }
                 What::Sent
@@ -261,11 +260,11 @@ impl Life {
                         Ok((path, length))
                     };
                     let (path, length) = disk(&shared, turn.clone(), length).await?;
-                    let room = all.acquire_many_owned(kib(length)).await;
+                    let room = all.take(length).await;
                     // What it has grown by since comes the next time.
                     let read = move || files::read(&path, from, length).map_err(|why| failed(&why));
                     let (bytes, reply) = disk(&shared, turn, read).await?;
-                    Ok(Given::Reply(reply, bytes, room.ok()))
+                    Ok(Given::Reply(reply, bytes, room))
                 })
             }
             Want::LineBefore { path, at, lines } => self.quick_look(keeper, asked, move || {
@@ -311,21 +310,25 @@ impl Life {
             }
             Want::Http(http) => {
                 let (all, most) = (self.room.clone(), keeper.limits.message());
+                let lasts = lasts(keeper, http.on.clone());
                 self.http(keeper, asked, async move {
                     let (within, cut) = (http::within(&http), http.cut);
-                    let answer = local(&may, http, tail).await?;
+                    let answer = local(&may, http, tail, lasts).await?;
                     let (status, headers) = (answer.status().as_u16(), http::headers(&answer));
                     let (body, room) = http::body(answer, within, cut, most, &all).await?;
                     Ok(Given::Reply(Reply::Http { status, headers }, body, room))
                 })
             }
-            Want::HttpStream(http) => self.http(keeper, asked, async move {
-                let cut = http.cut;
-                let answer = local(&may, http, tail).await?;
-                let status = answer.status().as_u16();
-                let stream = Stream::of(Source::Http(answer, cut), None);
-                Ok(Given::Stream(Arc::new(stream), status))
-            }),
+            Want::HttpStream(http) => {
+                let lasts = lasts(keeper, http.on.clone());
+                self.http(keeper, asked, async move {
+                    let cut = http.cut;
+                    let answer = local(&may, http, tail, lasts).await?;
+                    let status = answer.status().as_u16();
+                    let stream = Stream::of(Source::Http(answer, cut), None);
+                    Ok(Given::Stream(Arc::new(stream), status))
+                })
+            }
             Want::Unknown => {
                 asked.failed(Error::NotAllowed, "kr doesn't know this request");
                 What::Sent
@@ -411,14 +414,47 @@ fn limited<Works: Future<Output = Result<Given, Failed>> + Send + 'static>(
     What::Task(keeper.runtime.spawn(task).abort_handle())
 }
 
-/// How many KiB these bytes take.
-pub fn kib(bytes: u64) -> u32 {
-    u32::try_from((bytes >> 10) + 1).unwrap_or(u32::MAX)
+/// Room for what was read and that the plugin doesn't have yet.
+#[derive(Clone)]
+pub struct Room {
+    /// In KiB.
+    all: Arc<Semaphore>,
+    /// For the one body that grows large.
+    pub large: Arc<Semaphore>,
 }
 
-async fn local(may: &May, http: Http, tail: Vec<u8>) -> Result<reqwest::Response, Failed> {
+impl Room {
+    fn new(bytes: usize) -> Room {
+        let all = Semaphore::new(Room::kib(bytes as u64) as usize);
+        Room { all: Arc::new(all), large: Arc::new(Semaphore::new(1)) }
+    }
+
+    fn kib(bytes: u64) -> u32 {
+        u32::try_from((bytes >> 10) + 1).unwrap_or(u32::MAX)
+    }
+
+    /// Waits until there is room for so many bytes. It is free again when this is dropped.
+    pub async fn take(&self, bytes: u64) -> Option<OwnedSemaphorePermit> {
+        self.all.clone().acquire_many_owned(Room::kib(bytes)).await.ok()
+    }
+}
+
+/// Says whether what this is for still goes on.
+pub type Lasts = Box<dyn Fn() -> bool + Send + Sync>;
+
+fn lasts(keeper: &Keeper, on: On) -> Lasts {
+    let host = keeper.host.clone();
+    Box::new(move || on == On::Nobody || host.lasts(&on))
+}
+
+async fn local(
+    may: &May,
+    http: Http,
+    tail: Vec<u8>,
+    lasts: Lasts,
+) -> Result<reqwest::Response, Failed> {
     match &may.http {
-        Some(local) => local.send(http, tail).await,
+        Some(local) => local.send(http, tail, lasts).await,
         None => Err((Error::NotAllowed, "it may use no HTTP".into())),
     }
 }

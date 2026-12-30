@@ -4,7 +4,7 @@
 //! does what it asked for. When it goes wrong, all that it has open is closed, the host is told,
 //! and it starts again with what the host then says.
 
-use crate::api::{self, Event, Start, Want};
+use crate::api::{self, Event, On, Start, Want};
 use crate::files::May;
 use crate::life::{Life, Next};
 use crate::mail::{Asked, Mail, Post, Shared};
@@ -18,13 +18,11 @@ use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 use tokio::runtime::Handle;
 
-/// A new version that goes wrong in this time gives way to the one before it.
-const PROVEN: Duration = Duration::from_secs(60);
 /// What a plugin has after the end of its process, for the last lines of a file.
 const LAST: Duration = Duration::from_secs(5);
 
-/// Where a plugin runs: it answers what needs a session, a phone or the terminal. All of this is
-/// called on the plugin's own thread, one after the other.
+/// Where a plugin runs: it answers what needs a session, a phone or the terminal. All of this but
+/// [`Host::lasts`] is called on the plugin's own thread, one after the other.
 pub trait Host: Send + Sync + 'static {
     /// Its first message, asked for before every start, and what was saved. What it is told from
     /// now on comes after it. `fresh`: the last one didn't get through its first message, so what
@@ -34,6 +32,9 @@ pub trait Host: Send + Sync + 'static {
     fn want(&self, asked: Asked, want: Want, tail: Vec<u8>);
     /// It doesn't want the answer to this any more.
     fn cancelled(&self, id: u64);
+    /// Whether what a request over HTTP or a line in a stream is for still goes on: it is asked in
+    /// the moment in which that would be sent, on another thread. It may not wait for anything.
+    fn lasts(&self, on: &On) -> bool;
     fn log(&self, level: Level, line: String);
     /// It has ended, and all that it had open is closed.
     fn down(&self, down: Down);
@@ -45,13 +46,11 @@ pub struct Down {
     /// It went wrong. What it was told and didn't get to is forgotten.
     ///
     /// None and `again`: the host wanted a new one, see [`Instance::renew`]. That gets what this
-    /// one didn't get to, and nobody waits for anything from this one. None and not `again`: its
+    /// one didn't get to, and nobody waited for anything from this one. None and not `again`: its
     /// process had ended.
     pub why: Option<Wrong>,
     /// It starts again soon. Otherwise it went wrong too often and stays down.
     pub again: bool,
-    /// The new version went wrong at once, and the one before it is back.
-    pub back: bool,
 }
 
 /// A plugin that runs. It ends when this is dropped.
@@ -76,11 +75,10 @@ impl Instance {
         let post = Post { mail: sender, shared: Arc::new(Shared::new(limits.waiting)) };
         let keeper = Keeper {
             code,
-            newer: None,
-            before: None,
+            renew: false,
             may: Arc::new(may),
             runtime,
-            host: Box::new(host),
+            host: Arc::new(host),
             mail,
             post: post.clone(),
             last: None,
@@ -98,10 +96,10 @@ impl Instance {
         self.post.tell(event, tail);
     }
 
-    /// Starts it again as soon as nobody waits for anything from it: with a newer version, or with
-    /// the same one to give back memory, which never gets less by itself.
-    pub fn renew(&self, code: Arc<Code>) {
-        let _ = self.post.mail.send(Mail::Renew(code));
+    /// Starts it again as soon as nobody waits for anything from it. That is the only way to get
+    /// back memory, which never gets less by itself.
+    pub fn renew(&self) {
+        let _ = self.post.mail.send(Mail::Renew);
     }
 
     /// Bytes of memory that it holds.
@@ -131,14 +129,12 @@ impl Drop for Instance {
 /// The thread: one life of the plugin after the other.
 pub(crate) struct Keeper {
     code: Arc<Code>,
-    /// It takes the place of the other one as soon as it can.
-    newer: Option<Arc<Code>>,
-    /// The version before this one, until this one has proven itself.
-    before: Option<Arc<Code>>,
+    /// It is to start again as soon as it can.
+    renew: bool,
     pub limits: Limits,
     pub may: Arc<May>,
     pub runtime: Handle,
-    pub host: Box<dyn Host>,
+    pub host: Arc<dyn Host>,
     pub mail: Receiver<Mail>,
     pub post: Post,
     /// Its process has ended, and it has until then.
@@ -161,11 +157,7 @@ impl Keeper {
             if !self.pause(wait) || !renewed && !self.forget() {
                 break;
             }
-            if let Some(newer) = self.newer.take() {
-                let new = !Arc::ptr_eq(&newer, &self.code);
-                let before = std::mem::replace(&mut self.code, newer);
-                self.before = new.then_some(before);
-            }
+            self.renew = false;
             let (start, saved) = self.host.start(fresh);
             let Ok(start) = api::pack(&start, &saved) else { return };
             let began = Instant::now();
@@ -178,7 +170,7 @@ impl Keeper {
                 Ok(Finish::Over) => break,
                 Ok(Finish::Renew) => {
                     (wait, fresh) = (Duration::ZERO, false);
-                    self.host.down(Down { why: None, again: true, back: false });
+                    self.host.down(Down { why: None, again: true });
                     continue;
                 }
                 // The same flag ends its work in both cases.
@@ -188,25 +180,19 @@ impl Keeper {
                 Err(_) if self.last.is_some() => break,
                 Err(why) => why,
             };
-            let ran = began.elapsed();
-            let back = self.before.take().filter(|_| ran < PROVEN);
-            let gives_way = back.is_some();
-            if gives_way || ran > self.limits.well {
+            if began.elapsed() > self.limits.well {
                 fails = 0;
-            }
-            if let Some(before) = back {
-                self.code = before;
             }
             let again = self.limits.again.get(fails).copied();
             fails += 1;
             (wait, fresh) = (again.unwrap_or_default(), !started);
-            self.host.down(Down { why: Some(why), again: again.is_some(), back: gives_way });
+            self.host.down(Down { why: Some(why), again: again.is_some() });
             if again.is_none() {
                 return;
             }
         }
         if self.last.is_some() {
-            self.host.down(Down { why: None, again: false, back: false });
+            self.host.down(Down { why: None, again: false });
         }
     }
 
@@ -216,8 +202,7 @@ impl Keeper {
             match mail {
                 Mail::Event { message, .. } => self.post.shared.took(&message),
                 Mail::Screen(number) => drop(self.post.shared.screen(number)),
-                Mail::Renew(code) => self.newer = Some(code),
-                Mail::Answer { .. } => {}
+                Mail::Renew | Mail::Answer { .. } => {}
                 Mail::End => self.last = Some(Instant::now()),
                 Mail::Stop => return false,
             }
@@ -251,7 +236,7 @@ impl Keeper {
         life.after(self, left)?;
         *started = true;
         loop {
-            if self.newer.is_some() && self.last.is_none() && life.at_rest() {
+            if self.renew && self.last.is_none() && life.at_rest() {
                 return Ok(Finish::Renew);
             }
             if self.last.is_some() && life.is_through() {
@@ -279,8 +264,8 @@ impl Keeper {
                     }
                 }
                 Mail::Answer { .. } => continue,
-                Mail::Renew(code) => {
-                    self.newer = Some(code);
+                Mail::Renew => {
+                    self.renew = true;
                     continue;
                 }
                 Mail::End => {

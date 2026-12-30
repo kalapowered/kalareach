@@ -6,8 +6,9 @@
 //! Bytes wait in `waiting.rs` until they are handed over. A request that is given up has therefore
 //! taken nothing, and the next one goes on where the last one ended.
 
-use crate::api::Piece;
+use crate::api::{Error, Piece};
 use crate::files::failed;
+use crate::life::Lasts;
 use crate::mail::Asked;
 use crate::processes::Running;
 use crate::waiting::Waiting;
@@ -32,6 +33,9 @@ const NOW: Duration = Duration::from_millis(10);
 /// What was sent before a stream was closed is given this long to arrive.
 const LAST: Duration = Duration::from_secs(2);
 
+/// Why something wasn't sent.
+pub const OVER: &str = "what it was for is over";
+
 pub type Reads = Box<dyn AsyncRead + Send + Unpin>;
 pub type Writes = Box<dyn AsyncWrite + Send + Unpin>;
 
@@ -44,11 +48,13 @@ pub struct Stream {
 
 /// The way to the other side.
 struct Writer {
-    /// Bytes, and who wants to hear that they are gone.
-    queue: mpsc::UnboundedSender<(Vec<u8>, Asked)>,
+    queue: mpsc::UnboundedSender<Told>,
     /// Dropped with it, which tells the task that the stream is closed.
     _open: oneshot::Sender<()>,
 }
+
+/// Bytes, who wants to hear that they are gone, and what they are for.
+type Told = (Vec<u8>, Asked, Lasts);
 
 /// Where the bytes come from.
 pub(crate) enum Source {
@@ -103,23 +109,28 @@ impl Stream {
         lock(&self.waiting).take(most.max(1), lines)
     }
 
-    /// Sends bytes to the other side, after all that was sent before.
-    pub(crate) fn tell(&self, bytes: Vec<u8>, asked: Asked) {
+    /// Sends bytes to the other side, after all that was sent before, and only if what they are for
+    /// still lasts then.
+    pub(crate) fn tell(&self, bytes: Vec<u8>, asked: Asked, lasts: Lasts) {
         match &self.writes {
             // If the other side is gone, `asked` is dropped, and that is its answer.
-            Some(writer) => drop(writer.queue.send((bytes, asked))),
-            None => asked.failed(crate::api::Error::NotAllowed, "nothing can be sent there"),
+            Some(writer) => drop(writer.queue.send((bytes, asked, lasts))),
+            None => asked.failed(Error::NotAllowed, "nothing can be sent there"),
         }
     }
 }
 
 async fn write(
     mut to: Writes,
-    mut queue: mpsc::UnboundedReceiver<(Vec<u8>, Asked)>,
+    mut queue: mpsc::UnboundedReceiver<Told>,
     closed: oneshot::Receiver<()>,
 ) {
     let all = async {
-        while let Some((bytes, asked)) = queue.recv().await {
+        while let Some((bytes, asked, lasts)) = queue.recv().await {
+            if !lasts() {
+                asked.failed(Error::NotSent, OVER);
+                continue;
+            }
             let done = async {
                 to.write_all(&bytes).await?;
                 to.flush().await
