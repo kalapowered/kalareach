@@ -44,7 +44,7 @@ OURS = ["more", "most", "r", "env", "time", "screen"]
 # How the names of a shell's scripts end.
 SCRIPTS = {".sh": "sh", ".ps1": "powershell"}
 
-TESTS = re.compile(r"/(tests?|testdata|androidTest|debug|Fake|UITests)/|/tests\.rs$")
+TESTS = re.compile(r"/(tests?|testdata|androidTest|debug|Fake|UITests)/|[/_]tests\.rs$")
 # Of Rust, Swift, Kotlin and Java.
 CODE = re.compile(
     r"""
