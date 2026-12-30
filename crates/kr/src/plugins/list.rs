@@ -228,11 +228,14 @@ fn is_inside(id: &str, hash: &str) -> bool {
 /// signed. If this `kr` can't run it all the same, the one that it has stays.
 fn look_through(list: &List, id: &str, listed: &Listed, module: &[u8]) -> anyhow::Result<()> {
     let hash = &listed.sha256;
-    if note(hash, SOUND).exists() {
+    let text = list.plugins.get(&format!("{id}.toml"));
+    // Another list can say something else of the same module, and that has to fit too.
+    let said = hash_of(json!([id, listed, text]).to_string().as_bytes());
+    if std::fs::read_to_string(note(hash, SOUND)).is_ok_and(|before| before == said) {
         return Ok(());
     }
-    match check(id, listed, module, list.plugins.get(&format!("{id}.toml"))) {
-        Ok(()) => std::fs::write(note(hash, SOUND), "").map_err(download::disk)?,
+    match check(id, listed, module, text) {
+        Ok(()) => std::fs::write(note(hash, SOUND), said).map_err(download::disk)?,
         Err(why) => leave_out(id, hash, &why),
     }
     Ok(())
@@ -641,6 +644,21 @@ mod tests {
         pass_over_none();
         served.bring().await.unwrap();
         assert!(!served.has("one") && served.asked.get() == 1);
+    }
+
+    /// The next list names the same module, but its plugin file says something else.
+    #[tokio::test]
+    async fn one_that_was_sound_has_to_fit_the_next_list_too() {
+        let mut served = Served::new(&[("one", module("one", "i")), ("two", module("two", "k"))]);
+        served.bring().await.unwrap();
+        served.bring().await.unwrap();
+        assert!(served.has("one") && served.has("two"));
+        let other = manifest("one").replace("['one']", "['another']");
+        served.list.plugins.insert("one.toml".into(), other);
+        served.bring().await.unwrap();
+        assert!(!served.has("one") && served.has("two"));
+        assert_eq!(served.list.left_out(), ["one: its plugin file on the list is another one"]);
+        assert_eq!(served.asked.get(), 2);
     }
 
     #[tokio::test]
