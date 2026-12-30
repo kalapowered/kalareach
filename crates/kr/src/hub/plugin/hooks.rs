@@ -90,7 +90,9 @@ pub fn arrives(
     shell: u32,
     hook: Hook,
 ) {
-    let front = front.filter(|front| front.module.id == module.id);
+    // One without an instance can answer only for its own process, and that is that nobody does.
+    let hears = |one: &Arc<Follower>| one.state().hears;
+    let front = front.filter(|front| front.module.id == module.id && hears(front));
     let Hook { id, event, about, reply, .. } = hook;
     let mut told = about.unwrap_or_else(|| before(module, &id, &event));
     // One that waits: dropping this lets the program go on without us. The others have their word
@@ -110,7 +112,7 @@ pub fn arrives(
     let whose = all.iter().find(|one| {
         one.module.id == module.id
             && (is_it(one.process.pid, one.process.started)
-                || one.state().also.get(&pid).is_some_and(|since| is_it(pid, *since)))
+                || hears(one) && one.state().also.get(&pid).is_some_and(|since| is_it(pid, *since)))
     });
     match whose.or(front) {
         Some(one) => {
