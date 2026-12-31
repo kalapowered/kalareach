@@ -733,7 +733,8 @@ def long_one(r):
             json.dump({"info": info, "messages": [talk(n + 1) for n in range(length)]}, file)
         # Of a long round only the end is read, so how many there are says nothing.
         before = {item["id"] for item in r.items()}
-        run(f"opencode session import '{file.name}'; opencode --session {session}")
+        # Not by OpenCode's background server: its port is one that the system also gives to others.
+        run(f"opencode session import --standalone '{file.name}'; opencode --session {session}")
         last = lambda item: item["text"] == f"Row {length}"
         wait("the last row", lambda: r.find("said", last), 60)
         # On a slow computer it says so first.
