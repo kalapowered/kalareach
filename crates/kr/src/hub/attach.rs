@@ -284,6 +284,7 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         unused,
         taken_over: !newcomer,
         asked,
+        late: false,
         agent: pending.agent.or_else(|| entry.and_then(|entry| entry.agent)),
         web_apps: Default::default(),
     });

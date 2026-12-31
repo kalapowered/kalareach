@@ -6,6 +6,7 @@
 //! makes the random id and keeps it when it has to connect again. This is only the list.
 
 use super::session::now;
+use super::terminal_card::new_id;
 use super::{Hub, State, Who};
 use crate::change::{self, Files};
 use crate::hub::call::no;
@@ -91,6 +92,10 @@ const TAKE: Duration = Duration::from_secs(16);
 /// How long after its start the main process waits for an ask that it doesn't know. Whoever asked
 /// the one before asks again within a few seconds, under the same id.
 const AGAIN: Duration = Duration::from_secs(10);
+/// How long after its start the phones wait for all of those. A phone gives up a line on which
+/// nothing comes for eight seconds, and the answer that it brings is to meet a question that takes
+/// longer.
+const PHONES_WAIT: Duration = Duration::from_secs(5);
 /// For this long after its start an ask may be one that the main process before this one had, and
 /// waits as long as that did: a plugin gets ten seconds for each try to come back. Later the same id
 /// is a dialog that has come up once more.
@@ -200,6 +205,11 @@ pub struct AskTicket {
 }
 
 impl AskTicket {
+    /// What the phones call it.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
     /// The way that the first answer comes, for whoever keeps the ticket elsewhere.
     pub fn answers(&mut self) -> Option<oneshot::Receiver<Reply>> {
         self.reply.take()
@@ -306,24 +316,45 @@ impl Hub {
         asked
     }
 
+    /// Returns once all that waited for the person before the last start is back, or won't be any
+    /// more. A phone that hears sooner what there is takes what it doesn't find for over, and never
+    /// rings for it again.
+    pub async fn all_asked_again(&self) {
+        let mut changes = self.changes.subscribe();
+        let back = async {
+            while self.state().sessions.values().any(|live| !live.asked.is_empty()) {
+                // Too many changes to read them all are changes too.
+                if let Err(broadcast::error::RecvError::Closed) = changes.recv().await {
+                    return;
+                }
+            }
+        };
+        let _ = timeout_at(self.since + PHONES_WAIT, back).await;
+    }
+
     /// Puts something in front of the person on all their phones.
     pub fn ask(self: &Arc<Self>, mut ask: Ask) -> AskTicket {
         fit(&mut ask);
         let (send, receive) = oneshot::channel();
         // There before the ask goes out: a phone may press a key on it at once.
         let (tap, taps) = mpsc::unbounded_channel();
-        let id = ask.id.clone();
         let session = ask.session.clone();
         {
             let mut state = self.state();
             let live = state.sessions.get_mut(&session);
-            let before = live.and_then(|live| live.asked.remove(&id));
+            let late = live.as_ref().is_some_and(|live| live.late);
+            let before = live.and_then(|live| live.asked.remove(&ask.id));
+            if late && before.is_some() {
+                // A phone takes no card any more with the name of one that is over.
+                ask.id = new_id();
+            }
             // Stamped under the lock that `open_asks` reads under: what a list leaves out is never
             // older than the list. Before the ones from the last start are back, no list goes out.
             ask.since = before.filter(|_| self.since.elapsed() < BACK).unwrap_or_else(now);
             let open = Open { ask: ask.clone(), to: Some(send), from: None, taps: tap };
-            state.asks.open.insert(id.clone(), open);
+            state.asks.open.insert(ask.id.clone(), open);
         }
+        let id = ask.id.clone();
         self.send(Event::Ask { ask });
         self.update(&session, |_| {});
         AskTicket { hub: self.clone(), id, reply: Some(receive), taps }

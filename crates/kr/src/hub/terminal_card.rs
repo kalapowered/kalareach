@@ -88,7 +88,7 @@ pub struct TerminalCard {
     pub offer: Option<Offer>,
 }
 
-fn new_id() -> String {
+pub fn new_id() -> String {
     system::random::<16>().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -225,6 +225,12 @@ impl TerminalCard {
                 || up.pressed.as_ref().is_some_and(|pressed| pressed.sends)
                     && up.seen != of_command(&piece(rows), offer.stamp)
         })
+    }
+
+    /// Whether this is what waited before the last start.
+    pub fn knows(&self, rows: &[String], offer: &Offer) -> bool {
+        let known = self.known.as_ref();
+        known.is_some_and(|known| known.seen == of_command(&piece(rows), offer.stamp))
     }
 
     /// Takes it off the phone, as answered.
@@ -398,7 +404,8 @@ impl TerminalCard {
                     sends: false,
                 });
                 let id = known.map_or_else(new_id, |known| known.id);
-                let ticket = cx.ask(id.clone(), app_name, shown(rows));
+                let ticket = cx.ask(id, app_name, shown(rows));
+                let id = ticket.id().to_owned();
                 let headline = headline.to_owned();
                 let next = None;
                 let up = Up { id, ticket, headline, seen, typed, back_only, page, pressed, next };

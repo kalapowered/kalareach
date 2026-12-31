@@ -108,6 +108,7 @@ async fn a_turn_and_a_question_are_as_old_as_before_a_restart() {
         shell.notes(&format!("started {before} times before")).await;
         assert_eq!(wait("the question", asked).await, since, "{before}");
     }
+    assert_eq!(*shell.phone.gone.lock().unwrap(), [""; 0]);
     assert_eq!(shell.now().state, SessionState::NeedsYou { since });
     let yes = Answer::Allow { always: None };
     shell.core.answer(shell.machine.clone(), ask, yes).await.expect("answered");

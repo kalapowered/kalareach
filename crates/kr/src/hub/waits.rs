@@ -185,10 +185,6 @@ impl Waits {
         let (text, offer, back_only) = match found {
             Some(asked) => {
                 let now = Instant::now();
-                if asked.unsure && !self.card.up() && now < self.printed + UNSURE {
-                    self.look = Some(self.printed + UNSURE);
-                    return;
-                }
                 // What gives its program a terminal of its own keeps this one raw.
                 let whole = plugins::terminal_of(name).is_some() && read_as_line(&asked.text)
                     || Shell::called(name)
@@ -202,6 +198,11 @@ impl Waits {
                     stamp: self.stamp,
                     from: asked.from,
                 };
+                let new = !self.card.up() && !self.card.knows(&rows, &offer);
+                if asked.unsure && new && now < self.printed + UNSURE {
+                    self.look = Some(self.printed + UNSURE);
+                    return;
+                }
                 // Another question gets another card, so that a phone hears of it, and only once
                 // it has stood still: it must not appear under a finger.
                 if self.card.moved_on(&asked.text, &rows, &offer) {

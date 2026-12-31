@@ -211,6 +211,7 @@ impl Follower {
         }
         card.id.clone_from(&phones);
         let mut ticket = self.cx.put_ask(card);
+        ticket.id().clone_into(&mut phones);
         let answers = ticket.answers();
         let id = ask.id.clone();
         let new = phones.clone();

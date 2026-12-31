@@ -67,6 +67,38 @@ async fn a_session_whose_holder_hangs_for_long_stays_on_the_phone() {
     stays_for(30).await;
 }
 
+/// A phone that has heard that a question is over rings no more for its name. So over a restart it
+/// hears that of none that still waits, and where it had to, the question comes back as a new one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_that_still_waits_over_a_restart_can_ring_again() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    let holder = holder(&machine, &shell.session);
+    let line = "bash -c 'read -p \"Name it: \" name; echo got-$name'";
+    shell.say(line, Vec::new());
+    let first = shell.carded("Name it:").await;
+    machine.restart();
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    assert_eq!(shell.carded("Name it:").await.ask, first.ask);
+    assert_eq!(*shell.phone.gone.lock().unwrap(), [""; 0]);
+
+    machine.restart_after(|_| signal(holder, libc::SIGSTOP));
+    let gone = || shell.phone.gone.lock().unwrap().first().cloned();
+    assert_eq!(wait("the phone takes it for over", gone).await, first.ask);
+    signal(holder, libc::SIGCONT);
+    let second = shell.carded("Name it:").await;
+    assert_ne!(second.ask, first.ask);
+    // It keeps that name.
+    machine.restart();
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    assert_eq!(shell.carded("Name it:").await.ask, second.ask);
+    assert_eq!(*shell.phone.gone.lock().unwrap(), [first.ask]);
+    shell.say("kala", Vec::new());
+    assert!(shell.done(line).await.output.contains("got-kala"));
+}
+
 /// One that never answers and is gone in the end is closed for the phone too, and only then.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_whose_holder_dies_without_an_answer_ends() {

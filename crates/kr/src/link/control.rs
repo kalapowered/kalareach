@@ -62,6 +62,7 @@ pub async fn run(
     apps::look_again();
     let _ = to.set_priority(2);
     let (out, queue) = mpsc::channel(64);
+    link.inner.hub.all_asked_again().await;
     let (now, changes) = link.inner.hub.watch();
     // The welcome is queued before anything else can be, so it is first.
     let removals = link.inner.phones.removals();

@@ -61,6 +61,8 @@ struct Phone {
     failed: Mutex<usize>,
     /// How the questions ended that somebody answered, by their ids.
     over: Mutex<Vec<(String, AskOver)>>,
+    /// The ids of those that ended without an answer.
+    gone: Mutex<Vec<String>>,
     /// The session is closed, and its screen with what stood in it.
     ended: Mutex<bool>,
 }
@@ -71,8 +73,9 @@ impl MachinesListener for Phone {
     }
     fn ask_over(&self, _machine: String, ask: String, over: AskOver) {
         // One whose place another took is gone, and may be so only after that one was answered.
-        if matches!(over, AskOver::Answered { .. }) {
-            self.over.lock().unwrap().push((ask, over));
+        match over {
+            AskOver::Answered { .. } => self.over.lock().unwrap().push((ask, over)),
+            _ => self.gone.lock().unwrap().push(ask),
         }
     }
 }
