@@ -387,7 +387,7 @@ fn linked(id: &str) -> Option<Module> {
 }
 
 /// For a test of what the host does by itself: one that hears everything and wants nothing.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub fn silent() -> Arc<Module> {
     struct Silent;
     impl Native for Silent {

@@ -117,7 +117,7 @@ struct Call {
 
 impl Client {
     /// For a test without a holder: nothing that it is asked is done.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn without_holder() -> Client {
         let nobody = || mpsc::channel(1).0;
         let (typing, drops) = (mpsc::channel(1).0, Arc::default());
