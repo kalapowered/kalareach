@@ -14,19 +14,14 @@ import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.Placeable
-import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -43,9 +38,8 @@ import to.kala.reach.design.Chip
 import to.kala.reach.design.IconAction
 import to.kala.reach.design.Space
 import to.kala.reach.design.Type
-import to.kala.reach.design.fadeEnd
+import to.kala.reach.design.fadeSides
 import to.kala.reach.design.kala
-import to.kala.reach.design.wholeIn
 import to.kala.reach.design.widthOf
 import uniffi.kr_wire.PaletteCommand
 
@@ -112,7 +106,6 @@ private fun Chips(
     val tap = rememberTap(commands)
     val density = LocalDensity.current
     val across = rememberScrollState()
-    var window by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val rows = commands.rowOf(chips)
     val size = LocalWindowInfo.current.containerSize
     // Settled once for a set of commands and a width: a label that gets longer moves none of them.
@@ -129,8 +122,8 @@ private fun Chips(
         if (sent == null) return@LaunchedEffect
         withFrameNanos {}
         val chip = laid.at[sent] ?: return@LaunchedEffect
-        val end = chip.last + with(density) { 24.dp.roundToPx() } - across.viewportSize
-        if (end > across.value) across.scrollTo(end) else if (chip.first < across.value) across.scrollTo(chip.first)
+        val end = chip.last + with(density) { 44.dp.roundToPx() } - across.viewportSize
+        if (end > across.value) across.scrollTo(end) else if (chip.first < across.value) across.scrollTo(chip.first - with(density) { 44.dp.roundToPx() })
     }
     Layout(
         {
@@ -140,17 +133,17 @@ private fun Chips(
                     Chip(
                         command.name, { tap(command, null) },
                         // Read out by use, not one row after the other.
-                        Modifier.wholeIn { window }.semantics { traversalIndex = at.toFloat() }.testTag("command-${command.id}"),
+                        Modifier.semantics { traversalIndex = at.toFloat() }.testTag("command-${command.id}"),
                         icon = command.sign,
                         enabled = commands.free && !grey(command.id), busy = commands.sending == command.id, mono = command.alias,
                     )
                 }
             }
         },
-        modifier.semantics { isTraversalGroup = true }.onPlaced { window = it }.fadeEnd(across).horizontalScroll(across),
+        modifier.semantics { isTraversalGroup = true }.fadeSides(across).horizontalScroll(across),
     ) { buttons, constraints ->
         val gap = 8.dp.roundToPx()
-        // None is wider than the room: cut at an end, it would not be drawn at all.
+        // None is wider than the room, or it would never be seen whole.
         val placed = buttons.map { it.measure(Constraints(maxWidth = constraints.minWidth.coerceAtLeast(1))) }
         val fits = laid.fits
             ?: (placed.sumOf { it.width + gap } - gap <= constraints.minWidth - spare).also { laid.fits = it }

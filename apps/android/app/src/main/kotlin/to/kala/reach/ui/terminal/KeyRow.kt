@@ -62,10 +62,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import org.connectbot.terminal.VTermKey
 import to.kala.reach.R
-import to.kala.reach.design.fadeEnd
-import to.kala.reach.design.wholeIn
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onPlaced
+import to.kala.reach.design.fadeSides
 import to.kala.reach.design.Type
 import to.kala.reach.design.kala
 import to.kala.reach.design.pressable
@@ -165,33 +162,32 @@ fun KeyRow(
     } else Modifier.background(p.fill)
     Row(Modifier.fillMaxWidth().then(tray).padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         val across = rememberScrollState()
-        var window by remember { mutableStateOf<LayoutCoordinates?>(null) }
-        val row = { window }
         Row(
-            Modifier.weight(1f).onPlaced { window = it }.fadeEnd(across).horizontalScroll(across),
+            // Short, so that Enter, which ends at the edge of an ordinary phone, can be read.
+            Modifier.weight(1f).fadeSides(across, 16.dp).horizontalScroll(across),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Key("esc", { special(VTermKey.ESCAPE) }, modifier = Modifier.wholeIn(row), enabled = live)
-            Key("tab", { special(VTermKey.TAB) }, modifier = Modifier.wholeIn(row), enabled = live)
+            Key("esc", { special(VTermKey.ESCAPE) }, enabled = live)
+            Key("tab", { special(VTermKey.TAB) }, enabled = live)
             // Shift+Tab changes an agent's mode and Enter answers a dialog, with no keyboard up.
-            Key("⇧tab", { special(VTermKey.TAB, 1) }, label = stringResource(R.string.shift_tab), modifier = Modifier.wholeIn(row), enabled = live)
+            Key("⇧tab", { special(VTermKey.TAB, 1) }, label = stringResource(R.string.shift_tab), enabled = live)
             val now = { System.currentTimeMillis() }
-            Key("ctrl", { hold { mods.tapCtrl(now()) } }, held = mods.ctrl, modifier = Modifier.wholeIn(row), enabled = live)
+            Key("ctrl", { hold { mods.tapCtrl(now()) } }, held = mods.ctrl, enabled = live)
             // Up to Enter fits an ordinary phone; the rest are a swipe away.
-            Arrows(row, live) { code -> special(code) }
-            Key("⏎", { special(VTermKey.ENTER) }, label = stringResource(R.string.enter_key), modifier = Modifier.wholeIn(row), enabled = live)
-            Key("alt", { hold { mods.tapAlt(now()) } }, held = mods.alt, modifier = Modifier.wholeIn(row), enabled = live)
-            Key("^C", { mods.used(); send(byteArrayOf(3)) }, label = stringResource(R.string.control_c), modifier = Modifier.wholeIn(row), enabled = live)
-            Key("/", { text("/") }, modifier = Modifier.wholeIn(row), enabled = live)
-            Key("|", { text("|") }, modifier = Modifier.wholeIn(row), enabled = live)
-            Key("~", { text("~") }, modifier = Modifier.wholeIn(row), enabled = live)
-            Key("-", { text("-") }, modifier = Modifier.wholeIn(row), enabled = live)
+            Arrows(live) { code -> special(code) }
+            Key("⏎", { special(VTermKey.ENTER) }, label = stringResource(R.string.enter_key), enabled = live)
+            Key("alt", { hold { mods.tapAlt(now()) } }, held = mods.alt, enabled = live)
+            Key("^C", { mods.used(); send(byteArrayOf(3)) }, label = stringResource(R.string.control_c), enabled = live)
+            Key("/", { text("/") }, enabled = live)
+            Key("|", { text("|") }, enabled = live)
+            Key("~", { text("~") }, enabled = live)
+            Key("-", { text("-") }, enabled = live)
             Box {
                 // The function keys are a list of their own, which takes the menu's place.
                 var functions by remember { mutableStateOf(false) }
                 Key(
                     "⋯", { functions = false; more = true }, label = stringResource(R.string.more_keys),
-                    modifier = Modifier.wholeIn(row), enabled = live,
+                    enabled = live,
                 )
                 // Or it would open by itself, over what is typed, once the computer is back.
                 LaunchedEffect(live) { if (!live) more = false }
@@ -298,11 +294,11 @@ private fun Cap(
 
 /** The four arrows. */
 @Composable
-private fun Arrows(row: () -> LayoutCoordinates?, live: Boolean, move: (Int) -> Unit) {
-    Arrow("←", VTermKey.LEFT, stringResource(R.string.left), move, Modifier.wholeIn(row), live)
-    Arrow("↑", VTermKey.UP, stringResource(R.string.up), move, Modifier.wholeIn(row), live)
-    Arrow("↓", VTermKey.DOWN, stringResource(R.string.down), move, Modifier.wholeIn(row), live)
-    Arrow("→", VTermKey.RIGHT, stringResource(R.string.right), move, Modifier.wholeIn(row), live)
+private fun Arrows(live: Boolean, move: (Int) -> Unit) {
+    Arrow("←", VTermKey.LEFT, stringResource(R.string.left), move, Modifier, live)
+    Arrow("↑", VTermKey.UP, stringResource(R.string.up), move, Modifier, live)
+    Arrow("↓", VTermKey.DOWN, stringResource(R.string.down), move, Modifier, live)
+    Arrow("→", VTermKey.RIGHT, stringResource(R.string.right), move, Modifier, live)
 }
 
 /** One arrow: a tap is one step; held, it repeats or, if the finger moves, drags the cursor. */

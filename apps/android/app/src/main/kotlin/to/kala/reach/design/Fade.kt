@@ -5,25 +5,14 @@
 package to.kala.reach.design
 
 import androidx.compose.foundation.gestures.ScrollableState
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.changedToDown
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 
@@ -76,26 +65,18 @@ fun Modifier.fadeEnd(state: ScrollableState): Modifier = this
     }
 
 /**
- * For an item of a row that scrolls sideways: cut by more than a sliver, it is not drawn and takes
- * no tap, because half a button says nothing. [row] is where the row's window is.
+ * For a row of buttons, before the scrolling itself: both ends fade out where the row goes on, over so
+ * much of it that a button which is cut there dissolves and says that more follows.
  */
-@Composable
-fun Modifier.wholeIn(row: () -> LayoutCoordinates?): Modifier {
-    var whole by remember { mutableStateOf(true) }
-    val sliver = with(LocalDensity.current) { 10.dp.toPx() }
-    return onGloballyPositioned { item ->
-        val window = row()?.takeIf { it.isAttached } ?: return@onGloballyPositioned
-        val left = window.localPositionOf(item, Offset.Zero).x
-        whole = maxOf(-left, left + item.size.width - window.size.width) <= sliver
+fun Modifier.fadeSides(state: ScrollableState, over: Dp = 44.dp): Modifier = this
+    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+    .drawWithContent {
+        drawContent()
+        val width = over.toPx()
+        val ltr = layoutDirection == LayoutDirection.Ltr
+        val left = if (ltr) state.canScrollBackward else state.canScrollForward
+        val right = if (ltr) state.canScrollForward else state.canScrollBackward
+        val clear = listOf(Color.Transparent, Color.Black)
+        if (left) drawRect(Brush.horizontalGradient(clear, 0f, width), blendMode = BlendMode.DstIn)
+        if (right) drawRect(Brush.horizontalGradient(clear.reversed(), size.width - width, size.width), blendMode = BlendMode.DstIn)
     }
-        .graphicsLayer { alpha = if (whole) 1f else 0f }
-        .pointerInput(whole) {
-            if (whole) return@pointerInput
-            // Before the button sees it, so that a swipe still scrolls and a tap does nothing.
-            awaitPointerEventScope {
-                while (true) {
-                    awaitPointerEvent(PointerEventPass.Initial).changes.forEach { if (it.changedToDown()) it.consume() }
-                }
-            }
-        }
-}
