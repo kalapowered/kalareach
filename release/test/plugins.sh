@@ -345,7 +345,10 @@ echo "  with newer plugins: they are in use"
 has_mine "after two updates"
 echo "  the person's own file stays"
 
-in_box "\$kr uninstall --yes >/dev/null && ! test -e /root/.kalareach" || fail "uninstall left something"
+in_box "\$kr uninstall --yes" >said
+[ "\$(in_box 'find /root/.kalareach -type f')" = /root/.kalareach/plugins/mine.toml ] ||
+    { cat said; in_box 'find /root/.kalareach'; fail "uninstall leaves more or less than the person's own file"; }
+grep -q '^Your own plugin files stay in ' said || { cat said; fail "uninstall doesn't say that the file stays"; }
 echo ok
 EOF
 # shellcheck disable=SC2029
