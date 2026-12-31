@@ -326,23 +326,34 @@ pub fn inside() -> bool {
     let Some(terminal) = tty::name() else { return false };
     let told = std::env::var_os("KR_SESSION").is_some()
         && std::env::var_os("KR_TTY").is_some_and(|name| name == terminal);
-    // Without the variables, the holders know which terminals are theirs.
-    told || may_be_a_session()
-        && holders().any(|mut holder| {
-            holder.info().is_ok_and(|info| std::ffi::OsStr::new(&info.tty) == terminal)
-        })
+    if told {
+        return true;
+    }
+    let by = started_by();
+    // A holder starts the first program of its terminal itself. Where something else did, there is
+    // no holder to ask, and asking all of them takes longer with every session.
+    if by.as_ref().is_some_and(|name| name != "kr") {
+        return false;
+    }
+    // Without the variables, the holders know which terminals are theirs. One that is too slow to
+    // say so counts as yes, but only where `kr` is seen to have started this: nobody can see who
+    // started a window over ssh, and one stuck session would leave all of those without theirs.
+    asked().any(|holder| match holder.and_then(|mut holder| holder.info()) {
+        Ok(info) => std::ffi::OsStr::new(&info.tty) == terminal,
+        Err(e) => match e.kind() {
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => by.is_some(),
+            _ => false,
+        },
+    })
 }
 
-/// A holder starts the first program of its terminal itself. Where something else did, there is no
-/// holder to ask, and asking all of them takes longer with every session.
+/// The name of what started the first program of this terminal, where that can be seen.
 #[cfg(unix)]
-fn may_be_a_session() -> bool {
+fn started_by() -> Option<String> {
     // SAFETY: takes no pointer.
     let first = unsafe { libc::getsid(0) };
-    let by = u32::try_from(first).ok().and_then(kr_hold::parent);
-    let name = by.and_then(|pid| kr_hold::program(i32::try_from(pid).ok()?));
-    // Not to be seen counts as yes.
-    name.is_none_or(|name| name == "kr")
+    let by = kr_hold::parent(u32::try_from(first).ok()?)?;
+    kr_hold::program(i32::try_from(by).ok()?)
 }
 
 /// This console is a session already: the shell of a session is one of those that use it. A
@@ -373,13 +384,16 @@ pub fn running() -> usize {
 }
 
 fn holders() -> impl Iterator<Item = kr_hold::Conn> {
+    asked().filter_map(Result::ok)
+}
+
+/// Every holder there is, or why it can't be asked.
+fn asked() -> impl Iterator<Item = std::io::Result<kr_hold::Conn>> {
     let folder = paths::run().join("s");
     let sockets = std::fs::read_dir(folder).into_iter().flatten().flatten();
     // Every new window looks. One holder that is stuck must not use up the time that it has.
     let within = Duration::from_millis(300);
-    sockets.filter_map(move |entry| {
-        kr_hold::Conn::connect_within(&entry.path(), "look", false, within).ok()
-    })
+    sockets.map(move |entry| kr_hold::Conn::connect_within(&entry.path(), "look", false, within))
 }
 
 fn is_id(text: &str) -> bool {

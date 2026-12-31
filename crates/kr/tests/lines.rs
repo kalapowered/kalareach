@@ -11,6 +11,7 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -373,6 +374,18 @@ fn check(shell: &str) {
     assert_eq!(home.sessions().len(), 1, "{shell}");
     window.line("exit");
     window.expect("PS> ");
+    // And so it is where the session has too much to do to say in time that it is one.
+    let socket = home.0.join(".kalareach/run/s").join(&sessions[0]);
+    fs::rename(&socket, home.0.join("aside")).unwrap();
+    let busy = UnixListener::bind(&socket).unwrap();
+    window.line(&format!("env -u KR_SESSION -u KR_TTY {shell} -i"));
+    window.expect("PS> ");
+    window.line("echo bu''sy=$KR_SESSION.");
+    window.expect("busy=.");
+    window.line("exit");
+    window.expect("PS> ");
+    drop(busy);
+    fs::rename(home.0.join("aside"), &socket).unwrap();
     // A terminal opens a new tab where its program is. That is in the shell's folder by the time
     // the terminal has the output that came after the cd.
     window.line("cd /usr/share && echo mo''ved");
