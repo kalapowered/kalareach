@@ -213,4 +213,6 @@ finally:
     for server in servers:
         server.kill()
     termios.tcsetattr(0, termios.TCSADRAIN, before)
-    print()
+    # It leaves no picture behind. The next one would be taken for ready by it, and what is typed
+    # before that one reads key by key is lost.
+    show("\n")
