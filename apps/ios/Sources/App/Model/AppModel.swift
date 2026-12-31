@@ -227,13 +227,16 @@ final class AppModel {
     /// Everything that has a card in its session: what waits, the one that has waited longest first, and after
     /// all of them a page that somebody opened.
     var askCards: [OpenAsk] {
-        machines.filter { !$0.gone }.flatMap { card in
+        let there = machines.filter { !$0.gone }.flatMap { card in
             card.asks.filter { !withdrawn.contains(OpenAsk.key(card.machine.id, $0.id)) }.map { ask in
                 OpenAsk(machine: card.machine, session: card.sessions.first { $0.id == ask.session }, ask: ask)
             }
         }
-        .sorted {
-            ($0.ask.page == nil ? 0 : 1, $0.ask.since, $0.id) < ($1.ask.page == nil ? 0 : 1, $1.ask.since, $1.id)
+        // In steps: the compiler of Xcode 26 gives up on one comparison of it all.
+        return there.sorted { one, other in
+            let first = one.ask.page == nil
+            guard first == (other.ask.page == nil) else { return first }
+            return (one.ask.since, one.id) < (other.ask.since, other.id)
         }
     }
 
