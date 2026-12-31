@@ -34,7 +34,7 @@ final class ConversationStore {
     /// Where the person finds what came while they were away.
     private(set) var newSince: NewSince?
     /// Older rows come in, until the place where they stopped is here.
-    private(set) var search: Task<Void, Never>?
+    @ObservationIgnored private var search: Task<Void, Never>?
 
     /// What the person is writing. It stays when they leave and come back.
     var draft = "" {
@@ -137,8 +137,10 @@ final class ConversationStore {
     /// Looks for the first row that came while the person was away. That can be a while after they are back, once
     /// the computer is reached.
     private func findNew() {
-        guard let back, search == nil else { return }
+        guard let back else { return }
+        // Together with the rows that it was looked for in: what comes in above a reader moves the page once.
         guard older, let first = items.first, first.place > back.from.place else { return putLine() }
+        guard search == nil else { return }
         // All that is here is new, and so may be what is before it.
         search = Task {
             while older, let first = items.first?.place, first > back.from.place, !Task.isCancelled {
@@ -149,10 +151,8 @@ final class ConversationStore {
                 if items.first?.place == first { break }
             }
             guard !Task.isCancelled else { return }
+            search = nil
             putLine()
-            // Until they are drawn, the page stays where it is.
-            try? await Task.sleep(for: .milliseconds(300))
-            if !Task.isCancelled { search = nil }
         }
     }
 

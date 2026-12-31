@@ -392,8 +392,9 @@ final class FakeWorld {
         first[key] = page.place
         conversations[key]?.items(items: before.suffix(60), fresh: false, older: before.count > 60)
         guard goesOn else { return }
-        try? await Task.sleep(for: .seconds(0.1))
-        add(machine, session, .wrote(text: "Said right after they came.", writing: false))
+        // At once, and longer than the rows that came: the page grows above and at its end in one go.
+        add(machine, session, .wrote(
+            text: "Said right as they came. " + String(repeating: "It goes on for a while. ", count: 8), writing: false))
     }
 
     private func add(_ machine: String, _ session: String, _ what: What, in minutes: UInt64 = 0) {

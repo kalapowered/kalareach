@@ -394,9 +394,9 @@ private struct ItemList: View {
     @State private var drawn = 60
     /// The page went to where the person stopped, so there is a way to the end, however near that is.
     @State private var jumped = false
-    /// Earlier rows are coming in above what is read, which stays where it is.
+    /// Earlier rows came in a moment ago.
     @State private var revealing = false
-    /// The first row that is drawn, as it was before they came in.
+    /// The row that was the first one when the person began to read back, or when earlier ones last came in above.
     @State private var first: String?
     /// The place of the line about what is new, while that is on the screen.
     @State private var lineInView: UInt64?
@@ -414,6 +414,7 @@ private struct ItemList: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 let rows = tail.rows
+                let held = first ?? rows.first?.id
                 if tail.more || store.older {
                     QuietLine(text: "Earlier messages", busy: loadingOlder)
                         .frame(maxWidth: .infinity)
@@ -423,6 +424,7 @@ private struct ItemList: View {
                     case .item(let item, let tight, let asked, let above):
                         if let above { line(above) }
                         ItemView(item: item, store: store, session: session, asked: asked)
+                            .background { if item.id == held { top(rows.first?.id) } }
                             // Tool lines belong together.
                             .padding(.top, tight ? -10 : 0)
                     case .sending(let sending):
@@ -457,7 +459,7 @@ private struct ItemList: View {
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         // The end stays in view as things grow, but only for somebody who follows it.
-        .defaultScrollAnchor(following || revealing ? .bottom : .top, for: .sizeChanges)
+        .defaultScrollAnchor(following ? .bottom : .top, for: .sizeChanges)
         .scrollDismissesKeyboard(.interactively)
         // The phase and the geometry arrive after the fact: they start the following again, at the end
         // with no finger on the conversation. A finger ends it at once, through its own gesture.
@@ -467,14 +469,6 @@ private struct ItemList: View {
         }
         .onScrollGeometryChange(for: ScrollGeometry.self) { @Sendable scroll in scroll } action: { old, new in
             hand.length = new.contentSize.height
-            // Rows came in above somebody who reads there. SwiftUI's anchor only holds a page that is at its end.
-            // Before and after they arrive, only what comes in at the end makes the page longer.
-            let grown = new.contentSize.height - old.contentSize.height
-            if revealing || store.search != nil, !following, grown > 0, self.tail.rows.first?.id != first,
-               new.below - old.below > grown / 2 {
-                first = self.tail.rows.first?.id
-                return hand.goesOn(by: grown)
-            }
             let resized = new.contentInsets != old.contentInsets || new.containerSize != old.containerSize
             if resized { hand.resized = .now }
             // Where the person stopped is at the top. From here on it is a page like any other: SwiftUI would
@@ -498,8 +492,12 @@ private struct ItemList: View {
                 if new.contentSize.height < old.contentSize.height { hand.toEnd() } else { toEnd(animated: false) }
             }
             // Within a screen of the first row that is drawn, what came before it comes in. This is
-            // asked on every move: that the line about it came into view is only told once.
-            if new.visibleRect.minY < new.containerSize.height, self.tail.more || store.older { loadOlder() }
+            // asked on every move: that the line about it came into view is only told once. Not while the page gets
+            // longer under somebody who reads: it is about to move on.
+            if new.visibleRect.minY < new.containerSize.height, !loadingOlder, !revealing,
+               following || new.contentSize.height <= old.contentSize.height, store.older || self.tail.more {
+                loadOlder()
+            }
             reached(new.below)
             // The commands fold away only well above the end, because folding changes this distance,
             // and only under the hand or on the way to where the person stopped, so that they don't go by
@@ -566,6 +564,17 @@ private struct ItemList: View {
 
     /// The conversation is in front, with nothing over it.
     private var looked: Bool { visible && phase == .active && model.nothingOver }
+
+    /// Says when the first row goes down: something came in above it, and what somebody reads stays where it is.
+    /// SwiftUI only holds a page that is at its end. How long the page got says less: something may have come in at
+    /// the end too.
+    private func top(_ now: String?) -> some View {
+        Color.clear.onGeometryChange(for: CGFloat.self) { $0.frame(in: .conversation).minY } action: { old, new in
+            guard !following else { return }
+            hand.goesOn(by: new - old)
+            first = now
+        }
+    }
 
     @ViewBuilder private func line(_ says: TimeLine.Says) -> some View {
         if case .new = says, let place = store.newSince?.place {
@@ -654,6 +663,7 @@ private struct ItemList: View {
 
     private func follow() {
         following = true
+        first = nil
         going = .no
         jumped = false
         atEnd = true
@@ -759,10 +769,8 @@ private struct ItemList: View {
 
     /// Draws more of what is here, and asks the computer for more once all of it is drawn.
     private func loadOlder() {
-        guard !loadingOlder, !revealing else { return }
         loadingOlder = true
         revealing = true
-        first = tail.rows.first?.id
         let ask = !tail.more
         drawn += 60
         Task {

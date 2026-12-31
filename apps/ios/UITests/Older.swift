@@ -65,12 +65,15 @@ extension Screens {
     func testOlderRowsComeInUnderAFinger() {
         readsBack(to: 78)
         var far: [CGFloat] = []
+        let drawn = tops.count
         for _ in 0..<6 {
             guard let before = read else { return XCTFail("no row on the screen") }
             drag(200, 50)
             guard let after = tops[before.number] else { return XCTFail("row \(before.number) is gone") }
             far.append(after - before.top)
         }
+        XCTAssertGreaterThan(tops.count, drawn + 50, "nothing came in above")
+        XCTAssertGreaterThan(far.min() ?? 0, 150, "\(far)")
         // A row that comes in at the end is 34 points high.
         XCTAssertLessThan((far.max() ?? 0) - (far.min() ?? 0), 12, "\(far)")
     }

@@ -26,7 +26,10 @@ final class ScrollHand {
     func opens() { probe?.up() }
 
     /// The page became this much longer above what is read. Said to the property: a glide goes on.
-    func goesOn(by more: CGFloat) { scroll?.contentOffset.y += more }
+    func goesOn(by more: CGFloat) {
+        guard let scroll else { return }
+        scroll.contentOffset.y = max(scroll.contentOffset.y + more, -scroll.adjustedContentInset.top)
+    }
 
     /// To the end after the page became shorter: SwiftUI would go to where the end was, and show nothing there.
     func toEnd() {

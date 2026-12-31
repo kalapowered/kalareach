@@ -152,7 +152,9 @@ extension Screens {
         XCTAssertFalse(row("Said while the older").exists, "too late to see it come")
         XCTAssertTrue(row("Said while the older").waitForExistence(timeout: 14), "the agent said nothing")
         XCTAssertEqual(app.staticTexts[words].firstMatch.frame.minY, before, accuracy: 1, "what came at the end moved the page")
-        Thread.sleep(forTimeInterval: 5)
+        XCTAssertTrue(row("Said right as").waitForExistence(timeout: 8), "the rest didn't come")
+        XCTAssertTrue(row("Report 96:").exists, "the rest isn't above")
+        Thread.sleep(forTimeInterval: 1)
         XCTAssertEqual(app.staticTexts[words].firstMatch.frame.minY, before, accuracy: 1, "what came above moved the page")
         shot("late-reads")
     }
