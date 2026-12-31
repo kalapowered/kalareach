@@ -4112,8 +4112,9 @@ async fn a_message_right_after_an_unfinished_line_is_not_lost() {
         shell.say(line, Vec::new());
         tokio::time::sleep(Duration::from_secs(1)).await;
         shell.say(&touch, Vec::new());
+        // On a slow machine it comes after the card, which stays.
+        wait("behind it", || shell.waits(&touch).filter(|row| row.1)).await;
         let card = shell.carded("Not run yet: the shell waits for more").await;
-        assert!(shell.waits(&touch).is_some_and(|row| row.1), "{}", shell.screen());
         assert!(!made.exists());
         shell.tap(&card, "ctrl+c").await;
         let (id, ..) = wait("held", || shell.waits(&touch).filter(|row| row.2)).await;
