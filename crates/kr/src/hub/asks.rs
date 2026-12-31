@@ -332,6 +332,16 @@ impl Hub {
         let _ = timeout_at(self.since + PHONES_WAIT, back).await;
     }
 
+    /// What waited in this session before the last start won't be asked again. The phones wait for
+    /// it, and so does an answer to it that is on its way.
+    pub(super) fn not_asked_again(&self, session: &str, id: &str) {
+        let mut state = self.state();
+        let live = state.sessions.get_mut(session);
+        if live.and_then(|live| live.asked.remove(id)).is_some() {
+            self.ask_ended(&mut state, id, AskOver::Gone, None, false);
+        }
+    }
+
     /// Puts something in front of the person on all their phones.
     pub fn ask(self: &Arc<Self>, mut ask: Ask) -> AskTicket {
         fit(&mut ask);
@@ -405,13 +415,17 @@ impl Hub {
     fn ask_over(&self, id: &str, how: AskOver, from: From, unsure: bool) {
         let mut state = self.state();
         let Some(open) = state.asks.open.remove(id) else { return };
+        self.ask_ended(&mut state, id, how, from, unsure);
+        drop(state);
+        self.update(&open.ask.session, |_| {});
+    }
+
+    fn ask_ended(&self, state: &mut State, id: &str, how: AskOver, from: From, unsure: bool) {
         state.asks.over.push(Over { ask: id.to_owned(), how: how.clone(), from, unsure });
         if state.asks.over.len() > 200 {
             state.asks.over.remove(0);
         }
         self.send(Event::AskOver { ask: id.to_owned(), over: how });
-        drop(state);
-        self.update(&open.ask.session, |_| {});
     }
 
     /// Returns once this ask is known, or won't be any more.

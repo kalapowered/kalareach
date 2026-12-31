@@ -27,6 +27,8 @@ pub struct Waits {
     card: TerminalCard,
     /// Whose question the card is for, as [`Front::leader`].
     of: hold::Program,
+    /// The card from before the last start, until it is known whether that question still stands.
+    before: Option<String>,
     /// When to look at the screen.
     pub look: Option<Instant>,
     /// A card was up since the last command ended.
@@ -47,6 +49,7 @@ impl Default for Waits {
         Self {
             card,
             of: hold::Program::default(),
+            before: None,
             look,
             carded: false,
             printed: Instant::now(),
@@ -87,7 +90,7 @@ impl Waits {
 
     /// If the same question is still on the screen, it goes on with its card.
     pub fn restore(&mut self, Carded { id, of, seen, stamp, typed, answered }: Carded) {
-        (self.of, self.stamp) = (of, stamp);
+        (self.of, self.before, self.stamp) = (of, Some(id.clone()), stamp);
         let typed = Keys { terminal: typed, below: 0 };
         self.card.restore(Some(Known { seen, id, typed, answered, stands_since: 0 }));
     }
@@ -137,14 +140,28 @@ impl Waits {
     }
 
     /// The command that may have asked has ended. True if it had asked something.
-    pub fn command_over(&mut self) -> bool {
+    pub fn command_over(&mut self, cx: &Cx) -> bool {
         self.card.withdraw();
+        self.settle_before(cx);
         std::mem::take(&mut self.carded)
+    }
+
+    fn settle_before(&mut self, cx: &Cx) {
+        let Some(before) = &self.before else { return };
+        if self.card.kept().is_none_or(|known| known.id != *before) {
+            cx.not_asked_again(before);
+            self.before = None;
+        }
     }
 
     /// Looks at the screen, and puts up, changes or takes away the card. `front` is None while
     /// nothing runs that could ask. `answer`: what a phone pressed goes in now.
     pub fn look(&mut self, cx: &Cx, view: &View, front: Option<Front<'_>>, answer: bool) {
+        self.look_at(cx, view, front, answer);
+        self.settle_before(cx);
+    }
+
+    fn look_at(&mut self, cx: &Cx, view: &View, front: Option<Front<'_>>, answer: bool) {
         self.look = None;
         if front.is_none() && !self.card.up() {
             return;

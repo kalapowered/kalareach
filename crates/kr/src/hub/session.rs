@@ -596,6 +596,11 @@ impl Cx {
         self.hub.ask(ask)
     }
 
+    /// What waited before the last start under this id is over, or something else asks now.
+    pub fn not_asked_again(&self, id: &str) {
+        self.hub.not_asked_again(&self.session, id);
+    }
+
     /// The ask about a change to these files as a phone will show it, still without an id.
     /// `folder`: where the program works, if that may be elsewhere than its shell.
     pub fn change_ask(
@@ -1515,7 +1520,7 @@ impl Task {
                     // What was up before asked for something else. zsh marks a line twice whose
                     // spelling it asked about, and that question is this line's own.
                     if self.command.is_none() {
-                        self.waits.command_over();
+                        self.waits.command_over(&self.cx);
                     }
                     // Its program was seen before this mark was read, and has a number already.
                     let front = self.number - u64::from(self.early);
@@ -1554,7 +1559,7 @@ impl Task {
                     self.arriving = None;
                     self.asked_no_more();
                     self.early = false;
-                    let asked = self.waits.command_over();
+                    let asked = self.waits.command_over(&self.cx);
                     if let Some(command) = self.command.take() {
                         let read = command.read || self.shell.has_read(command.front);
                         let plain = !asked && !command.interactive && !read;

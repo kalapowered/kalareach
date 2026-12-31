@@ -2294,6 +2294,46 @@ echo \"$1 got $answer\"
     assert!(done.output.trim_end().ends_with("/three got y"), "{}", done.output);
 }
 
+/// The phones wait after a start for what was asked before it, but not for what is over by then.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_phones_wait_for_no_question_that_another_program_asks_now() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    // Asks in an empty screen, and gives up once there is a file of this name.
+    let ask = "printf '\\033[2J\\033[HDelete it? [y/N] '
+until read -t 1 answer; do [ -e \"$1\" ] && exit; done
+echo \"$1 got $answer\"
+";
+    std::fs::write(machine.home.join("ask"), ask).unwrap();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    let line = "for it in 1 2 3 4; do bash ~/ask ~/$it; done";
+    shell.say(line, Vec::new());
+    let mut card = shell.carded("Delete it? [y/N]").await;
+    // A busy computer may take long for something else, but not each time.
+    let mut soonest = Duration::MAX;
+    for round in 1..4 {
+        machine.restart_after(|home| {
+            std::fs::write(home.join(round.to_string()), "").unwrap();
+            std::thread::sleep(Duration::from_secs(2));
+        });
+        let started = Instant::now();
+        let late = Answer::Key { key: "n".to_owned(), seen: card.seen };
+        let late = shell.core.answer(shell.machine.clone(), card.ask.clone(), late);
+        let other = || shell.card().filter(|now| now.ask != card.ask);
+        let (late, next) = tokio::join!(late, wait("the next question", other));
+        soonest = soonest.min(started.elapsed());
+        assert!(late.is_err(), "round {round}");
+        assert!(shell.phone.gone.lock().unwrap().contains(&card.ask), "round {round}");
+        card = next;
+    }
+    shell.tap(&card, "y").await;
+    let done = shell.done(line).await;
+    assert!(done.output.trim_end().ends_with("/4 got y"), "{}", done.output);
+    assert!(!done.output.contains("got n"), "{}", done.output);
+    assert!(soonest < Duration::from_secs(4), "{soonest:?}");
+}
+
 /// One ring for one question, whatever else the command starts and ends while it stands. The title
 /// that it writes makes each of the first rounds a new look at the screen.
 #[tokio::test(flavor = "multi_thread")]
