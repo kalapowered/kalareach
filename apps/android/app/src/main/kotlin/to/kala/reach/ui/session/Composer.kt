@@ -160,6 +160,18 @@ internal fun StaysClosed() {
     }
 }
 
+/**
+ * Notes for which program the draft and its files are. [coming] is one that was started and isn't in
+ * front yet: what is typed now is for it.
+ */
+@Composable
+internal fun DraftIsFor(store: ConversationStore, ready: Boolean = true, coming: String? = null) {
+    val session = store.session
+    LaunchedEffect(store, store.draft.isEmpty(), store.files.isEmpty(), ready, coming, session?.app, session?.isAgent) {
+        store.noteDraft(ready, coming)
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Composer(
@@ -172,8 +184,6 @@ fun Composer(
     ready: Boolean = true,
     /** The program's screen isn't there to be seen. Words are tied to it, and only sending waits. */
     waiting: Boolean = false,
-    /** The program that was started and isn't in front yet: what is typed now is for it. */
-    coming: String? = null,
     problem: (String) -> Unit,
 ) {
     val open = ready && !waiting
@@ -185,10 +195,6 @@ fun Composer(
     val field = store.words
     val afterTyping = rememberAfterTyping()
     val send = { how: When -> afterTyping { store.send(how) } }
-    val session = store.session
-    LaunchedEffect(store, store.draft.isEmpty(), store.files.isEmpty(), ready, coming, session?.app, session?.isAgent) {
-        store.noteDraft(ready, coming)
-    }
     Column(Modifier.fillMaxWidth()) {
         Attachments(store)
         FileSuggestions(store, field)

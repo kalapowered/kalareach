@@ -116,7 +116,9 @@ class QuestionsTest {
                 screen.waitUntilExactlyOneExists(bar, 10_000)
                 screen.onNode(bar).performTextInput("half a thought")
                 screen.runOnUiThread {
-                    store.attach("notes.txt", "") { File(app.cacheDir, "notes.txt").apply { writeText("notes") } }
+                    // What is taken off the bar goes with its folder.
+                    val dir = File(app.cacheDir, "outgoing/${System.nanoTime()}").apply { mkdirs() }
+                    store.attach("notes.txt", "") { File(dir, "notes.txt").apply { writeText("notes") } }
                 }
                 screen.waitUntilExactlyOneExists(file, 10_000)
                 val field = inside("ask-card", hasTestTag("free-${questions.first().id}"))

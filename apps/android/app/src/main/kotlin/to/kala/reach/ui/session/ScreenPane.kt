@@ -141,6 +141,7 @@ fun ScreenPane(
     var inField by remember(cards.firstOrNull()?.id) { mutableStateOf(false) }
     val writes = inField && typing
     StaysClosed()
+    DraftIsFor(store)
     // Only what the person does: a reply that comes later must not move the view from under them.
     var said by remember { mutableIntStateOf(store.sending.size) }
     LaunchedEffect(store.sending.size) {

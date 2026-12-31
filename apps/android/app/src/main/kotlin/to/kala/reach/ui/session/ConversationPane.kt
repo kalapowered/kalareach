@@ -237,6 +237,8 @@ fun ConversationPane(
     var inField by remember(cards.firstOrNull()?.id) { mutableStateOf(false) }
     val writes = inField && WindowInsets.isImeVisible
     StaysClosed()
+    // Also while the bar has given its room to a card.
+    DraftIsFor(store, ready = !held, coming)
 
     Column(modifier) {
         Column(Modifier.weight(1f).fillMaxWidth()) {
@@ -352,7 +354,6 @@ fun ConversationPane(
                     working = session.working && session.isAgent,
                     canQueue = session.canQueue,
                     ready = !held,
-                    coming = coming,
                 )
             }
         }
