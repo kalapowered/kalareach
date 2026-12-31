@@ -64,7 +64,11 @@ data class OpenAsk(val machine: Machine, val session: Session?, val ask: Ask) {
 }
 
 /** The ask of a tapped notification, with its session. */
-data class WantedAsk(val ref: SessionRef, val id: String)
+class WantedAsk(val ref: SessionRef, val id: String) {
+    /** It was in the list once, or was waited for long enough: when it is missing there, it is over. */
+    var came by mutableStateOf(false)
+    var missed = false
+}
 
 /** What was picked and typed into a card, which stays while the card is drawn again. */
 class CardWork(val ref: SessionRef) {
@@ -199,6 +203,7 @@ class AppModel(
 
     fun look(ref: SessionRef?) {
         onScreen = ref
+        lookForWanted()
         // Android brings an app that it ended back with the page it was left on. A tapped notification
         // that waits only passes that page.
         if (arriving) return
@@ -219,9 +224,23 @@ class AppModel(
         get() {
             val wanted = wantAsk?.takeIf { it.ref == onScreen && it.id !in ended && it.id !in withdrawn } ?: return null
             val card = card(wanted.ref.machine)?.takeUnless(::isAway) ?: return null
-            val waits = card.link != MachineLink.Connected || card.asks.any { OpenAsk.key(card.machine.id, it.id) == wanted.id }
-            return wanted.id.takeIf { waits }
+            return wanted.id.takeIf { card.link != MachineLink.Connected || !wanted.came || wanted.isIn(card) }
         }
+
+    private fun WantedAsk.isIn(card: MachineCard) = card.asks.any { OpenAsk.key(card.machine.id, it.id) == id }
+
+    /** Right after `kr` has started, its first list can come without the tapped ask: that has a moment to come. */
+    private fun lookForWanted() {
+        val wanted = wantAsk?.takeUnless { it.came } ?: return
+        val card = card(wanted.ref.machine)?.takeIf { it.link == MachineLink.Connected } ?: return
+        if (wanted.isIn(card)) wanted.came = true
+        if (wanted.came || wanted.missed) return
+        wanted.missed = true
+        scope.launch {
+            delay(15_000)
+            wanted.came = true
+        }
+    }
 
     /** The machine paired last: it comes first, and is greeted until something is started on it. */
     var newest by mutableStateOf<String?>(null)
@@ -304,6 +323,7 @@ class AppModel(
                 val gone = machines.map { card -> card.machine.id } - it.map { card -> card.machine.id }.toSet()
                 machines = it
                 seeResuming(it)
+                lookForWanted()
                 val now = it.filter(::isAway).mapTo(HashSet()) { card -> card.machine.id }
                 if (now != away) {
                     away = now

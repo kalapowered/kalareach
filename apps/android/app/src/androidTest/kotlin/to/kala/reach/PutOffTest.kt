@@ -173,4 +173,37 @@ class PutOffTest {
         core.now(older)
         screen.waitUntilExactlyOneExists(sheet, 10_000)
     }
+
+    /** Right after a start of `kr` the first list can come without the ask of the notification. */
+    @Test
+    fun aTappedAskHasAMomentToCome() = open { scenario, core ->
+        val model = app.model(null)
+        val claude = SessionRef("studio", "claude")
+        val older = question("older").copy(session = "codex", since = FakeData.ago(600))
+        fun tapped(ask: Ask) = scenario.onActivity {
+            model.wantAsk = WantedAsk(claude, OpenAsk.key("studio", ask.id))
+            model.go(Go.Open(claude))
+        }
+        core.now(older)
+        screen.waitUntilExactlyOneExists(sheet, 10_000)
+
+        // It comes some seconds later.
+        val late = question("late").copy(session = claude.session)
+        tapped(late)
+        screen.waitUntilDoesNotExist(sheet, 10_000)
+        Thread.sleep(4_000)
+        screen.onNode(sheet).assertDoesNotExist()
+        core.now(older, late)
+        screen.waitUntilExactlyOneExists(hasTestTag("ask-card"), 10_000)
+        screen.onNode(sheet).assertDoesNotExist()
+        core.now(older)
+        screen.waitUntilExactlyOneExists(sheet, 10_000)
+
+        // It was answered at the computer before the tap, and never comes.
+        tapped(question("gone").copy(session = claude.session))
+        screen.waitUntilDoesNotExist(sheet, 10_000)
+        Thread.sleep(10_000)
+        screen.onNode(sheet).assertDoesNotExist()
+        screen.waitUntilExactlyOneExists(sheet, 10_000)
+    }
 }
