@@ -81,8 +81,8 @@ private const val LETTER = 0.6f
 
 private const val INDENT = 8
 
-/** Milliseconds in which a key brings another part of the page. */
-private const val TURNS_WITHIN = 5_000L
+/** Milliseconds in which a key brings another part of the page: as long as the app waits for the computer. */
+private const val TURNS_WITHIN = 20_000L
 
 /** From one row to the next it is as far as from line to line inside a row. */
 private val EVEN = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
