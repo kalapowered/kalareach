@@ -361,11 +361,11 @@ class Round:
         )
         assert got["got"] == "done", got
 
-    def starts_new(self):
+    def starts(self, command):
         # It asks first where something was said in this conversation.
-        button = wait("the button", lambda: self.button("codex/new"), 30)
+        button = wait("the button", lambda: self.button(command), 30)
         choices = button["does"].get("choices")
-        self.press("codex/new", choices[0]["id"] if choices else None)
+        self.press(command, choices[0]["id"] if choices else None)
 
     def button(self, command):
         return next((c for c in self.session()["commands"] if c["id"] == command), None)
@@ -791,7 +791,7 @@ def helpers(r):
 
 def compact_and_review(r):
     before = len(r.items())
-    r.press("codex/compact")
+    r.starts("codex/compact")
     wait("the note", lambda: r.find("note", lambda i: "summarised" in i["text"], before), 120)
     r.idle()
     before = len(r.items())
@@ -830,7 +830,7 @@ def update(r):
     r.wrote("LYCHEE")
     r.idle()
     # The steps that follow look at a conversation from its beginning.
-    r.starts_new()
+    r.starts("codex/new")
     wait("a new conversation", lambda: r.find("note", lambda i: "New" in i["text"]), 30)
     wait("the buttons", lambda: r.button("codex/resume"), 30)
 
@@ -854,7 +854,7 @@ def restart_while_asked(r):
 
 def new_and_resume(r):
     first = len(r.items())
-    r.starts_new()
+    r.starts("codex/new")
     wait("a new conversation", lambda: r.find("note", lambda i: "New" in i["text"], first), 30)
     wait("the buttons", lambda: r.button("codex/resume"), 30)
     r.say("Reply with exactly one word: GUAVA")
@@ -1374,7 +1374,7 @@ def chosen_permissions(r):
     r.wrote("MANGO", before)
     r.idle()
     before = len(r.items())
-    r.starts_new()
+    r.starts("codex/new")
     wait("a new conversation", lambda: r.find("note", lambda i: "New" in i["text"], before), 30)
     r.say("Reply with exactly one word: LIME")
     r.wrote("LIME", before)
