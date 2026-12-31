@@ -200,8 +200,17 @@ class Round:
             # Windows programs need most of what they get, and this round has its own machine.
             ours = ("KR_HOME", "PUSHARY_CONFIG_FILE")
             self.env = dict(os.environ) | {name: self.env[name] for name in ours}
+        self.pair()
         self.main = None
         self.session = None
+
+    def pair(self):
+        """A phone that is away. With none, a subagent in the background asks at the desk alone."""
+        at = int(time.time() * 1000)
+        phone = {"pairing": "round", "key": "58" + "66" * 31, "name": "A phone", "system": "iOS",
+                 "paired": at, "seen": at, "wire": 1000}
+        with open(os.path.join(self.home, "phones.json"), "w") as file:
+            json.dump({"phones": [phone]}, file)
 
     # The main process
 
@@ -989,7 +998,7 @@ def no_main(r):
 
 def background_ask(r):
     """A subagent in the background asks while its conversation rests: a phone gets the question,
-    unless a key is pressed at the desk first, and then the desk does."""
+    unless somebody has just typed at the desk, and then the desk does."""
     if WINDOWS:
         print("      skipped: the window at the desk is a Unix terminal")
         return
@@ -1028,7 +1037,6 @@ def background_ask(r):
 
     try:
         time.sleep(2)
-        key()
         helper("left-alone.txt")
         ask = r.wait("the helper's question on the phone", permissions, 90)[0]
         got = r.answer(ask, **{"is": "allow"})
@@ -1036,14 +1044,13 @@ def background_ask(r):
         r.wait("its file", lambda: r.exists("left-alone.txt"), 30)
         r.finished()
 
-        # Somebody who goes on typing gets the dialog at the desk, and no phone is asked.
+        # Somebody who has just typed gets the dialog at the desk by itself.
         key()
         helper("at-desk.txt")
 
         def at_desk():
-            key()
             time.sleep(1)
-            check(not permissions(), "a phone was asked while the desk was busy")
+            check(not permissions(), "a phone was asked while somebody was at the desk")
             return "doyouwanttoproceed" in "".join(r.screen().split()).lower()
 
         r.wait("the dialog at the desk", at_desk, 90)
