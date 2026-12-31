@@ -3,7 +3,8 @@
 #
 # The first stable version, rehearsed: which computers move to it and which stay on the test
 # versions. It builds four versions of the commit, publishes them to a server of its own, makes the
-# stable list with `release.sh --promote`, and installs with the real install script.
+# stable list with `release.sh --promote`, and installs with the real install script. Twice it takes
+# a version back with `release.sh --back`.
 #
 #   release/test/stable.sh [<commit>]
 #
@@ -115,6 +116,7 @@ printf '%s\n' "WORK='$work/release'" "SIGNING_KEY='$work/key.pem'" "BUCKET=rehea
     "export FOLDER='$work/dl'" "WRANGLER='$work/put'" "DOWNLOADS_URL=$downloads" \
     "BUILD_HOST='$BUILD_HOST'" "BUILD_DIR='$remote'" >"$work/config"
 promote() { KR_RELEASE_CONFIG=$work/config "$src/release/release.sh" --promote "$1" | sed 's/^/  /'; }
+back() { KR_RELEASE_CONFIG=$work/config "$src/release/release.sh" --back "$1" | sed 's/^/  /'; }
 # A list of plugins with this number and nothing on it.
 plugins() { # channel number
     mkdir -p "$work/dl/plugins"
@@ -169,9 +171,15 @@ is_at asked $b test
 offer $c
 look installed
 is_at installed $c test
-offer $d
+echo "  $c does harm, so nobody gets it any more. Who has it keeps it until there is a newer one."
+back $b
 start ahead
 install ahead ''
+look installed
+is_at ahead $b test
+is_at installed $c test
+offer $d
+look ahead
 is_at ahead $d test
 # A list that is signed, but as the test list, says nothing about stable versions.
 cp "$work/dl/test.manifest" "$work/dl/stable.manifest"
@@ -207,6 +215,15 @@ look installed
 look later
 is_at installed $d stable
 is_at later $d stable
+echo "== $d does harm, so both channels go back to $c"
+back $c
+[ "$(head -1 "$work/dl/stable.txt") $(head -1 "$work/dl/test.txt")" = "$c $c" ] || fail "a channel isn't at $c"
+look installed
+start later
+install later ''
+is_at installed $d stable
+is_at later $c stable
+if back $c >/dev/null 2>&1; then fail "it went back to the same version twice"; fi
 echo "== And asked for again"
 in_box installed "$kr update --test >/dev/null" || fail "kr update --test didn't work"
 look installed

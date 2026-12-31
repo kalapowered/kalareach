@@ -5,6 +5,7 @@
 #
 #   release/release.sh [--channel test|stable] [--dry-run] [--unchecked] [<commit>]
 #   release/release.sh --promote <version>     make a published test version the stable one
+#   release/release.sh --back <version>        name this older version as the newest again
 #
 # <commit> is origin/main by default. It has to be on main, or be a fix: changes that main has,
 # picked on top of a commit of main. --dry-run builds, signs, notarises and checks, and publishes
@@ -12,6 +13,10 @@
 # A published version is never replaced. The version is the one in Cargo.toml with the
 # number of commits as its last part. Run again for the same commit, it uses the programs that it
 # finished building before, because what comes after the build can fail on its own.
+#
+# --back is for a version that does harm: from then on nobody gets it any more, on either channel. A
+# computer that has it already keeps it until a newer one is out, because kr never installs an older
+# version by itself.
 #
 # Settings are in $KR_RELEASE_CONFIG (default ~/.config/kalareach-release.env), a bash file with:
 #   WORK                  folder for what comes out
@@ -40,13 +45,14 @@ usage() { sed -n '/^#   release/,/^# number/p' "$0" | sed 's/^# \{0,1\}//'; exit
 say() { printf '\n== %s\n' "$*"; }
 die() { printf 'release: %s\n' "$*" >&2; exit 1; }
 
-channel=test dry_run='' unchecked='' promote='' commit=origin/main
+channel=test dry_run='' unchecked='' promote='' back='' commit=origin/main
 while [ $# -gt 0 ]; do
     case $1 in
         --channel) channel=$2; shift ;;
         --dry-run) dry_run=1 ;;
         --unchecked) unchecked=1 ;;
         --promote) promote=$2; shift ;;
+        --back) back=$2; shift ;;
         -h | --help) usage ;;
         -*) usage ;;
         *) commit=$1 ;;
@@ -54,7 +60,8 @@ while [ $# -gt 0 ]; do
     shift
 done
 case $channel in test | stable) ;; *) die "the channel is test or stable" ;; esac
-[ -z "$promote" ] || [ -z "$dry_run" ] || die "--promote publishes, so it has no dry run"
+[ -z "$promote$back" ] || [ -z "$dry_run" ] || die "--promote and --back publish, so they have no dry run"
+[ -z "$promote" ] || [ -z "$back" ] || usage
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck source=release/linux.sh
@@ -150,16 +157,37 @@ channel_files() { # channel body folder
 
 only_one
 
-if [ -n "$promote" ]; then
+if [ -n "$promote$back" ]; then
+    version=$promote$back
     mkdir -p "$WORK/promote"
     out=$WORK/promote
-    curl -sS -f "$downloads/$promote/manifest" -o "$out/published" || die "$promote isn't published"
+    curl -sS -f "$downloads/$version/manifest" -o "$out/published" || die "$version isn't published"
     head -1 "$out/published" | base64 -d >"$out/signature"
     tail -n +2 "$out/published" >"$out/body"
     openssl pkey -in "$SIGNING_KEY" -pubout -out "$out/public.pem"
     openssl pkeyutl -verify -pubin -inkey "$out/public.pem" -rawin -in "$out/body" -sigfile "$out/signature" >/dev/null ||
-        die "the published manifest of $promote isn't signed by this key"
-    [ "$(jq -r .version "$out/body")" = "$promote" ] || die "the manifest at $promote is of another version"
+        die "the published manifest of $version isn't signed by this key"
+    [ "$(jq -r .version "$out/body")" = "$version" ] || die "the manifest at $version is of another version"
+fi
+
+if [ -n "$back" ]; then
+    went=''
+    for channel in stable test; do
+        at=$(newest_of "$channel")
+        newer "$at" "$back" || continue
+        channel_files "$channel" "$out/body" "$out"
+        say "Taking $channel back from $at to $back"
+        # First what a new installation asks for, then what the others look at.
+        put "$channel.txt" "$out/$channel.txt"
+        put "$channel.manifest" "$out/$channel.manifest"
+        curl -sS -f "$downloads/$channel.manifest" | cmp - "$out/$channel.manifest" || die "the list differs"
+        went=1
+    done
+    [ -n "$went" ] || die "no channel is past $back"
+    exit 0
+fi
+
+if [ -n "$promote" ]; then
     # A computer reads the plugins of its own channel. Without them there, one that comes from the test
     # channel would go back to those inside kr, and none of them would get newer ones.
     of_test=$(set_of plugins/test.list)
