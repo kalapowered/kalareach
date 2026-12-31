@@ -701,11 +701,22 @@ def server_dies(r):
     r.idle()
 
 
-def opens_again(r):
-    """What `kr` has noted to open the conversation with after a restart of the computer."""
+def noted(r):
+    """What `kr` has noted of the agent, for after a restart of the computer."""
     with open(os.path.join(kr_home, "sessions.json")) as file:
         listed = {entry["id"]: entry for entry in json.load(file)["sessions"]}
-    return (listed[r.session()["id"]].get("agent") or {}).get("opens")
+    return listed[r.session()["id"]].get("agent") or {}
+
+
+def opens_again(r):
+    """What opens the conversation then."""
+    return noted(r).get("opens")
+
+
+def forgotten(r):
+    """The person left it, so nothing is to go on. `kr` forgets it at once if the plugin still hears that,
+    and else half a minute after the end, because a computer that goes down ends it too."""
+    wait("it to be forgotten", lambda: opens_again(r) is None, 40)
 
 
 def quit(r):
@@ -715,8 +726,7 @@ def quit(r):
     keys("C-c")
     wait("the shell", lambda: r.session()["app"] == "shell", 20)
     gone(pids)
-    # The person left it, so nothing is to go on.
-    wait("it to be forgotten", lambda: opens_again(r) is None, 5)
+    forgotten(r)
 
 
 def long_one(r):
@@ -900,6 +910,8 @@ def computer_restarts(r):
     r.wrote("LEMON")
     r.idle()
     opens = wait("it to be noted", lambda: opens_again(r), 5)
+    # The list may have been written between the two.
+    wait("what was said to be noted", lambda: "LEMON" in noted(r).get("said", ""), 20)
     # All at once, as a computer that goes down does it.
     stop_what_is_left()
     r.main.process.wait(20)
@@ -922,10 +934,12 @@ def computer_restarts(r):
     r.press("shell/continue")
     wait("OpenCode's buttons", lambda: r.button("opencode/command/review"), 60)
     r.wrote("LEMON")
-    wait("it to be noted again", lambda: opens_again(r) == opens, 10)
+    # By the plugin, which has read the conversation by then. Until then it is the one that stopped.
+    again = lambda: opens_again(r) == opens and not noted(r)["stopped"]
+    wait("it to be noted again", again, 20)
     r.say("/exit")
     wait("the shell", lambda: r.session()["app"] == "shell", 20)
-    wait("it to be forgotten", lambda: opens_again(r) is None, 5)
+    forgotten(r)
 
 
 STEPS = [
