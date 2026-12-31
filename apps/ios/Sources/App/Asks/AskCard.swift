@@ -488,7 +488,7 @@ private struct QuestionAnswer: View {
     @AccessibilityFocusState private var heard: String?
     @State private var height: CGFloat = 0
     @State private var picked: [String: Set<String>] = [:]
-    /// The questions whose words are in view.
+    /// The questions that are in view.
     @State private var seen: Set<String> = []
     /// Where each question begins in what scrolls.
     @State private var tops: [String: CGFloat] = [:]
@@ -537,9 +537,13 @@ private struct QuestionAnswer: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityFocused($heard, equals: question.id)
-                        .onScrollVisibilityChange(threshold: 0.9) { now in
+                        // Its words alone, with no answer below them, are not in view yet. On a phone on its
+                        // side there is never room for all of this.
+                        .padding(.bottom, Self.below)
+                        .onScrollVisibilityChange(threshold: 0.7) { now in
                             if now { seen.insert(question.id) } else { seen.remove(question.id) }
                         }
+                        .padding(.bottom, -Self.below)
                     ForEach(question.choices) { choice in
                         choiceRow(question, choice)
                     }
@@ -561,6 +565,7 @@ private struct QuestionAnswer: View {
     }
 
     private static let fade: CGFloat = 24
+    private static let below: CGFloat = 44
 
     /// While one is answered and another isn't, it leads to that one if it is out of sight.
     private var button: some View {
