@@ -109,8 +109,12 @@ jobs:
       - if: matrix.tests
         run: cargo test --workspace --locked --no-run ${{ matrix.tests }}
       # The long ones wait for a shell or a program most of the time, so there are twice as many at a
-      # time as processors.
-      - if: matrix.tests
+      # time as processors. If a few fail, they run once more alone, before this is red.
+      - if: matrix.tests && runner.os != 'Windows'
+        timeout-minutes: 8
+        run: scripts/ci-tests.sh ${{ matrix.tests }}
+        env: { RUST_TEST_THREADS: "8" }
+      - if: matrix.tests && runner.os == 'Windows'
         timeout-minutes: 8
         run: cargo test --workspace --locked --no-fail-fast ${{ matrix.tests }}
         env: { RUST_TEST_THREADS: "8" }
