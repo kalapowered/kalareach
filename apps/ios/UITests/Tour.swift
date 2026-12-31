@@ -356,6 +356,11 @@ class Screens: XCTestCase {
         shot("23-allowed")
         XCTAssertTrue(exists("stop"))
         shot("24-working")
+        // While it asked, the agent's own Stop stood in front of them.
+        XCTAssertTrue(exists("command-claude/mode") && exists("command-claude/ultracode"))
+        XCTAssertLessThan(
+            app.buttons["command-claude/mode"].frame.midY, app.buttons["command-claude/ultracode"].frame.midY,
+            "the first command is below the second")
         tap("message-field")
         app.typeText("Keep the old totals too")
         shot("25-two-buttons")

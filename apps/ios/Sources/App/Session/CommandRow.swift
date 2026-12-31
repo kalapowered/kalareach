@@ -99,7 +99,7 @@ struct CommandRow: View {
 
     private func rows(two: Bool) -> some View {
         let chips = chips
-        let places = commands.places(chips.map(\.command.id))
+        let places = commands.places(chips.map(\.command))
         let high = two || steady && !low
         return Rows(least: high ? 2 : 1) {
             ForEach(Array(zip(chips, places).enumerated()), id: \.element.0.command.id) { i, chip in

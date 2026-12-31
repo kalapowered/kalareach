@@ -69,12 +69,14 @@ final class Commands {
     /// goes in front of the others would else send each of them to the other row.
     @ObservationIgnored private var rows: [String: Int] = [:]
 
-    /// The first one is in the upper row, the second under it, the third beside the first.
-    func places(_ ids: [String]) -> [Int] {
+    /// The first one is in the upper row, the second under it, the third beside the first. The agent's own
+    /// Stop is above and doesn't count: it is there only at times, and the others keep their rows.
+    func places(_ commands: [PaletteCommand]) -> [Int] {
         var filled = [0, 0]
-        return ids.map { id in
-            let row = rows[id] ?? (filled[1] < filled[0] ? 1 : 0)
-            rows[id] = row
+        return commands.map { command in
+            if command.stops { return 0 }
+            let row = rows[command.id] ?? (filled[1] < filled[0] ? 1 : 0)
+            rows[command.id] = row
             filled[row] += 1
             return row
         }
