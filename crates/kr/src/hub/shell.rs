@@ -461,6 +461,11 @@ impl Shell {
         self.begins = begins;
     }
 
+    /// It has printed one of our marks.
+    pub fn has_prompted(&self) -> bool {
+        self.marked
+    }
+
     pub fn is_overdue(&self) -> bool {
         self.overdue
     }
