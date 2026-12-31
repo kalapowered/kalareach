@@ -832,9 +832,11 @@ def background_ask(r):
         os.write(desk, b"\x1b[C")
 
     def helper(name):
-        r.say("Use the Agent tool once, with run_in_background true and subagent_type "
-              f"general-purpose. Its whole task: run the {TOOL} command `{touch(name)}`, then say "
-              "done. After you have started it, reply only STARTED and don't wait for it.")
+        # Some have no such option, because every helper runs in the background there.
+        r.say("Use the Agent tool once, with subagent_type general-purpose, and with "
+              "run_in_background true if it has that option. Its whole task: run the "
+              f"{TOOL} command `{touch(name)}`, then say done. After you have started it, reply "
+              "only STARTED and don't wait for it.")
 
     def permissions():
         return [a for a in r.asks() if a["what"]["is"] == "permission"]
