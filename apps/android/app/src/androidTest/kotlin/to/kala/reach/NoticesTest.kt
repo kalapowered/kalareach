@@ -237,6 +237,38 @@ class NoticesTest {
         }
     }
 
+    /** Android brought the app back with the page it was left on, and the tap leads to another. */
+    @Test
+    fun aPageThatATapOnlyPassesKeepsItsNotification() = open { scenario ->
+        val model = app.model(null)
+        val claude = SessionRef("studio", "claude")
+        finished("claude", "done and not looked at")
+        try {
+            scenario.onActivity {
+                model.arriving = true
+                model.go(Go.Open(claude))
+            }
+            page { onPage("claude") }
+            Thread.sleep(1_000)
+            assertNotNull(shown("done and not looked at"))
+
+            scenario.onActivity {
+                model.arriving = false
+                model.go(Go.Open(SessionRef("studio", "codex")))
+            }
+            page { onPage("codex") }
+            assertNotNull(shown("done and not looked at"))
+
+            scenario.onActivity { model.go(Go.Open(claude)) }
+            page { onPage("claude") && shown("done and not looked at") == null }
+        } finally {
+            scenario.onActivity {
+                model.arriving = false
+                model.go(Go.Home)
+            }
+        }
+    }
+
     @Test
     fun whatWasPostedAboutAComputerGoesWithIt() = open { scenario ->
         push("box", "from the computer that goes")

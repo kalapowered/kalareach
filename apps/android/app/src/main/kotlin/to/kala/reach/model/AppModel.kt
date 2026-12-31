@@ -188,6 +188,9 @@ class AppModel(
 
     fun look(ref: SessionRef?) {
         onScreen = ref
+        // Android brings an app that it ended back with the page it was left on. A tapped notification
+        // that waits only passes that page.
+        if (arriving) return
         // Its notifications have been seen, as far as the screen shows them. A tapped ask counts on the
         // page of its own session, there also before the list of asks has it: nothing looks again then.
         val wanted = wantAsk?.takeIf { it.ref == ref && it.id !in ended && it.id !in withdrawn }?.id
