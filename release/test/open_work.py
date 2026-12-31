@@ -408,9 +408,12 @@ def main():
     once()
 
 
+# A test that broke off has shown nothing.
+right = "It broke off"
 try:
     main()
+    right = "Everything is right"
 finally:
-    head(f"{len(failed)} failed" if failed else "Everything is right")
+    head(f"{len(failed)} failed" if failed else right)
     for one in failed:
         print("  " + one)

@@ -282,8 +282,10 @@ def main():
         expect(f"{each.name}: {len(ran)} ran, none twice", len(set(ran)) == len(ran), ran)
 
 
+# A test that broke off has shown nothing.
+right = "It broke off"
 try:
     main()
-finally:
     right = "Nothing ran twice, and nothing was lost without a word"
+finally:
     head(f"{len(failed)} rounds went wrong" if failed else right)
