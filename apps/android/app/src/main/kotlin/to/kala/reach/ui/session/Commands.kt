@@ -205,21 +205,10 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
         }
     }
 
-    /** Which of the two rows each command stands in, for as long as one of them is still there. */
-    private val rows = HashMap<String, Int>()
+    private val rows = TwoRows()
 
-    /** The first above, the second under it, and so on. What comes later makes no other change its row. */
-    fun rowOf(shown: List<PaletteCommand>): List<Int> {
-        // Another program's commands start afresh, and so do all when a new one was placed among those that
-        // stand there: the core does that until the first of them is used. What is offered for a moment
-        // only comes in front at any time.
-        val last = shown.indexOfLast { it.id in rows }
-        if (last < 0 || shown.take(last).any { it.id !in rows && !it.stops && !it.id.endsWith("/save-open") }) rows.clear()
-        val so = IntArray(2)
-        return shown.map { command ->
-            rows.getOrPut(command.id) { if (so[0] <= so[1]) 0 else 1 }.also { so[it]++ }
-        }
-    }
+    /** Which of the two rows each command stands in. */
+    fun rowOf(shown: List<PaletteCommand>): List<Int> = rows.of(shown)
 
     // The person's own order: list and rows agree again.
     fun pin(command: PaletteCommand, pinned: Boolean) {
