@@ -238,7 +238,11 @@ fun ItemView(
                 note = "localhost:${what.port}" + if (what.up) "" else " · " + stringResource(R.string.stopped),
                 action = stringResource(R.string.open),
                 enabled = what.up,
-            ) { model.go(Go.Web(store.ref.machine, what.port.toInt())) }
+            ) {
+                // The card is about its port. The address may name one page of it.
+                val page = android.net.Uri.parse(what.url).takeIf { it.host != null }?.inside().orEmpty()
+                model.go(Go.Web(store.ref.machine, what.port.toInt(), page))
+            }
             is What.Plan -> Column(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(Radius.card)).background(p.fill).padding(Space.m),
             ) {
@@ -296,12 +300,15 @@ fun openLink(model: AppModel, ref: SessionRef, link: String, from: String? = nul
     }
 }
 
+/** What an address says after the computer and the port. */
+private fun android.net.Uri.inside() =
+    encodedPath.orEmpty() + (encodedQuery?.let { "?$it" } ?: "") + (encodedFragment?.let { "#$it" } ?: "")
+
 private fun openPage(model: AppModel, ref: SessionRef, url: String) {
     val uri = android.net.Uri.parse(url)
     val local = uri.host in setOf("localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]", "::", "[::]")
     if (local) {
-        val path = uri.encodedPath.orEmpty() + (uri.encodedQuery?.let { "?$it" } ?: "") + (uri.encodedFragment?.let { "#$it" } ?: "")
-        model.go(Go.Web(ref.machine, if (uri.port > 0) uri.port else if (uri.scheme == "https") 443 else 80, path))
+        model.go(Go.Web(ref.machine, if (uri.port > 0) uri.port else if (uri.scheme == "https") 443 else 80, uri.inside()))
     } else {
         model.openWeb(url)
     }
