@@ -22,8 +22,12 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
+import to.kala.reach.fake.FakeCore
+import to.kala.reach.fake.FakeData
 import to.kala.reach.model.Go
+import to.kala.reach.model.OpenAsk
 import to.kala.reach.model.Prefs
+import to.kala.reach.model.SessionRef
 import to.kala.reach.push.End
 import to.kala.reach.push.Notifications
 import to.kala.reach.push.Outcome
@@ -40,9 +44,9 @@ class NoticesTest {
     private val notices = app.getSystemService(NotificationManager::class.java)
 
     /** A permission as that computer's push brings it, under a title of its own. Gives its ask, and its push's name. */
-    private fun push(machine: String, title: String): Pair<OpenedNote, String> {
+    private fun push(machine: String, title: String, session: String = "claude"): Pair<OpenedNote, String> {
         val id = "$title-${System.nanoTime()}"
-        val note = Note(machine, "claude", System.currentTimeMillis().toULong(), title, "Run: make", NoteWhat.Permission(id))
+        val note = Note(machine, session, System.currentTimeMillis().toULong(), title, "Run: make", NoteWhat.Permission(id))
         val opened = OpenedNote(note, "Studio Mac")
         Notifications.shows(app, opened, sealed = id, push = id, loud = true, handed = 0)
         return opened to id
@@ -78,6 +82,14 @@ class NoticesTest {
         val until = System.currentTimeMillis() + 5_000
         while (!there() && System.currentTimeMillis() < until) Thread.sleep(100)
     }
+
+    private fun onPage(session: String) = app.model(null).onScreen?.session == session
+
+    /**
+     * Under a test, pages are drawn only while the test waits for them this way. For some seconds after
+     * Home, Android may hold back what would come to the front.
+     */
+    private fun page(there: () -> Boolean) = screen.waitUntil(20_000, there)
 
     private fun open(block: (ActivityScenario<MainActivity>) -> Unit) {
         if (Build.VERSION.SDK_INT >= 33) {
@@ -148,30 +160,60 @@ class NoticesTest {
     /** The app was left with one session open, and another one is done too. */
     @Test
     fun onlyTheSessionThatIsLookedAtLosesItsNotification() = open { scenario ->
-        fun open(session: String) = app.model(null).onScreen?.session == session
-        // Under a test, pages are drawn only while the test waits for them this way. For some seconds
-        // after Home, Android may hold back what would come to the front.
-        fun page(there: () -> Boolean) = screen.waitUntil(20_000, there)
         tap(Notifications.open(app, "studio", "codex"))
-        page { open("codex") }
+        page { onPage("codex") }
         InstrumentationRegistry.getInstrumentation().uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
         until { scenario.state == Lifecycle.State.CREATED }
         finished("codex", "the one that was open")
         finished("claude", "the other one")
 
         tap(Notifications.open(app, "studio", "claude"))
-        page { open("claude") && shown("the other one") == null }
+        page { onPage("claude") && shown("the other one") == null }
         assertNotNull(shown("the one that was open"))
 
         // Back in the first one, and away; it is seen as soon as the app comes back, without a tap on it.
         tap(Notifications.open(app, "studio", "codex"))
-        page { open("codex") && shown("the one that was open") == null }
+        page { onPage("codex") && shown("the one that was open") == null }
         InstrumentationRegistry.getInstrumentation().uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
         until { scenario.state == Lifecycle.State.CREATED }
         finished("codex", "done while away")
         app.startActivity(app.packageManager.getLaunchIntentForPackage(app.packageName)!!)
         page { shown("done while away") == null }
         scenario.onActivity { app.model(null).go(Go.Home) }
+    }
+
+    /** The question that was tapped stays open, and the person goes on to another session that asks. */
+    @Test
+    fun aTappedQuestionCountsOnlyOnThePageOfItsSession() = open { scenario ->
+        val model = app.model(null)
+        val core = model.core as FakeCore
+        val codex = SessionRef("studio", "codex")
+        val (_, tapped) = push("studio", "the tapped one")
+        val (_, second) = push("studio", "the second one there")
+        val (_, other) = push("studio", "the one of the other session", "codex")
+        until { shown("the one of the other session") != null }
+        try {
+            // The list of what is asked comes only later.
+            tap(Notifications.open(app, "studio", "claude", OpenAsk.key("studio", tapped)))
+            page { onPage("claude") && shown("the tapped one") == null }
+            assertNotNull(shown("the second one there"))
+            assertNotNull(shown("the one of the other session"))
+
+            scenario.onActivity {
+                core.asks(listOf(tapped to "claude", second to "claude", other to "codex").map { (id, session) ->
+                    FakeData.migration().copy(id = id, session = session)
+                })
+            }
+            page { model.cards(codex).isNotEmpty() }
+            scenario.onActivity { model.go(Go.Open(codex)) }
+            page { onPage("codex") && shown("the one of the other session") == null }
+            assertNotNull(shown("the second one there"))
+        } finally {
+            scenario.onActivity {
+                core.asks(emptyList())
+                model.go(Go.Home)
+            }
+        }
     }
 
     @Test

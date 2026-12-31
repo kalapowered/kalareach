@@ -58,6 +58,9 @@ data class OpenAsk(val machine: Machine, val session: Session?, val ask: Ask) {
     }
 }
 
+/** The ask of a tapped notification, with its session. */
+data class WantedAsk(val ref: SessionRef, val id: String)
+
 /** What was picked and typed into a card, which stays while the card is drawn again. */
 class CardWork(val ref: SessionRef) {
     /** The reason for "Tell instead", while its field is open. */
@@ -181,13 +184,14 @@ class AppModel(
 
     fun look(ref: SessionRef?) {
         onScreen = ref
-        // Its notifications have been seen, as far as the screen shows them.
-        val wanted = wantAsk?.takeIf { it !in ended && it !in withdrawn }
+        // Its notifications have been seen, as far as the screen shows them. A tapped ask counts on the
+        // page of its own session, there also before the list of asks has it: nothing looks again then.
+        val wanted = wantAsk?.takeIf { it.ref == ref && it.id !in ended && it.id !in withdrawn }?.id
         ref?.let { Notifications.seen(context, it, wanted ?: cards(it).firstOrNull()?.id) }
     }
 
     /** The ask of a tapped notification: its card comes first. */
-    var wantAsk by mutableStateOf<String?>(null)
+    var wantAsk by mutableStateOf<WantedAsk?>(null)
 
     /** The machine paired last: it comes first, and is greeted until something is started on it. */
     var newest by mutableStateOf<String?>(null)
@@ -400,7 +404,7 @@ class AppModel(
         for (open in held) {
             if (open.ref == ref && cards.none { it.id == open.id }) cards.add(0, open)
         }
-        return cards.sortedByDescending { it.id == wantAsk }
+        return cards.sortedByDescending { it.id == wantAsk?.id }
     }
 
     // Answers.
