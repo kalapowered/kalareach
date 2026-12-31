@@ -78,6 +78,8 @@ extension AppModel {
     /// The cards to draw: what waits or is open to be read, and what is being answered and is about to go.
     func cards(for ref: SessionRef) -> [OpenAsk] {
         var cards = askCards.filter { $0.ref == ref }
+        // Before older ones: whoever has just read it on the notification answers what comes up.
+        if let opened = cards.firstIndex(where: { $0.id == openedAsk }) { cards.insert(cards.remove(at: opened), at: 0) }
         for held in answering.values where held.ask.ref == ref {
             if case .failed = held.state { continue }
             if !cards.contains(where: { $0.id == held.ask.id }) { cards.insert(held.ask, at: 0) }

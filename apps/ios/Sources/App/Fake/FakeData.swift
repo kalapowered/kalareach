@@ -519,6 +519,10 @@ enum FakeData {
             // Nothing works, or Stop would have its square.
             cards[0].asks = []
             for i in cards[0].sessions.indices { cards[0].sessions[i].state = .idle }
+        case "two-in-one":
+            var older = release
+            older.session = migration.session
+            cards[0].asks = [older, migration]
         case "question", "two-questions", "two-questions-away", "two-questions-late", "two-questions-over", "questions",
              "four-questions", "one-question", "question-goes", "written-question":
             cards[0].sessions.insert(

@@ -837,6 +837,20 @@ class Screens: XCTestCase {
         XCTAssertTrue(exists("not-now", timeout: 20), "the other question waits for one that is over")
     }
 
+    /// Two wait in one session, and the notification of the later one is tapped. Somebody has just read that one,
+    /// so Allow must not be on the other one's card.
+    func testATappedQuestionComesBeforeAnOlderOne() {
+        open("two-in-one", extra: ["-tapped"])
+        XCTAssertTrue(app.staticTexts["1 of 2"].waitForExistence(timeout: 6), "nothing asks")
+        XCTAssertTrue(exists("session-title", timeout: 10), "it didn't open")
+        XCTAssertTrue(app.staticTexts["npm run migrate -- --env staging"].firstMatch.waitForExistence(timeout: 4), "it isn't the first")
+        shot("17-tapped-first")
+        tap("allow")
+        XCTAssertTrue(
+            app.staticTexts["Which branch should the release be cut from?"].firstMatch.waitForExistence(timeout: 10),
+            "the older one is lost")
+    }
+
     /// Somebody leaves the app with the list of commands or the photos open over a session, or in the middle of
     /// pairing. The session asks for something, its notification is tapped, and the question is what they see.
     func testATappedNotificationClosesWhatIsOpen() {
