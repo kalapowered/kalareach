@@ -19,42 +19,61 @@ extension Screens {
         return tops
     }
 
-    /// The first row that is wholly on the screen.
+    /// The last row that begins above the lower part of the screen. In the largest text it can be higher than that.
     private var read: (number: Int, top: CGFloat)? {
-        tops.filter { $0.value > 150 && $0.value < 600 }.min { $0.key < $1.key }.map { ($0.key, $0.value) }
+        tops.filter { $0.value < 600 }.max { $0.key < $1.key }.map { ($0.key, $0.value) }
     }
 
-    /// The finger moves the page and stays on it a moment, so nothing glides.
-    private func drag(_ by: CGFloat) {
+    /// The page glides on after it, unless the finger is slow.
+    private func drag(_ by: CGFloat, _ speed: XCUIGestureVelocity = 900) {
         let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
         from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: by)),
-                   withVelocity: 900, thenHoldForDuration: 0.3)
+                   withVelocity: speed, thenHoldForDuration: 0.3)
     }
 
-    private func readsBack(_ extra: [String] = []) {
+    /// By hand past the rows that are drawn at first, and on to this one.
+    private func readsBack(to end: Int, _ extra: [String] = []) {
         open("long-way", extra: extra)
         tap("session-claude")
         XCTAssertTrue(exists("message-field"))
         Thread.sleep(forTimeInterval: 1)
-        // By hand past the rows that are drawn at first, those that the phone has, and those of the computer.
         var last = 221
-        for n in 0..<40 {
+        for n in 0..<60 {
             guard let before = read else { return XCTFail("no row on the screen") }
             XCTAssertLessThan(before.number, last + 1, "the page went back")
             XCTAssertGreaterThan(before.number, last - 25, "rows were skipped")
             last = before.number
-            if last < 90 { break }
+            if last < end { return }
             // A page of the computer takes two seconds, and something new comes in at the end before it.
-            if n % 4 == 3 || last < 145 {
+            if n % 4 == 3 || (90..<145).contains(last) {
                 Thread.sleep(forTimeInterval: 2.5)
                 XCTAssertEqual(tops[before.number] ?? 0, before.top, accuracy: 1, "row \(before.number) moved by itself")
             }
             drag(350)
         }
-        XCTAssertLessThan(last, 90, "the computer's rows weren't reached")
+        XCTFail("row \(end) wasn't reached")
     }
 
-    func testOlderRowsComeInAbove() { readsBack() }
+    /// Those that the phone has, and those of the computer.
+    func testOlderRowsComeInAbove() { readsBack(to: 40) }
+
+    func testOlderRowsComeInAboveTheLargestText() {
+        readsBack(to: 150, ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+    }
+
+    /// The finger is on the page while they come, for four seconds each time. The page goes as far as it does.
+    func testOlderRowsComeInUnderAFinger() {
+        readsBack(to: 78)
+        var far: [CGFloat] = []
+        for _ in 0..<6 {
+            guard let before = read else { return XCTFail("no row on the screen") }
+            drag(200, 50)
+            guard let after = tops[before.number] else { return XCTFail("row \(before.number) is gone") }
+            far.append(after - before.top)
+        }
+        // A row that comes in at the end is 34 points high.
+        XCTAssertLessThan((far.max() ?? 0) - (far.min() ?? 0), 12, "\(far)")
+    }
 
     /// A flick: the rows come in while the page glides, and it glides on from where it was.
     func testOlderRowsComeInWhileItGlides() {
