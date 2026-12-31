@@ -3659,7 +3659,12 @@ async fn a_stop_leaves_the_half_line_of_the_desk() {
     let terminal = shell.terminal();
     terminal.type_in(b"echo desk-half".to_vec());
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let line = if shell.name == "fish" { "while true; end" } else { "while true; do true; done" };
+    let line = match shell.name.as_str() {
+        "fish" => "while true; end",
+        // bash can miss a Ctrl-C between two commands of its own that take no time.
+        "bash" => "sleep 30 & wait",
+        _ => "while true; do true; done",
+    };
     shell.begin(line).await;
     shell.say_and_stop("touch second").await;
     shell.done(line).await;
