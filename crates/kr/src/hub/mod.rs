@@ -66,7 +66,7 @@ use std::ffi::OsStr;
 use std::panic::Location;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 use std::time::Duration;
 use talk::Talk;
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
@@ -82,7 +82,7 @@ pub enum Who {
 pub struct Hub {
     state: Mutex<State>,
     changes: broadcast::Sender<Event>,
-    words: broadcast::Sender<Word>,
+    words: (mpsc::UnboundedSender<Word>, Mutex<Option<mpsc::UnboundedReceiver<Word>>>),
     /// The connection to the phones, once it is there.
     link: OnceLock<Link>,
     /// Why there will be none, if starting it failed.
@@ -422,7 +422,7 @@ impl Drop for Looking {
 impl Hub {
     pub fn new(machine: Machine) -> Arc<Hub> {
         let (changes, _) = broadcast::channel(1024);
-        let (words, _) = broadcast::channel(64);
+        let (words, listens) = mpsc::unbounded_channel();
         let state = State {
             machine,
             apps: Vec::new(),
@@ -444,7 +444,7 @@ impl Hub {
         Arc::new(Hub {
             state: Mutex::new(state),
             changes,
-            words,
+            words: (words, Mutex::new(Some(listens))),
             link: OnceLock::new(),
             no_link: OnceLock::new(),
             list: Notify::new(),
@@ -505,14 +505,15 @@ impl Hub {
         (now, self.changes.subscribe())
     }
 
-    /// What programs have to say from now on.
-    pub fn words(&self) -> broadcast::Receiver<Word> {
-        self.words.subscribe()
+    /// What programs have to say, also what they said while the way to the phones was still being
+    /// made. For one listener, and once that is gone nothing more is kept.
+    pub fn words(&self) -> Option<mpsc::UnboundedReceiver<Word>> {
+        self.words.1.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 
     pub fn word(&self, word: Word) {
         // Without a way to the phones nobody listens.
-        let _ = self.words.send(word);
+        let _ = self.words.0.send(word);
     }
 
     /// The conversation of a session after a revision. New items come through [`Hub::watch`].

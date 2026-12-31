@@ -23,10 +23,11 @@ pub use note::in_words;
 use send::{Out, Sealed};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::sync::broadcast::{self, error::RecvError};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Instant, sleep, sleep_until};
 
@@ -79,15 +80,19 @@ const PAIRED: Kind = Kind { ttl: 7 * DAY, tries: Duration::from_secs(3600), ..AS
 
 /// Watches the hub and pushes to the phones that don't look.
 pub async fn run(hub: Arc<Hub>) {
-    let Some(link) = hub.link().cloned() else { return };
+    // Without a link the words are let go of here.
+    let (Some(words), Some(link)) = (hub.words(), hub.link().cloned()) else { return };
     let tells = link.tells();
     let record = Some(paths::root().join("pushed.json"));
-    watch(Arc::new(Pusher::new(hub, send::Server::new(link), record)), tells).await;
+    watch(Arc::new(Pusher::new(hub, send::Server::new(link), record)), tells, words).await;
 }
 
-async fn watch<O: Out>(pusher: Arc<Pusher<O>>, mut tells: broadcast::Receiver<Tell>) {
+async fn watch<O: Out>(
+    pusher: Arc<Pusher<O>>,
+    mut tells: broadcast::Receiver<Tell>,
+    mut words: mpsc::UnboundedReceiver<Word>,
+) {
     let mut seen = Seen::default();
-    let mut words = pusher.hub.words();
     let (now, mut changes) = pusher.hub.watch();
     pusher.catch_up(&mut seen, now);
     let mut pairing = true;
@@ -107,8 +112,7 @@ async fn watch<O: Out>(pusher: Arc<Pusher<O>>, mut tells: broadcast::Receiver<Te
                 }
                 Err(RecvError::Closed) => return,
             },
-            // Whoever falls behind loses the oldest ones, which would make room for the last anyway.
-            Ok(word) = words.recv() => pusher.word(&mut seen, word),
+            Some(word) = words.recv() => pusher.word(&mut seen, word),
             told = tells.recv(), if pairing => match told {
                 Ok(Tell::Paired { phone, name }) => {
                     tokio::spawn(pusher.clone().paired(phone, name));
@@ -129,8 +133,19 @@ struct Seen {
     open: HashMap<String, oneshot::Sender<()>>,
     /// Since when each session's turn runs.
     working: HashMap<String, u64>,
-    /// When each session's last word rings or rang, and the task that waits for that.
-    words: HashMap<String, (Instant, AbortHandle)>,
+    /// Each session's last word.
+    words: HashMap<String, Telling>,
+}
+
+/// A word on its way to the phones.
+struct Telling {
+    rings: Instant,
+    /// Set by whoever comes first: the task when it rings, or a newer word that takes its place.
+    settled: Arc<AtomicBool>,
+    /// Waits until it may ring, and then for our server.
+    task: AbortHandle,
+    /// The one before, which our server may not have yet. It goes once this one rings.
+    before: Option<AbortHandle>,
 }
 
 struct Pusher<O> {
@@ -374,31 +389,59 @@ impl<O: Out> Pusher<O> {
         let now = Instant::now();
         let mut rings = if self.at_desk(&word.session) { now + DESK_WAIT } else { now };
         rings = rings.max(self.rings_from);
-        if let Some((last, task)) = seen.words.remove(&word.session) {
-            // One that still waits makes room for this one.
-            task.abort();
-            rings = rings.max(if last > now { last } else { last + BETWEEN });
+        let mut before = None;
+        if let Some(last) = seen.words.remove(&word.session) {
+            let rang = last.settled.swap(true, Ordering::SeqCst);
+            (rings, before) = match rang {
+                true => (rings.max(last.rings + BETWEEN), Some(last.task)),
+                // It still waits, and makes room for this one.
+                false => (rings.max(last.rings), last.before),
+            };
         }
-        let session = word.session.clone();
-        let task = tokio::spawn(self.clone().tell(word, rings));
-        seen.words.insert(session, (rings, task.abort_handle()));
+        let (session, settled) = (word.session.clone(), Arc::default());
+        let tell = self.clone().tell(word, rings, Arc::clone(&settled), before.clone());
+        let task = tokio::spawn(tell).abort_handle();
+        seen.words.insert(session, Telling { rings, settled, task, before });
     }
 
-    async fn tell(self: Arc<Self>, word: Word, rings: Instant) {
-        sleep_until(rings).await;
+    async fn tell(
+        self: Arc<Self>,
+        word: Word,
+        rings: Instant,
+        settled: Arc<AtomicBool>,
+        before: Option<AbortHandle>,
+    ) {
         let session = &word.session;
+        // Whoever has it on the screen meanwhile has read it when it rings.
+        let mut read = HashSet::new();
+        loop {
+            read.extend(self.hub.lookers(session));
+            let now = Instant::now();
+            if now >= rings || settled.load(Ordering::SeqCst) {
+                break;
+            }
+            sleep_until(rings.min(now + LOOK_AGAIN)).await;
+        }
         // Somebody typed there since, and has the words in front of them.
         if self.at_desk(session) && self.hub.desk(session).is_some_and(|desk| desk.typed > word.at)
         {
             return;
         }
+        if settled.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if let Some(before) = before {
+            before.abort();
+        }
         let shown = Arc::new(note::word(&self.hub.machine(), &word));
-        let looking = self.hub.lookers(session);
-        for phone in self.phones().into_iter().filter(|phone| !looking.contains(phone)) {
+        // Dropped with this task.
+        let mut out = JoinSet::new();
+        for phone in self.phones().into_iter().filter(|phone| !read.contains(phone)) {
             // Each stays on the phone until it is read.
             let name = format!("word-{session}-{}", word.at);
-            tokio::spawn(self.clone().deliver(phone, shown.clone(), name, WORD));
+            out.spawn(self.clone().deliver(phone, shown.clone(), name, WORD));
         }
+        while out.join_next().await.is_some() {}
     }
 
     /// Tells the phones that were paired before about the new one.

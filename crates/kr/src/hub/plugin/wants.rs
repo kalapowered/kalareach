@@ -10,7 +10,7 @@ use super::{Follower, process, talk};
 use crate::hub::made;
 use crate::hub::session::now;
 use crate::hub::web_apps::links;
-use crate::hub::{Mail, Word, within};
+use crate::hub::{Mail, Word};
 use crate::shells::{self, Shell};
 use crate::system;
 use kr_engine::Asked;
@@ -25,7 +25,7 @@ use tokio::time::timeout;
 /// The most that a plugin may save.
 const SAVED: usize = 1024 * 1024;
 /// Older words of a program's are no news: they come out of a log that was read late.
-const NEWS: Duration = Duration::from_secs(600);
+const NEWS: u64 = 600_000;
 /// How long the files of one turn may be looked for.
 const LOOKS: Duration = Duration::from_secs(5);
 
@@ -166,7 +166,7 @@ impl Follower {
             self.cx.saves_soon();
             self.put(item, What::Wrote { text: text.clone(), writing: false }, at);
         }
-        if at.is_none_or(|at| within(NEWS, at)) {
+        if at.is_none_or(|at| now().saturating_sub(at) < NEWS) {
             let (session, app_name) = (self.cx.session.clone(), self.module().name().to_owned());
             self.cx.hub.word(Word { session, app_name, text, at: now() });
         }

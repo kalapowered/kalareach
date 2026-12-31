@@ -116,7 +116,8 @@ impl Test {
         });
         let pusher = Arc::new(Pusher::new(Hub::new(machine), fake.clone(), record));
         let (tell, receiver) = broadcast::channel(4);
-        tokio::spawn(watch(pusher.clone(), receiver));
+        let words = pusher.hub.words().expect("not taken yet");
+        tokio::spawn(watch(pusher.clone(), receiver, words));
         tokio::task::yield_now().await;
         Test { pusher, fake, sent, tell }
     }
@@ -368,6 +369,63 @@ async fn of_many_words_the_last_one_rings_once_in_ten_seconds() {
     let asked = Instant::now();
     assert_eq!(test.next().await.note.body, "four");
     assert!(asked.elapsed() < Duration::from_secs(1), "the last one was long ago");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_older_word_never_rings_after_a_newer_one() {
+    let mut test = Test::new(&["p1"]).await;
+    let began = Instant::now();
+    // Both at once: nothing has rung yet, so the last one doesn't wait.
+    says(&test, "one");
+    says(&test, "two");
+    assert_eq!(test.next().await.note.body, "two");
+    assert!(began.elapsed() < Duration::from_secs(1), "took {:?}", began.elapsed());
+    sleep(Duration::from_secs(20)).await;
+    // The way to our server is gone for longer than the next words take.
+    let failures = std::iter::repeat_with(|| IntroError::Unreachable).take(3);
+    test.fake.failures.lock().unwrap().extend(failures);
+    for text in ["three", "four", "five"] {
+        says(&test, text);
+        sleep(Duration::from_secs(2)).await;
+    }
+    // The first of them may still get through until the last one rings.
+    assert_eq!(test.next().await.note.body, "three");
+    let rang = Instant::now();
+    assert_eq!(test.next().await.note.body, "five");
+    assert!(rang.elapsed() > Duration::from_secs(2));
+    test.quiet().await;
+    // This time it is gone for longer than that.
+    let failures = std::iter::repeat_with(|| IntroError::Unreachable).take(4);
+    test.fake.failures.lock().unwrap().extend(failures);
+    says(&test, "six");
+    sleep(Duration::from_secs(1)).await;
+    says(&test, "seven");
+    assert_eq!(test.next().await.note.body, "seven");
+    test.quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_word_that_waits_does_not_ring_on_a_phone_that_had_it_on_its_screen() {
+    let mut test = Test::new(&["p1", "p2"]).await;
+    let info = session(SessionKind::Agent, SessionState::Idle);
+    test.pusher.hub.typed_at_desk(info, now() - 60_000);
+    says(&test, "one");
+    let mut rung = [test.next().await.pass, test.next().await.pass];
+    rung.sort();
+    assert_eq!(rung, [pass_of("p1").pass, pass_of("p2").pass]);
+    let looking = test.pusher.hub.looking("s1", "p1");
+    says(&test, "two");
+    sleep(Duration::from_secs(5)).await;
+    drop(looking);
+    assert_eq!(test.next().await.pass, pass_of("p2").pass);
+    // Nor on one that opens the conversation while the next one waits.
+    says(&test, "three");
+    sleep(Duration::from_secs(2)).await;
+    let looking = test.pusher.hub.looking("s1", "p1");
+    sleep(Duration::from_secs(4)).await;
+    drop(looking);
+    assert_eq!(test.next().await.pass, pass_of("p2").pass);
+    test.quiet().await;
 }
 
 #[tokio::test(start_paused = true)]
