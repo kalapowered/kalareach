@@ -5,11 +5,12 @@ version 3 ("GPLv3").
 
 "KalaReach" means the program in this repository that is licensed under GPLv3
 or any later version. The "Plugin Interface" means the interface that KalaReach
-documents as its public plugin interface, and the libraries that this repository
-offers under the Apache License, Version 2.0 for the purpose of using that
-interface. A "Plugin" is a work that interacts with KalaReach only through the
-Plugin Interface and that contains no part of KalaReach other than what the
-Plugin Interface makes available.
+documents as its public plugin interface, and the libraries that KalaReach
+publishes under the Apache License, Version 2.0 for the purpose of using that
+interface, wherever they are kept (kr-plugin and kr-plugin-api in the repository
+kalareach-plugins). A "Plugin" is a work that interacts with KalaReach only
+through the Plugin Interface and that contains no part of KalaReach other than
+what the Plugin Interface makes available.
 
 If you convey KalaReach, or a work based on it, together or linked with a
 Plugin, you may convey the resulting combined work without the terms of GPLv3
