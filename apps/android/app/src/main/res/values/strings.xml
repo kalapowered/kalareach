@@ -19,6 +19,8 @@
     <string name="already_answered_there">Already answered at the computer: %1$s</string>
     <string name="already_answered_by_secret">%1$s already answered</string>
     <string name="already_answered_there_secret">Already answered at the computer</string>
+    <string name="answer_too_late">That was already over, so your answer didn\'t count.</string>
+    <string name="key_too_late">That was already over, so your last key did nothing.</string>
     <string name="not_all_shown">Can\'t show it all. Answer in Terminal.</string>
     <string name="app_now_on">%1$s is now on %2$s</string>
     <string name="scroll_to_allow">Read to the end to allow</string>

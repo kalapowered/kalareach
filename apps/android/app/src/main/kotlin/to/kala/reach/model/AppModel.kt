@@ -17,13 +17,16 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import to.kala.reach.R
@@ -285,13 +288,14 @@ class AppModel(
     )
 
     /** This comes before the list that no longer has the ask. */
-    private fun askOver(machine: String, id: String, over: AskOver) {
+    internal fun askOver(machine: String, id: String, over: AskOver) {
         val ask = OpenAsk.key(machine, id)
         ended[ask] = over
         Notifications.answered(context, machine, id)
-        // A failure that no longer matters.
-        if (answering[ask]?.state == Answering.State.Failed) answering.remove(ask)
-        keys.remove(ask)
+        // Once somebody's answer counts, a failure no longer matters. Without one it does.
+        val counts = over is AskOver.Answered
+        if (counts && answering[ask]?.state == Answering.State.Failed) answering.remove(ask)
+        if (counts || keys[ask]?.refused == null) keys.remove(ask)
         if (over !is AskOver.Answered || answering.containsKey(ask) || ask in fromNote) return
         // What only showed the screen goes without a word, wherever it was answered.
         val open = openAsks.firstOrNull { it.id == ask }?.takeIf { it.ask.what !is AskWhat.InTerminal } ?: return
@@ -455,6 +459,7 @@ class AppModel(
                 // A page that is closing, or that no longer has the key, shows so itself.
                 if (e is Trouble.Refused && e.why == Why.NOT_NOW && open.ask.page != null) keys.remove(open.id)
                 else keys[open.id] = KeyPress(words(e))
+                saysWithoutCard(open, e, R.string.key_too_late)
             }
         }
     }
@@ -477,9 +482,22 @@ class AppModel(
                 gotThrough(sending)
             } catch (e: Trouble) {
                 answering[open.id] = sending.copy(state = Answering.State.Failed, problem = words(e))
-                saysWhoWasFaster(open)
+                if (!saysWhoWasFaster(open)) saysWithoutCard(open, e, R.string.answer_too_late)
             }
         }
+    }
+
+    /**
+     * The card has the reason why its answer didn't count. An ask that is over takes its card along,
+     * just before the refusal or just after it, and then the app's one line says it: [late] where
+     * that is the reason.
+     */
+    private suspend fun saysWithoutCard(open: OpenAsk, e: Trouble, late: Int) {
+        // A page that has closed shows so itself.
+        if (open.ask.page != null) return
+        withTimeoutOrNull(2_000) { snapshotFlow { openAsks.none { it.id == open.id } }.first { it } } ?: return
+        if (ended[open.id] is AskOver.Answered) return
+        problem = if (e is Trouble.Refused && e.why == Why.GONE) context.getString(late) else words(e)
     }
 
     /** The card shows that its answer is on its way. A second one in the same moment is none. */
