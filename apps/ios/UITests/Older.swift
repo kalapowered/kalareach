@@ -62,8 +62,9 @@ extension Screens {
     }
 
     /// The finger is on the page while they come, for four seconds each time. The page goes as far as it does.
+    /// The phone has the rows from 121 on, and asks for those before them a little below that.
     func testOlderRowsComeInUnderAFinger() {
-        readsBack(to: 78)
+        readsBack(to: 156)
         var far: [CGFloat] = []
         let drawn = tops.count
         for _ in 0..<6 {
