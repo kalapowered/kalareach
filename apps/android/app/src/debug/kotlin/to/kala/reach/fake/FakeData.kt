@@ -605,7 +605,7 @@ object FakeData {
                 3,
                 ran(
                     "Ran cargo test retry", "cargo test retry", output =
-                    "running 3 tests\ntest retry_gives_up ... $E[32mok$E[0m\n", took = 14_000,
+                    "running 3 tests\ntest retry_gives_up ... $E[32mok$E[0m\n", took = 14_000, icon = "command",
                 ),
             ),
             item(4, What.Wrote("Rewriting the retry logic.", true)),
