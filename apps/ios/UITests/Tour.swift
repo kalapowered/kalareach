@@ -1357,6 +1357,8 @@ class Screens: XCTestCase {
             field.tap()
             let words = String(repeating: "and then the old one too, ", count: 4)
             copy([[UTType.utf8PlainText.identifier: words]])
+            // The keyboard comes back with the app and moves the card, which takes no touch until it stands.
+            sleep(2)
             paste(into: field)
             sleep(1)
             XCTAssertEqual(field.value as? String, words, "\(name): the block didn't come whole")
