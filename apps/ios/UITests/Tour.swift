@@ -1380,7 +1380,9 @@ class Screens: XCTestCase {
         open("older")
         tap("session-codex")
         tap("all-commands")
-        XCTAssertTrue(exists("palette-codex/review"))
+        XCTAssertTrue(exists("palette-codex/new"))
+        // The list doesn't hold a row that is out of view.
+        reach("palette-codex/review")
         // The same word is on a button behind the list.
         let name = app.buttons["palette-codex/review"].staticTexts["Review changes"].firstMatch
         XCTAssertTrue(name.exists)
