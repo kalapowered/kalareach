@@ -10,6 +10,7 @@ mod port;
 use kr_hold::{Conn, From, Start};
 use kr_wire::TermSize;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -1044,6 +1045,148 @@ fn a_main_process_goes_on_where_the_installed_version_is_gone() {
     assert_eq!(status(&home)[0]["session"]["id"], session.as_str());
     let said = std::fs::read_to_string(&log).unwrap();
     assert_eq!(said.matches(" runs\n").count(), 1, "{said}");
+}
+
+fn signal(process: i32, signal: i32) {
+    // SAFETY: only for a process that the test started.
+    assert_eq!(unsafe { libc::kill(process, signal) }, 0);
+}
+
+/// Three used sessions of an installed `kr`. The holder of the first one hangs, so that whatever
+/// waits for it takes as long as it may.
+struct Three {
+    home: Home,
+    ids: [String; 3],
+    hangs: i32,
+    /// The shells of the other two.
+    shells: [i32; 2],
+}
+
+impl Three {
+    fn open(name: &str) -> (Three, Main) {
+        let home = Home::new(name);
+        let version = home.0.join("versions").join(env!("CARGO_PKG_VERSION"));
+        std::fs::create_dir_all(&version).unwrap();
+        std::fs::copy(KR, version.join("kr")).unwrap();
+        std::fs::create_dir(home.0.join("bin")).unwrap();
+        std::os::unix::fs::symlink(version.join("kr"), home.0.join("bin/kr")).unwrap();
+        let main = Three::main(&home);
+        let ids = ["one", "two", "three"].map(|key| start(&home, key));
+        ids.iter().for_each(|id| use_it(&home, id));
+        until("all are listed", || all_used(&home, 3));
+        let info = |id: &String| home.holder(id).info().unwrap();
+        let hangs = info(&ids[0]).holder.cast_signed();
+        let shells = [&ids[1], &ids[2]].map(|id| info(id).shell.cast_signed());
+        signal(hangs, libc::SIGSTOP);
+        (Three { home, ids, hangs, shells }, main)
+    }
+
+    fn main(home: &Home) -> Main {
+        let mut command = Command::new(home.0.join("bin/kr").canonicalize().unwrap());
+        command.arg("main").envs([("KR_HOME", &home.0), ("HOME", &home.0)]);
+        command.env("SHELL", "/bin/sh").env("ENV", "/dev/null");
+        Main::run(home, command)
+    }
+
+    /// Installs a version that notes that it runs, and waits until the old one saves its sessions.
+    fn update(&self, main: &Main) {
+        use std::os::unix::fs::PermissionsExt;
+        let new = self.home.0.join("versions/9.9.9/kr");
+        std::fs::create_dir_all(new.parent().unwrap()).unwrap();
+        let script = format!("#!/bin/sh\n: > '{}'\nexec '{KR}' \"$@\"\n", self.noted().display());
+        std::fs::write(&new, script).unwrap();
+        std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let next = self.home.0.join("bin/next");
+        std::os::unix::fs::symlink(&new, &next).unwrap();
+        std::fs::rename(next, self.home.0.join("bin/kr")).unwrap();
+        signal(main.0.id().cast_signed(), libc::SIGHUP);
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(!self.noted().exists(), "it doesn't wait for the one that hangs");
+    }
+
+    /// There once the new version has started.
+    fn noted(&self) -> PathBuf {
+        self.home.0.join("new")
+    }
+
+    /// The computer shuts down: the sessions end, and the main process is asked to. It ends within
+    /// this time, and all three are on the list still.
+    fn shuts_down(&self, mut main: Main, within: Duration) {
+        self.shells.iter().for_each(|shell| signal(*shell, libc::SIGKILL));
+        std::thread::sleep(Duration::from_millis(300));
+        let asked = Instant::now();
+        signal(main.0.id().cast_signed(), libc::SIGTERM);
+        let ended = loop {
+            if let Some(ended) = main.0.try_wait().unwrap() {
+                break ended;
+            }
+            assert!(asked.elapsed() < within, "it goes on, and has {}", self.home.list());
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(ended.success());
+        // One that was started after all would write by now.
+        std::thread::sleep(Duration::from_secs(2));
+        assert!(!self.noted().exists(), "the new version was started");
+        let list = self.home.list();
+        let listed = |id: &String| {
+            list["sessions"].as_array().unwrap().iter().any(|one| one["id"] == id.as_str())
+        };
+        assert!(self.ids.iter().all(listed), "{list}");
+        assert!(all_used(&self.home, 3), "{list}");
+        signal(self.hangs, libc::SIGCONT);
+    }
+}
+
+/// The word to end comes while the old version saves its sessions for the new one, which takes a
+/// while where a holder hangs.
+#[test]
+fn a_shutdown_in_the_middle_of_an_update_loses_no_session() {
+    let (three, main) = Three::open("midway");
+    three.update(&main);
+    three.shuts_down(main, Duration::from_secs(12));
+}
+
+/// The word to end comes while a main process still looks for its sessions, by a shutdown or by
+/// `kr stop`.
+#[test]
+fn a_shutdown_while_the_main_process_starts_loses_no_session() {
+    for off in [false, true] {
+        let (three, main) = Three::open("early");
+        drop(main);
+        let main = Three::main(&three.home);
+        // The others are found at once, and it waits for the one that hangs.
+        std::thread::sleep(Duration::from_secs(1));
+        if off {
+            std::fs::write(three.home.0.join("off"), "").unwrap();
+        }
+        three.shuts_down(main, Duration::from_secs(5));
+    }
+}
+
+/// Without a shutdown, a session that is closed while the old version saves the others stays closed.
+#[test]
+fn a_session_closed_in_the_middle_of_an_update_stays_closed() {
+    let (three, main) = Three::open("closed");
+    three.update(&main);
+    let [hangs, closed, stays] = &three.ids;
+    let got = call(&three.home, json!({ "do": "close", "session": closed }), None);
+    assert_eq!(got["got"], "done");
+    until("the new version runs", || three.noted().exists());
+    signal(three.hangs, libc::SIGCONT);
+    let left = BTreeSet::from([hangs, stays].map(|id| json!(id).to_string()));
+    let open = || -> BTreeSet<String> {
+        // The new one doesn't answer from its first moment on.
+        if UnixStream::connect(three.home.0.join("run/main")).is_err() {
+            return BTreeSet::new();
+        }
+        status(&three.home).iter().map(|one| one["session"]["id"].to_string()).collect()
+    };
+    until("the other two are open", || open() == left);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(open(), left);
+    let list = three.home.list();
+    let listed = list["sessions"].as_array().unwrap().iter().map(|one| one["id"].to_string());
+    assert_eq!(listed.collect::<BTreeSet<_>>(), left);
 }
 
 /// An update ends one main process and starts the next one. A person sees no difference: not the

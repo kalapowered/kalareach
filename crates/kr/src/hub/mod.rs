@@ -991,6 +991,26 @@ impl Hub {
         self.list.notify_one();
     }
 
+    /// What the disk still lists and is no longer here ended a moment ago, or isn't found yet. It
+    /// stays on the list that a main process leaves behind, because the computer may be shutting
+    /// down. If it isn't, the next main process sees that these are gone.
+    fn keep_listed(&self, saved: list::Saved) {
+        // Not taken over from an earlier start of the computer: those have other ids by now.
+        if saved.boot != system::boot_id() {
+            return;
+        }
+        let mut state = self.state();
+        let State { sessions, lost, .. } = &mut *state;
+        for entry in saved.sessions {
+            let here =
+                sessions.contains_key(&entry.id) || lost.iter().any(|one| one.id == entry.id);
+            if !here {
+                // One that was to start and isn't here has been closed, and doesn't start again.
+                lost.push(list::Entry { start: false, ..entry });
+            }
+        }
+    }
+
     /// The holder of a session is there and doesn't answer. What the list said of it stays there
     /// until it does or is gone, because the computer may restart before that.
     fn keep_silent(&self, session: &str) {

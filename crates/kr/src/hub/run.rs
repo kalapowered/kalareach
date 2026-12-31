@@ -3,6 +3,7 @@
 //! `kr main`: the one main process of this person. It can be killed at any moment and goes on where
 //! it was, because what it knows about a session is kept by the session's holder.
 
+use super::listen::Listener;
 use super::{Hub, Staying, attach, list, lock, log, settings, start};
 use crate::link;
 use crate::paths;
@@ -18,7 +19,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
-use tokio::time::{Instant, sleep, sleep_until};
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 pub fn main() -> ExitCode {
     let given = |wanted: &str| std::env::args().any(|arg| arg == wanted);
@@ -139,19 +141,72 @@ async fn serve() -> anyhow::Result<bool> {
     hub.remember(&saved);
     // Before anything is found: the sessions that are still to start keep their numbers.
     let due = start::due(&hub, saved);
+    let mut asked_to_end = tokio::spawn(leave_the_list(hub.clone(), stop));
+    let new_version = tokio::select! {
+        _ = &mut asked_to_end => false,
+        () = until_new_version(&hub, listener, due) => true,
+    };
+    hub.save_all().await;
+    if new_version {
+        // The new version reads it: what changed a moment ago is not to be lost.
+        hub.keep_listed(list::load());
+        write_list(&hub);
+    }
+    if let Some(link) = hub.link() {
+        link.stopping().await;
+    }
+    Ok(new_version && !ends_now(asked_to_end).await)
+}
+
+/// Waits for the word to end, from the start on. From then on the list of sessions stays as it is,
+/// whatever ends: the computer may be shutting down, which ends the sessions too.
+async fn leave_the_list(hub: Arc<Hub>, stop: impl Future<Output = ()>) {
+    stop.await;
+    // After `kr stop` nobody notes who types, and the computer may restart before `kr start`.
+    if system::switched_off() {
+        hub.keep_listed(list::load());
+        hub.count_as_used();
+        write_list(&hub);
+    }
+    hub.freeze();
+    update::stopped();
+}
+
+fn write_list(hub: &Hub) {
+    if let Err(error) = list::save(hub) {
+        tracing::warn!("couldn't write the list of sessions: {error}");
+    }
+}
+
+/// Whether somebody wants it to end after all, asked last: a new version that starts while the
+/// computer shuts down would take the sessions that this ends for closed ones, and never hear of
+/// its own end.
+async fn ends_now(asked: JoinHandle<()>) -> bool {
+    // From here on the word ends this process by itself, up to where the new version listens.
+    #[cfg(unix)]
+    for signal in [libc::SIGTERM, libc::SIGINT] {
+        // SAFETY: only gives the signal back what it does by itself.
+        unsafe { libc::signal(signal, libc::SIG_DFL) };
+    }
+    // One that came just before is heard within this time.
+    timeout(Duration::from_millis(100), asked).await.is_ok()
+}
+
+/// All that a main process does. It returns once a new version is installed and may take over.
+async fn until_new_version(hub: &Arc<Hub>, listener: Listener, due: Vec<list::Entry>) {
     tokio::spawn(super::serve::accept(hub.clone(), listener));
     super::guard::start(hub.clone());
 
     // Early, so that a fault further down can still be fixed by an update.
     let (updating, busy) = (hub.clone(), hub.clone());
-    let mut installed = tokio::spawn(update::follow(
+    let installed = tokio::spawn(update::follow(
         move |on| {
             updating.update_machine(|machine| machine.updating = on);
         },
         move || busy.in_a_code(),
     ));
 
-    let missing = attach::all(&hub).await;
+    let missing = attach::all(hub).await;
     if !missing.is_empty() {
         missing.iter().for_each(|id| hub.keep_silent(id));
         tokio::spawn(attach::keep_trying(hub.clone(), missing));
@@ -206,33 +261,7 @@ async fn serve() -> anyhow::Result<bool> {
     }
     tracing::info!("kr {} runs", update::VERSION);
 
-    let new_version = tokio::select! {
-        () = stop => false,
-        installed = &mut installed => installed.is_ok(),
-    };
-    // After `kr stop` nobody notes who types, and the computer may restart before `kr start`.
-    if !new_version && system::switched_off() {
-        hub.count_as_used();
-        if let Err(error) = list::save(&hub) {
-            tracing::warn!("couldn't write the list of sessions: {error}");
-        }
-    }
-    // From here on the list of sessions stays as it is, whatever ends now.
-    if !new_version {
-        hub.freeze();
-        update::stopped();
-    }
-    hub.save_all().await;
-    if new_version {
-        // The new version reads it: what changed a moment ago is not to be lost.
-        if let Err(error) = list::save(&hub) {
-            tracing::warn!("couldn't write the list of sessions: {error}");
-        }
-    }
-    if let Some(link) = hub.link() {
-        link.stopping().await;
-    }
-    Ok(new_version)
+    let _ = installed.await;
 }
 
 /// Somebody wants the main process to end.
