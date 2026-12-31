@@ -731,14 +731,14 @@ def long_one(r):
                 "location": {"directory": work}, "time": {"created": 1, "updated": length}}
         with open(os.path.join(home, "long.json"), "w") as file:
             json.dump({"info": info, "messages": [talk(n + 1) for n in range(length)]}, file)
+        # Of a long round only the end is read, so how many there are says nothing.
+        before = {item["id"] for item in r.items()}
         run(f"opencode session import '{file.name}'; opencode --session {session}")
         last = lambda item: item["text"] == f"Row {length}"
         wait("the last row", lambda: r.find("said", last), 60)
-        # Of a long round only the end is kept, so this one's items are counted from its command on.
-        items = r.items()
-        begins = max(i for i, item in enumerate(items) if item["is"] == "ran")
         # On a slow computer it says so first.
-        texts = [item["text"] for item in items[begins:] if item["is"] in ("note", "said")
+        texts = [item["text"] for item in r.items() if item["id"] not in before
+                 and item["is"] in ("note", "said")
                  and item["text"] != "OpenCode took a while to start."]
         assert texts[:2] == first, texts[:3]
         quit(r)
