@@ -182,11 +182,20 @@ struct Phone {
     folder: Folder,
 }
 
+/// An app has one core, and an answer from a notification goes over the one that was made last. So
+/// a test of those answers keeps the others from making theirs meanwhile.
+static LAST: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
+async fn made(folder: &str, keep: Arc<Keychain>) -> Arc<Core> {
+    let _turn = LAST.read().await;
+    Core::new(setup(folder), keep).expect("a core")
+}
+
 /// A core that is paired with the machine and connected to it.
 async fn paired(name: &str, fake: &Fake) -> Phone {
     let folder = folder(name);
     let keep = Arc::new(Keychain::default());
-    let core = Core::new(setup(&folder), keep.clone()).expect("a core");
+    let core = made(&folder, keep.clone()).await;
     let screen = Arc::new(Screen::default());
     let watch = core.watch_machines(screen.clone());
     core.active(true);
@@ -461,7 +470,7 @@ async fn the_next_start_and_the_notifications() {
     assert_eq!(fake.done(|d| d.answered.len()), 1);
 
     // The next start shows what was there, before anything is connected.
-    let core = Core::new(setup(&folder), keep).expect("a core");
+    let core = made(&folder, keep).await;
     let cards = core.machines();
     assert_eq!(cards[0].machine.name, "Studio Mac");
     assert_eq!(cards[0].sessions[0].title, "Claude Code");
@@ -478,12 +487,12 @@ async fn an_app_that_was_deleted_starts_again_with_a_new_key() {
     drop((core, _watch));
     let key = || keep.load("key".into()).ok().flatten().expect("a key");
     let before = key();
-    let core = Core::new(setup(&folder), keep.clone()).expect("a core");
+    let core = made(&folder, keep.clone()).await;
     assert_eq!((key(), core.machines().len()), (before.clone(), 1));
     drop(core);
     // The app is deleted: its files go, and what the phone keeps for it stays.
     std::fs::remove_dir_all(&folder).expect("removed");
-    let core = Core::new(setup(&folder), keep.clone()).expect("a core");
+    let core = made(&folder, keep.clone()).await;
     assert_ne!(key(), before);
     assert!(core.machines().is_empty());
     assert!(keep.load("machines".into()).ok().flatten().is_none());
@@ -535,7 +544,7 @@ impl PairListener for Restless {
 async fn a_change_of_network_does_not_end_a_pairing() {
     let fake = Fake::start().await;
     let folder = folder("restless");
-    let core = Core::new(setup(&folder), Arc::new(Keychain::default())).expect("a core");
+    let core = made(&folder, Arc::default()).await;
     core.active(true);
     let listener = Arc::new(Restless(core.clone()));
     core.pair(fake.code().await, listener).await.expect("paired");
@@ -709,6 +718,11 @@ async fn a_line_behind_one_in_doubt_is_not_sent() {
 }
 
 async fn restart(phone: Phone) -> Phone {
+    let _turn = LAST.read().await;
+    restarted(phone)
+}
+
+fn restarted(phone: Phone) -> Phone {
     let Phone { core, keep, folder, _watch, .. } = phone;
     drop((core, _watch));
     let core = Core::new(setup(&folder), keep.clone()).expect("a core");
@@ -1140,7 +1154,7 @@ async fn a_damaged_list_of_machines_comes_back() {
 async fn a_scanned_code_that_nothing_shows_has_expired() {
     let _fake = Fake::start().await;
     let folder = folder("stale");
-    let core = Core::new(setup(&folder), Arc::new(Keychain::default())).expect("a core");
+    let core = made(&folder, Arc::default()).await;
     core.active(true);
     let said = async |code: String| match core.pair(code, Arc::new(Screen::default())).await {
         Err(Trouble::BadCode { text }) => text,
@@ -1159,7 +1173,7 @@ async fn a_phone_that_cannot_write_is_not_paired() {
     let folder = folder("full");
     // Something is in the way of the new file.
     std::fs::create_dir_all(format!("{folder}/machines.new")).unwrap();
-    let core = Core::new(setup(&folder), Arc::new(Keychain::default())).expect("a core");
+    let core = made(&folder, Arc::default()).await;
     core.active(true);
     let result = core.pair(fake.code().await, Arc::new(Screen::default())).await;
     assert!(result.is_err());
@@ -1719,7 +1733,8 @@ async fn an_answer_from_a_notification_gets_through_while_the_app_starts_up() {
     fake.ask("a3");
     wait("the ask", || phone.screen.cards.lock().unwrap()[0].asks.len() == 1).await;
     // A button starts the app behind the screen, and the computer takes a moment to reply.
-    let phone = restart(phone).await;
+    let _last = LAST.write().await;
+    let phone = restarted(phone);
     fake.slow.store(2000, Ordering::SeqCst);
     let note = Note {
         machine: fake.id.clone(),
@@ -1753,7 +1768,8 @@ async fn an_answer_does_not_wait_for_another_that_cannot_get_through() {
     let phone = paired("answer-two", &fake).await;
     fake.ask("a4");
     wait("the ask", || phone.screen.cards.lock().unwrap()[0].asks.len() == 1).await;
-    let phone = restart(phone).await;
+    let _last = LAST.write().await;
+    let phone = restarted(phone);
     let note = |machine: &str| Note {
         machine: machine.to_owned(),
         session: SESSION.into(),
