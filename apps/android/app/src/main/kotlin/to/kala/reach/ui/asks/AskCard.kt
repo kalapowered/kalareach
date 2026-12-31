@@ -18,6 +18,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
@@ -491,10 +492,14 @@ private fun ColumnScope.Questions(
     val fields = remember(questions) { questions.associate { it.id to FocusRequester() } }
     val focus = LocalFocusManager.current
     val typing = WindowInsets.isImeVisible
+    var inField by remember { mutableStateOf(false) }
+    // On its way or there: it stands as it was sent.
+    val sent = answering?.state == Answering.State.Sending || answering?.state == Answering.State.Done
     val scope = rememberCoroutineScope()
     Column(
         Modifier.weight(1f, fill = false)
             .heightIn(max = if (compact) 340.dp else 520.dp)
+            .onFocusChanged { inField = it.hasFocus }
             // The line that is being written is the last in view, and has to be clear.
             .fadeBottom(down.canScrollForward && !typing)
             .verticalScroll(down),
@@ -514,11 +519,11 @@ private fun ColumnScope.Questions(
             for (choice in q.choices) {
                 val on = choice.id in picked[q.id].orEmpty()
                 val row = if (q.many) {
-                    Modifier.toggleable(on, role = Role.Checkbox) {
+                    Modifier.toggleable(on, enabled = !sent, role = Role.Checkbox) {
                         picked[q.id] = if (it) picked[q.id].orEmpty() + choice.id else picked[q.id].orEmpty() - choice.id
                     }
                 } else {
-                    Modifier.selectable(on, role = Role.RadioButton) {
+                    Modifier.selectable(on, enabled = !sent, role = Role.RadioButton) {
                         picked[q.id] = setOf(choice.id)
                         typed.remove(q.id)
                     }
@@ -541,6 +546,7 @@ private fun ColumnScope.Questions(
                     },
                     Modifier.fillMaxWidth().padding(top = Space.s, bottom = Space.xs)
                         .focusRequester(fields.getValue(q.id)).testTag("free-${q.id}"),
+                    readOnly = sent,
                     placeholder = { Text(stringResource(if (q.choices.isEmpty()) R.string.type_answer else R.string.something_else)) },
                     visualTransformation = if (q.secret) PasswordVisualTransformation() else VisualTransformation.None,
                     // The keyboard neither shows nor learns a secret.
@@ -556,7 +562,11 @@ private fun ColumnScope.Questions(
     val next = unanswered?.takeIf {
         val answered = questions.any { q -> !picked[q.id].isNullOrEmpty() || !typed[q.id].isNullOrBlank() }
         val inSight by remember(it.id) {
-            derivedStateOf { starts[it.id]?.let { at -> at in down.value..<down.value + down.viewportSize * 3 / 4 } == true }
+            derivedStateOf {
+                // At the end of them all there is nothing further to go to.
+                val seen = if (down.reachedEnd) down.viewportSize else down.viewportSize * 3 / 4
+                starts[it.id]?.let { at -> at in down.value..<down.value + seen } == true
+            }
         }
         answered && !inSight
     }
@@ -574,10 +584,9 @@ private fun ColumnScope.Questions(
             val counts = still.counts()
             if (next != null) {
                 // What is typed from now on is no longer for the question before.
-                if (typing && next.choices.isNotEmpty()) focus.clearFocus()
-                scope.launch {
-                    down.animateScrollTo(starts[next.id] ?: down.maxValue)
-                    if (next.choices.isEmpty()) fields.getValue(next.id).requestFocus()
+                afterTyping {
+                    if (next.choices.isEmpty()) fields.getValue(next.id).requestFocus() else if (inField) focus.clearFocus()
+                    scope.launch { down.animateScrollTo(starts[next.id] ?: down.maxValue) }
                 }
             } else if (counts) afterTyping {
                 val replies = questions.map { q ->
@@ -587,7 +596,7 @@ private fun ColumnScope.Questions(
             }
         },
         Modifier.fillMaxWidth().padding(top = Space.xs).watched(still).testTag("send-answer"),
-        enabled = (complete || next != null) && answering?.state != Answering.State.Sending && !done,
+        enabled = (complete || next != null) && !sent,
         height = if (compact) 48.dp else 54.dp,
     )
 }

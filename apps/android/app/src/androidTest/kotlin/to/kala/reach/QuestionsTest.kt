@@ -13,6 +13,7 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.isNotFocused
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.performScrollTo
@@ -64,6 +65,24 @@ class QuestionsTest {
 
     @Test
     fun whoWritesOnTheCardOfTheSessionReachesTheButton() = withKeyboard { written("ask-card") }
+
+    /** Without a keyboard on the screen nothing closes that would take the focus from the field. */
+    @Test
+    fun aRealKeyboardWritesNoMoreIntoTheAnswerBefore() = asked("ask-card") { questions ->
+        val before = shell("settings get secure show_ime_with_hard_keyboard")
+        shell("settings put secure show_ime_with_hard_keyboard 0")
+        try {
+            val field = inside("ask-card", hasTestTag("free-${questions.first().id}"))
+            finger(field)
+            screen.waitUntilExactlyOneExists(field and isFocused(), 10_000)
+            screen.onNode(field).performTextInput("mine")
+            finger(inside("ask-card", hasTestTag("send-answer") and hasText(app.getString(R.string.next_question))))
+            screen.waitUntilExactlyOneExists(field and hasText("mine") and isNotFocused(), 10_000)
+            until(inside("ask-card", hasText(questions[1].text)))
+        } finally {
+            shell("settings put secure show_ime_with_hard_keyboard $before")
+        }
+    }
 
     /** There the room above the keyboard is no higher than a few lines. */
     @Test
