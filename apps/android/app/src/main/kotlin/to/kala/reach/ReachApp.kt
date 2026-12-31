@@ -6,6 +6,8 @@ import android.app.Application
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
+import android.os.Handler
+import android.os.Looper
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -135,15 +137,26 @@ class ReachApp : Application() {
             }
         })
         val networks = getSystemService(ConnectivityManager::class.java)
-        // Nothing is called for a phone that has no network from the start.
-        if (networks.activeNetwork == null) model.core.networkChanged(false)
+        val main = Handler(Looper.getMainLooper())
+        val offline = Runnable { model.core.networkChanged(false) }
         networks.registerDefaultNetworkCallback(
             object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) = model.core.networkChanged(true)
-                override fun onLost(network: Network) = model.core.networkChanged(false)
-                override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) =
+                override fun onAvailable(network: Network) = online()
+                override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = online()
+
+                // From Wi-Fi to mobile data the one goes a moment before the other comes.
+                override fun onLost(network: Network) {
+                    main.postDelayed(offline, 500)
+                }
+
+                private fun online() {
+                    main.removeCallbacks(offline)
                     model.core.networkChanged(true)
+                }
             },
+            main,
         )
+        // Nothing is called for a phone that has no network from the start.
+        if (networks.activeNetwork == null) offline.run()
     }
 }
