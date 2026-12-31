@@ -76,6 +76,8 @@ pub enum Unstarted {
     HalfRead,
     /// It couldn't be noted that it is typed, so after a crash it would be typed again.
     NotNoted,
+    /// Something else may stand there than the shell's prompt.
+    NoPrompt,
 }
 
 /// The program in front that a line can be offered to.
@@ -268,6 +270,7 @@ impl Shell {
             Unstarted::TypedFirst => TYPED_FIRST,
             Unstarted::HalfRead => HALF_READ,
             Unstarted::NotNoted => NOT_NOTED,
+            Unstarted::NoPrompt => LOOK_FIRST,
         };
         keep_from(cx, &line.id, why);
         self.must_save();

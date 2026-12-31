@@ -2285,6 +2285,7 @@ impl Task {
             }
         };
         if self.asker().await.is_some()
+            || cfg!(windows) && self.asks_out_of_sight()
             || waits::asked_on(&self.view, &self.tty).is_some_and(question)
         {
             self.plain = None;
@@ -2320,6 +2321,13 @@ impl Task {
         }
         let Some((program, reads)) = self.reads_first().await else {
             self.startup_at = Some(Instant::now() + if self.marked { LOOK } else { SEEN });
+            if self.may_never_prompt()
+                && let Some(line) = self.startup.take()
+                && let Front::Shell(shell) = &mut self.shell
+            {
+                shell.hold_first(&self.cx, &line, Unstarted::NoPrompt);
+                self.save().await;
+            }
             return;
         };
         let Some(line) = self.startup.take() else { return };
@@ -2391,12 +2399,20 @@ impl Task {
         let comes = !self.marked && self.look_for_our_lines().await;
         let ready = match edits {
             // Windows doesn't say who reads how, but our lines tell of the prompt.
-            None => !comes || since.elapsed() > NO_PROMPT,
+            None => !comes,
             // A program that the start file runs in the shell's own group, or the line editor has yet
             // to begin. A shell that was told to do without one never has it.
             _ => !self.own_shell().facts().edits || !comes && since.elapsed() > UNEDITED,
         };
         ready.then_some((reader, None))
+    }
+
+    /// Windows doesn't say who reads, so what stands there before the first prompt may be a question.
+    /// And a start file that hangs comes to no prompt.
+    fn may_never_prompt(&self) -> bool {
+        let stands = self.view.cursor().1 > 0 && self.last_output.elapsed() > UNEDITED;
+        let begun = self.begun.elapsed();
+        cfg!(windows) && !self.marked && (stands && begun > OVERDUE || begun > NO_PROMPT)
     }
 
     async fn look_in_front(&mut self) {
