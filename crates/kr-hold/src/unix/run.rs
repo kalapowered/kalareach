@@ -205,7 +205,7 @@ impl holder::Pty for System {
             return None;
         }
         // `exec` can put a program where the shell was, which what it started may need to answer.
-        let stopped = self.is_shell().then(|| Stopped::new(self.shell))??;
+        let stopped = self.is_shell().then(|| Stopped::new(self.shell, program))??;
         Some(Box::new(stopped))
     }
 
@@ -226,19 +226,44 @@ impl holder::Pty for System {
 
 /// A process that doesn't run until this is dropped, for as long as a phone's text may wait. Linux
 /// also wakes it when the holder is gone and the terminal hangs up with it.
-struct Stopped(i32);
+struct Stopped {
+    shell: i32,
+    /// The one that the text is for.
+    #[cfg_attr(not(target_os = "macos"), expect(dead_code))]
+    program: u32,
+}
 
 impl Stopped {
-    fn new(pid: i32) -> Option<Stopped> {
+    fn new(shell: i32, program: u32) -> Option<Stopped> {
         // SAFETY: takes no pointer.
-        (unsafe { libc::kill(pid, libc::SIGSTOP) } == 0).then(|| Stopped(pid))
+        (unsafe { libc::kill(shell, libc::SIGSTOP) } == 0).then(|| Stopped { shell, program })
     }
 }
 
 impl Drop for Stopped {
     fn drop(&mut self) {
         // SAFETY: takes no pointer.
-        unsafe { libc::kill(self.0, libc::SIGCONT) };
+        unsafe { libc::kill(self.shell, libc::SIGCONT) };
+        #[cfg(target_os = "macos")]
+        self.look_again();
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Stopped {
+    /// When a program stops, macOS doesn't wake the one that waits for it if that one is stopped
+    /// itself, and bash keeps out the signal that says so: it would wait forever. A signal that it
+    /// takes makes it look again. Only once the shell runs, because a later stop does wake it.
+    fn look_again(&self) {
+        let missed = || super::procs::stopped_in_front(self.program, self.shell);
+        if missed() {
+            // Time for another shell to be back at its prompt, which this signal would draw again.
+            std::thread::sleep(Duration::from_millis(20));
+            if missed() {
+                // SAFETY: takes no pointer.
+                unsafe { libc::kill(self.shell, libc::SIGWINCH) };
+            }
+        }
     }
 }
 

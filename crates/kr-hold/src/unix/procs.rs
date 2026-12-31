@@ -72,6 +72,31 @@ pub fn group(pid: u32) -> Option<u32> {
     u32::try_from(group).ok()
 }
 
+/// This program of the shell was stopped, as Ctrl+Z does it, and the shell hasn't taken the terminal
+/// back from it.
+#[cfg(target_os = "macos")]
+pub fn stopped_in_front(program: u32, shell: i32) -> bool {
+    let info = i32::try_from(program).ok().and_then(short_info);
+    info.is_some_and(|info| {
+        info.status == libc::SSTOP
+            && i32::try_from(info.parent) == Ok(shell)
+            && front(shell) == Some(info.group)
+    })
+}
+
+/// The process group in front in this process's terminal.
+#[cfg(target_os = "macos")]
+fn front(pid: i32) -> Option<u32> {
+    let size = size_of::<libc::proc_bsdinfo>() as i32;
+    // SAFETY: the structure is plain data and the call gets its size.
+    unsafe {
+        let mut info: libc::proc_bsdinfo = std::mem::zeroed();
+        let into = std::ptr::from_mut(&mut info).cast();
+        let got = libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, into, size);
+        (got == size).then_some(info.e_tpgid)
+    }
+}
+
 /// When a process started, as [`crate::proto::Program`] has it. Nothing for one that isn't there.
 #[cfg(target_os = "linux")]
 pub fn started(pid: u32) -> Option<u64> {

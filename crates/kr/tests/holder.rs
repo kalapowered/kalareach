@@ -706,6 +706,33 @@ fn a_holder_from_before_types_nothing_that_asks_for_something() {
 }
 
 #[test]
+fn a_program_that_stops_itself_with_words_unread_gives_the_prompt_back() {
+    let session = Session::start_as("stops-itself", |start| {
+        // The one that may miss it.
+        if cfg!(target_os = "macos") {
+            start.shell = "/bin/bash".into();
+            start.args = ["--noprofile", "--norc"].map(Into::into).to_vec();
+        }
+    });
+    let stops = "echo ready\nread -r l\nkill -STOP $$\n";
+    std::fs::write(session.folder.join("stops"), stops).unwrap();
+    let mut desk = session.attach_as("desk", true);
+    let mut main = Conn::connect(&session.socket, "test", false).unwrap();
+    let pid = in_front(&mut desk, &mut main, "sh ./stops\n");
+    desk.until("ready\r\n");
+    let program = Some(Program { pid, started: started(pid).unwrap() });
+    let request =
+        Request { limit: Some(2000), ..Request::type_if(&If { program, ..If::default() }) };
+    // The shell behind it doesn't run while the second line waits, so it sees nothing of the stop.
+    let reply = main.ask(request, b"first\rtouch ran\r").unwrap().0;
+    let said = (reply.error.as_deref(), reply.failed.as_deref(), reply.read);
+    assert_eq!(said, (Some("part"), Some("late"), Some(6)));
+    desk.type_in(2, "echo ba''ck\n");
+    desk.until("back\r\n");
+    assert!(!session.folder.join("ran").exists());
+}
+
+#[test]
 fn a_shell_gets_its_words_and_another_one_may_take_its_place() {
     let session = Session::start_as("words", |start| {
         start.args = vec!["-c".into(), "echo wo''rds; exec cat".into()];
