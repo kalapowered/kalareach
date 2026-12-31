@@ -163,7 +163,7 @@ targets:
           NSExtensionPointIdentifier: com.apple.usernotifications.content-extension
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).CardController
           NSExtensionAttributes:
-            UNNotificationExtensionCategory: [card.permission, card.question, card.change]
+            UNNotificationExtensionCategory: [card.permission, card.question, card.change, card.choices]
             # The system's words stay, and are there before the card is: iOS takes a while to start it.
             UNNotificationExtensionInitialContentSizeRatio: 0.01
             UNNotificationExtensionDefaultContentHidden: false

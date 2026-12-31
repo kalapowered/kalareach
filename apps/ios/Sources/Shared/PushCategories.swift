@@ -17,6 +17,8 @@ enum PushCategories {
     /// A change inside the session's folder whose path and counts show: Allow from the start, and the
     /// card only shows its lines better.
     static let cardChange = "card.change"
+    /// A question that shows whole: its answers from the start, and the card says what each means.
+    static let cardChoices = "card.choices"
 
     static let allow = "allow"
     static let deny = "deny"
@@ -64,7 +66,7 @@ enum PushCategories {
                 UNNotificationAction(identifier: remove, title: "Remove phone",
                                      options: [.authenticationRequired, .destructive, .foreground]),
             ], intentIdentifiers: []),
-        ] + [cardPermission, cardQuestion, cardChange].map {
+        ] + [cardPermission, cardQuestion, cardChange, cardChoices].map {
             UNNotificationCategory(identifier: $0, actions: start($0), intentIdentifiers: [])
         }
     }

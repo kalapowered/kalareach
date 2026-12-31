@@ -81,15 +81,22 @@ final class CardController: UIViewController, @preconcurrency UNNotificationCont
         offered = false
         sealed = content.userInfo["kr"] as? String
         if ended != sealed { ended = nil }
-        measure(content)
-        extensionContext?.notificationActions = PushCategories.start(content.categoryIdentifier)
-        fromTheStart = content.categoryIdentifier == PushCategories.cardChange
-        if let sealed,
-           let opened = try? openNote(sealed: sealed, keep: KeychainStore()),
-           let packed = opened.note.whole {
-            whole = readWhole(packed: packed)
+        if let sealed, let opened = try? openNote(sealed: sealed, keep: KeychainStore()) {
+            whole = opened.note.whole.flatMap { readWhole(packed: $0) } ?? Self.explained(opened.note)
         }
+        let answers = content.categoryIdentifier == PushCategories.cardChoices ? whole.map(PushCategories.shown) : nil
+        fromTheStart = answers != nil || content.categoryIdentifier == PushCategories.cardChange
+        let buttons = answers ?? PushCategories.start(content.categoryIdentifier)
+        extensionContext?.notificationActions = buttons
+        measure(content, buttons: buttons.count)
         draw()
+    }
+
+    /// A question that the notification shows whole, for the card to say what each choice means.
+    private static func explained(_ note: Note) -> Whole? {
+        guard case .question(_, let question, let choices, let free) = note.what else { return nil }
+        return Whole(folder: "", title: "", text: note.body, changed: "", lines: [], allow: false,
+                     question: question, choices: choices, free: free)
     }
 
     /// Every button comes here before the app gets it. One that answers goes on only for the
@@ -153,14 +160,13 @@ final class CardController: UIViewController, @preconcurrency UNNotificationCont
 
     /// What the system's words and buttons take, by the sizes of the system's own text. A little too much
     /// rather than too little.
-    private func measure(_ content: UNNotificationContent) {
+    private func measure(_ content: UNNotificationContent, buttons: Int) {
         let font = UIFont.preferredFont(forTextStyle: .subheadline)
         let words = (content.body as NSString).boundingRect(
             with: CGSize(width: view.bounds.width - 104, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font], context: nil).height
-        let above = words + 3 * font.lineHeight + 24
-        let buttons = CGFloat(PushCategories.start(content.categoryIdentifier).count)
-            * UIFontMetrics(forTextStyle: .body).scaledValue(for: 44) + 40
+        let above = words + (content.subtitle.isEmpty ? 3 : 4) * font.lineHeight + 24
+        let buttons = CGFloat(buttons) * UIFontMetrics(forTextStyle: .body).scaledValue(for: 44) + 40
         // The clock's line above and the edge below.
         room = screen - 110 - above - buttons
     }

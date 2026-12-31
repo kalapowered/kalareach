@@ -22,6 +22,8 @@ const BODY: usize = 600;
 /// Of what an agent says by itself. All of it stands in the conversation.
 const WORDS: usize = 300;
 const CHOICE: usize = 40;
+/// Of what a choice means.
+const DETAIL: usize = 200;
 /// A phone cuts a longer one without a word.
 const FOLDER: usize = 40;
 const CUT: &str = "Only the start is shown";
@@ -123,7 +125,7 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
         }
         AskWhat::Question { questions } => match questions.as_slice() {
             [one] => match choices(one) {
-                Some(choices) => {
+                Some(mut choices) => {
                     let body = one_line(&one.text);
                     if !on_screen(&body) {
                         long = Some(Whole {
@@ -135,6 +137,7 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
                             free: one.free,
                             ..Whole::default()
                         });
+                        unexplained(&mut choices);
                     }
                     let what = NoteWhat::Question {
                         ask: ask.id.clone(),
@@ -160,7 +163,19 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
     }
     let mut note = note(body, what, cut_ok);
     note.whole = long.as_ref().and_then(packed);
+    if let Some(long) = &mut long
+        && !long.question.is_empty()
+        && shortened(&Note { sent: u64::MAX, ..note.clone() }).is_none()
+    {
+        // All of the question matters more than what each choice means.
+        unexplained(&mut long.choices);
+        note.whole = packed(long);
+    }
     note
+}
+
+fn unexplained(choices: &mut [NoteChoice]) {
+    choices.iter_mut().for_each(|choice| choice.detail.clear());
 }
 
 /// All of a change to files, with its lines.
@@ -452,7 +467,8 @@ fn choices(question: &Question) -> Option<Vec<NoteChoice>> {
         {
             return None;
         }
-        names.push(NoteChoice { id: choice.id.clone(), name });
+        let detail = clip(&one_line(&choice.detail), DETAIL);
+        names.push(NoteChoice { id: choice.id.clone(), name, detail });
     }
     Some(names)
 }
@@ -575,7 +591,8 @@ pub fn gone(machine: &Machine, ask: &str, at: u64) -> Note {
 }
 
 /// The note as it is sealed, cut to what a push can carry. The list of what waits goes first: the
-/// words matter more. Then the buttons, so that no words are cut under them.
+/// words matter more. Then what each choice means, and then the buttons, so that no words are cut
+/// under them.
 pub fn bytes(note: &Note) -> Vec<u8> {
     let mut note = note.clone();
     note.title = clip(&note.title, TITLE);
@@ -598,6 +615,13 @@ pub fn bytes(note: &Note) -> Vec<u8> {
             }
             // Without them there is room for the list again.
             note.whole = None;
+            note.open = list.take();
+            continue;
+        }
+        if let NoteWhat::Question { choices, .. } = &mut note.what
+            && choices.iter().any(|choice| !choice.detail.is_empty())
+        {
+            unexplained(choices);
             note.open = list.take();
             continue;
         }
@@ -780,6 +804,50 @@ mod tests {
         assert_eq!(named(&format!("/{}", "a".repeat(80)), "/root").chars().count(), FOLDER);
         let asked = Ask { folder: "/Users/riley/website".into(), ..waiting(run("make")) };
         assert_eq!(ask(&machine(), &asked).folder, "website");
+    }
+
+    #[test]
+    fn each_choice_says_what_it_means_where_there_is_room() {
+        let explained = |text: String, detail: &mut dyn FnMut() -> String| {
+            let mut one = question(4, false, true);
+            one.text = text;
+            for choice in &mut one.choices {
+                choice.detail = detail();
+            }
+            ask(&machine(), &waiting(AskWhat::Question { questions: vec![one] }))
+        };
+        let sent = |mut note: Note| -> Note {
+            note.sent = u64::MAX;
+            note.open = Some(vec!["0123456789abcdef0123456789abcdef".into(); 2]);
+            serde_json::from_slice(&bytes(&note)).unwrap()
+        };
+        let details = |note: &Note| -> Vec<String> {
+            let NoteWhat::Question { choices, .. } = &note.what else { panic!("{note:?}") };
+            choices.iter().map(|choice| choice.detail.clone()).collect()
+        };
+        let note = sent(explained("When?".into(), &mut || "All users\nat once".into()));
+        assert_eq!(note.body, "When?");
+        assert_eq!(details(&note), ["All users ⏎ at once"; 4]);
+        // Without the room, the buttons stay and the list of what waits too.
+        let note = sent(explained("When?".into(), &mut || "用".repeat(300)));
+        assert_eq!(details(&note), [""; 4]);
+        assert!(note.open.is_some());
+        // A long question has them on its card, once.
+        let long = "Which of these should the service keep its data in? ".repeat(8);
+        let note = sent(explained(long.clone(), &mut || "Fast, but not safe".into()));
+        let whole = whole_of(&note);
+        assert!(whole.text == long.trim_end() && whole.choices[3].detail == "Fast, but not safe");
+        // And without them where they would take the card away.
+        let mut random = 7_u32;
+        let mut words = |many: usize| -> String {
+            let next = |_| {
+                random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                char::from_u32(0x4e00 + (random >> 8) % 3000).unwrap()
+            };
+            (0..many).map(next).collect()
+        };
+        let note = sent(explained(words(320), &mut || words(200)));
+        assert!(whole_of(&note).choices.iter().all(|choice| choice.detail.is_empty()));
     }
 
     #[test]

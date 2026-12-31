@@ -77,6 +77,9 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                 } else {
                     category = PushCategories.cardPermission
                 }
+            } else if case .question(_, _, let choices, _) = what, choices.contains(where: { !$0.detail.isEmpty }) {
+                // The question shows whole: the card adds what each choice means.
+                category = PushCategories.cardChoices
             }
             if !category.isEmpty {
                 await PushCategories.register(for: what)

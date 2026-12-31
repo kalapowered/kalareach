@@ -100,6 +100,18 @@ struct CardView: View {
         }
         if !whole.question.isEmpty {
             long.accessibilityIdentifier("card-text")
+            ForEach(whole.choices.filter { !$0.detail.isEmpty }, id: \.id) { choice in
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    Text(choice.name)
+                        .font(Type.noteStrong)
+                        .foregroundStyle(.ink)
+                    Text(choice.detail)
+                        .font(Type.note)
+                        .foregroundStyle(.inkSecond)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .combine)
+            }
         } else if whole.lines.isEmpty && whole.changed.isEmpty {
             long
                 .padding(Space.s)

@@ -142,4 +142,9 @@ pub enum NoteWhat {
 pub struct NoteChoice {
     pub id: String,
     pub name: String,
+    /// What it means: "All users at once". Empty where the agent says nothing, or where there was no
+    /// room for it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = ""))]
+    pub detail: String,
 }
