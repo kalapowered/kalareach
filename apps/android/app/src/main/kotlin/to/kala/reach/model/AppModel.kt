@@ -134,6 +134,12 @@ class AppModel(
     fun isAway(card: MachineCard) =
         card.link is MachineLink.Away || card.link is MachineLink.Connecting && card.machine.id in away
 
+    /**
+     * A tapped notification waits for the lock screen to go, which the window hears by its focus. A
+     * question's sheet is a window of its own and would take that.
+     */
+    var arriving by mutableStateOf(false)
+
     private val going = Channel<Go>(Channel.BUFFERED)
     val gone: ReceiveChannel<Go> = going
     fun go(to: Go) {

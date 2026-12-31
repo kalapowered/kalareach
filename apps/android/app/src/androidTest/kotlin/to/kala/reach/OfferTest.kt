@@ -60,6 +60,27 @@ class OfferTest {
     }
 
     @Test
+    fun aQuestionMakesWayForATappedNotification() = open {
+        val model = app.model(null)
+        val core = model.core as FakeCore
+        try {
+            it.onActivity { core.outOfReach() }
+            screen.waitUntilAtLeastOneExists(hasTestTag("needs-you"), 10_000)
+
+            it.onActivity { model.arriving = true }
+            screen.waitUntilDoesNotExist(hasTestTag("needs-you"), 5_000)
+
+            it.onActivity { model.arriving = false }
+            screen.waitUntilAtLeastOneExists(hasTestTag("needs-you"), 5_000)
+        } finally {
+            it.onActivity {
+                model.arriving = false
+                core.inReach()
+            }
+        }
+    }
+
+    @Test
     fun aComputerThatTheAccountPageHasShownIsNotOffered() = open {
         val model = app.model(null)
         val core = model.core as FakeCore

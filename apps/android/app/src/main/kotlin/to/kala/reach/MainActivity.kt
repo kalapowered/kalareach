@@ -122,12 +122,22 @@ class MainActivity : ComponentActivity() {
      * is black until the page is there. So the page waits for the second start, or for the focus.
      */
     private var behindLock: Intent? = null
+        set(value) {
+            field = value
+            model?.arriving = value != null
+        }
     private var stoppedSince = false
 
     private fun follow() {
         val intent = behindLock ?: return
         behindLock = null
         if (model == null) asked = intent else handle(intent)
+    }
+
+    override fun onDestroy() {
+        // The model lives on, and nothing would arrive there any more.
+        behindLock = null
+        super.onDestroy()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
