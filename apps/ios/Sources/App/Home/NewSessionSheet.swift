@@ -313,7 +313,8 @@ struct NewSessionSheet: View {
         // Another computer may have been picked while this one answered.
         guard asked == machine else { return }
         folders = recent
-        if let folder, !recent.contains(folder) { folders.insert(folder, at: 0) }
+        // Only the first four show, and what is chosen is one of them.
+        if let folder, !recent.prefix(4).contains(folder) { folders.insert(folder, at: 0) }
         // A computer that was never used starts in its home folder, and the sheet says so.
         if folders.isEmpty, !card.machine.home.isEmpty { folders = [card.machine.home] }
         if folder == nil { folder = folders.first }
