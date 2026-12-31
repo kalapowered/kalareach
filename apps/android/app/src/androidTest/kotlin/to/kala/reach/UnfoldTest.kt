@@ -44,7 +44,7 @@ class UnfoldTest {
 
     private fun top(of: SemanticsMatcher) = screen.onNode(of).getUnclippedBoundsInRoot().top.value
 
-    /** Opens the row [step] and closes it again: it stays under the finger, and [inside] comes up below it. */
+    /** Opens the row [step], for which there is room below, and closes it again: it stays under the finger, over [inside]. */
     private fun opensBelow(step: SemanticsMatcher, inside: SemanticsMatcher) {
         val before = top(step)
         screen.onNode(step).performClick()
@@ -75,13 +75,13 @@ class UnfoldTest {
     @Test
     fun allOfAnOutputAtTheEnd() = open("shell") {
         val command = hasText("npm test")
-        val before = top(command)
         val buttons = top(hasTestTag("all-commands"))
         screen.onNode(hasText("48 lines, show all")).performClick()
         screen.waitUntilExactlyOneExists(hasText("handles case 1\n", substring = true), 10_000)
         screen.waitForIdle()
-        assertEquals(before, top(command), 1f)
-        // They stay too, or all above them would move.
+        // It doesn't fit, so the row stands at the top, with the line that names its folder.
+        assertTrue(top(command) - top(hasTestTag("conversation")) in 0f..60f)
+        // They stay, or all above them would move.
         assertEquals(buttons, top(hasTestTag("all-commands")), 1f)
     }
 }

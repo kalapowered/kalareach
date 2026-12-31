@@ -161,7 +161,7 @@ fun ConversationPane(
             } else if (atEnd && tapped == null) following = true
         }
     }
-    // What was tapped stays where it is and opens below itself, so the end may go out of view.
+    // What was tapped opens below itself, so the end may go out of view.
     fun unfolds(row: String) {
         val end = if (following) list.firstVisibleItemScrollOffset else tapped?.end ?: 0
         tapped = Tapped(row, end, commands = following || tapped?.commands == true, at = SystemClock.uptimeMillis())
@@ -250,7 +250,7 @@ fun ConversationPane(
                                     is Entry.Of -> {
                                         val item = entry.item
                                         val written = item.what is What.Wrote
-                                        Box(Modifier.steady(list, item.id, following, written) { tapped?.row }) {
+                                        Box(Modifier.steady(list, item.id, following, written, newest = entry === entries.first()) { tapped?.row }) {
                                             CompositionLocalProvider(LocalUnfolds provides remember(item.id) { { unfolds(item.id) } }) {
                                                 ItemView(model, store, item, shell, home, folders[item.id], asks[item.id])
                                             }

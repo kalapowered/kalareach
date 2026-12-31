@@ -136,7 +136,60 @@ class SteadyTest {
         assertEquals(before, top("tapped 0"), 1f)
     }
 
+    @Test
+    fun whatIsOpenedComesIntoViewButItsFirstLineStays() {
+        var below by mutableIntStateOf(3)
+        var inside by mutableIntStateOf(1)
+        screen.setContent {
+            LazyColumn(Modifier.size(300.dp, 200.dp), list, reverseLayout = true) {
+                if (below > 0) item("below") { Column { repeat(below) { Row("below $it") } } }
+                item("tapped") {
+                    val steady = Modifier.steady(list, "tapped", following = false, written = false, newest = below == 0) { "tapped" }
+                    Column(steady) { repeat(inside) { Row("tapped $it") } }
+                }
+                items(50, key = { it }) { Row("far $it") }
+            }
+        }
+        assertEquals(120f, top("tapped 0"), 1f)
+        // It fits over what stands below it.
+        inside = 3
+        screen.waitForIdle()
+        assertEquals(120f, top("tapped 0"), 1f)
+        // Two lines more than there is room for.
+        inside = 6
+        screen.waitForIdle()
+        assertEquals(180f, top("tapped 5"), ROUNDED)
+        assertEquals(80f, top("tapped 0"), ROUNDED)
+        inside = 40
+        screen.waitForIdle()
+        assertEquals(0f, top("tapped 0"), 1f)
+    }
+
+    @Test
+    fun theNewestRowOpensWithTheEndInView() {
+        var inside by mutableIntStateOf(1)
+        screen.setContent {
+            LazyColumn(Modifier.size(300.dp, 200.dp), list, reverseLayout = true) {
+                item("line") { Row("line") }
+                item("tapped") {
+                    val steady = Modifier.steady(list, "tapped", following = false, written = false, newest = true) { "tapped" }
+                    Column(steady) { repeat(inside) { Row("tapped $it") } }
+                }
+                items(50, key = { it }) { Row("far $it") }
+            }
+        }
+        inside = 5
+        screen.waitForIdle()
+        assertEquals(180f, top("line"), ROUNDED)
+        assertEquals(80f, top("tapped 0"), ROUNDED)
+        inside = 30
+        screen.waitForIdle()
+        assertEquals(0f, top("tapped 0"), 1f)
+    }
+
     private companion object {
         const val PADDING = 15f
+        /** Each line is a whole number of pixels. */
+        const val ROUNDED = 3f
     }
 }

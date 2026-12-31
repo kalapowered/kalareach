@@ -29,16 +29,20 @@ val LocalUnfolds = staticCompositionLocalOf<() -> Unit> { {} }
  * would push up what somebody reads further up. The list hears of a new height only together with
  * going that much further from its end, so that what they read stays where it is, also under a finger
  * that scrolls. This is so for a text that is being [written], and once a row was [tapped], for that
- * row and all below it. [following]: the end is in view and is to stay so.
+ * row and all below it. What the tapped row opens is brought into view, until the row stands at the
+ * top: so it goes up as far as that needs. The [newest] row keeps the end in view with it.
+ * [following]: the end is in view and is to stay so.
  */
 @Composable
 fun Modifier.steady(
-    list: LazyListState, id: String, following: Boolean, written: Boolean, tapped: () -> String? = { null },
+    list: LazyListState, id: String, following: Boolean, written: Boolean, newest: Boolean = false,
+    tapped: () -> String? = { null },
 ): Modifier {
     // As it is, and as the list has it.
     var shape by remember { mutableStateOf<Shape?>(null) }
     var known by remember { mutableStateOf<Shape?>(null) }
     val follows by rememberUpdatedState(following)
+    val last by rememberUpdatedState(newest)
     LaunchedEffect(list) {
         snapshotFlow { shape }.collect { now ->
             val was = known
@@ -54,7 +58,13 @@ fun Modifier.steady(
             // A turned phone or larger letters make all of it longer or shorter, not only its end.
             val atItsEnd = now.width == was.width && now.letters == was.letters
             val below = (-at.offset).coerceAtLeast(0).toFloat()
-            val grown = (now.height - was.height) * if (atItsEnd) 1f else below / was.height
+            var grown = (now.height - was.height) * if (atItsEnd) 1f else below / was.height
+            if (open == at && atItsEnd && grown > 0) {
+                val top = list.layoutInfo.viewportEndOffset - list.layoutInfo.afterContentPadding
+                // Its lower end comes to the end of the view, unless its first line would leave the view for it.
+                val needs = maxOf(if (last) 0 else at.offset, at.offset + now.height - top).toFloat()
+                grown = needs.coerceIn(-grown, grown)
+            }
             if (grown > 0 && !list.canScrollForward) {
                 // The first row is in view, so there is no way on yet until the new height is known.
                 list.requestScrollToItem(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset + grown.toInt())
