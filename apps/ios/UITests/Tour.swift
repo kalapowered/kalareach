@@ -797,8 +797,8 @@ class Screens: XCTestCase {
         open("two-questions-away")
         let sheet = app.buttons["not-now"].firstMatch
         XCTAssertTrue(sheet.waitForExistence(timeout: 6))
-        XCTAssertTrue(sheet.waitForNonExistence(timeout: 12), "it asks for a computer that is away")
-        XCTAssertTrue(sheet.waitForExistence(timeout: 14), "nothing asks any more")
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 25), "it asks for a computer that is away")
+        XCTAssertTrue(sheet.waitForExistence(timeout: 20), "nothing asks any more")
         XCTAssertTrue(app.staticTexts["Which branch should the release be cut from?"].exists, "the first one is lost")
         XCTAssertTrue(app.staticTexts["1 of 2"].exists)
     }
@@ -808,7 +808,7 @@ class Screens: XCTestCase {
         open("asks-over")
         tap("session-codex")
         tap("file-errors.log")
-        // The question comes 20 seconds after the start.
+        // The question comes 20 seconds after the session was opened.
         XCTAssertFalse(exists("not-now", timeout: 25), "the sheet rose over a file")
         shot("17-under-a-file")
         button("Close")

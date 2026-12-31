@@ -14,6 +14,8 @@ final class FakeWorld {
     /// What the "slow" link still has to carry.
     private(set) var unconfirmed: [Unconfirmed] = []
     private let scenario: String
+    /// The question of "asks-over" is on its way.
+    private var asksOver = false
     private var conversations: [String: any ConversationListener] = [:]
     private var items: [String: [Item]] = [:]
     /// The last message of each conversation that failed.
@@ -39,22 +41,15 @@ final class FakeWorld {
             account = FakeData.account
             after(30_000) { self.account.devices[0].here = true }
         }
-        // A question comes while the person is somewhere else.
-        if scenario == "asks-over" {
-            after(20_000) {
-                self.cards[0].asks = [FakeData.migration]
-                self.publish()
-            }
-        }
         if scenario == "took-off" { account = FakeData.tookOff }
         if scenario == "told" { account = FakeData.told }
         // The computer of the question on the sheet goes away and comes back.
         if scenario == "two-questions-away" {
-            after(8_000) {
+            after(20_000) {
                 self.cards[0].link = .away(since: FakeData.ago(0))
                 self.publish()
             }
-            after(16_000) {
+            after(32_000) {
                 self.cards[0].link = .connected
                 self.publish()
             }
@@ -315,6 +310,14 @@ final class FakeWorld {
     func watch(_ machine: String, _ session: String, _ listener: any ConversationListener) {
         let key = "\(machine)/\(session)"
         conversations[key] = listener
+        // A question comes while the person does something in the first session that was opened.
+        if scenario == "asks-over", !asksOver {
+            asksOver = true
+            after(20_000) {
+                self.cards[0].asks = [FakeData.migration]
+                self.publish()
+            }
+        }
         if items[key] == nil { items[key] = FakeData.items(session, scenario: scenario) }
         after(120) { [self] in
             guard let now = self.session(machine, session), let c = card(machine) else { return }
