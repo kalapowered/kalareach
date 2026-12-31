@@ -311,10 +311,12 @@ final class FakeWorld {
         let key = "\(machine)/\(session)"
         conversations[key] = listener
         // A question comes while the person does something in the first session that was opened.
-        if scenario == "asks-over", !asksOver {
+        if scenario.hasPrefix("asks-over"), !asksOver {
             asksOver = true
-            after(20_000) {
-                self.cards[0].asks = [FakeData.migration]
+            var ask = scenario == "asks-over" ? FakeData.migration : FakeData.one
+            ask.session = "claude"
+            after(20_000) { [ask] in
+                self.cards[0].asks = [ask]
                 self.publish()
             }
         }

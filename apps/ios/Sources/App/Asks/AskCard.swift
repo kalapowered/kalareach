@@ -516,11 +516,13 @@ private struct QuestionAnswer: View {
             .onChange(of: typed) { _, new in model.drafts[open.id, default: AnswerDraft()].typed = unsecret(new) }
     }
 
-    /// A secret is only here, and stays as it is.
+    /// The answers as they are kept: what was taken out in the sheet is gone here too. A secret is only here, and
+    /// stays as it is.
     private func read() {
         guard let draft = model.drafts[open.id] else { return }
-        picked.merge(draft.picked) { _, new in new }
-        typed.merge(draft.typed) { _, new in new }
+        let secret = Set(questions.filter(\.secret).map(\.id))
+        picked = picked.filter { secret.contains($0.key) }.merging(draft.picked) { _, kept in kept }
+        typed = typed.filter { secret.contains($0.key) }.merging(draft.typed) { _, kept in kept }
     }
 
     /// What of the answers may be kept, and so written down: nothing of a secret's.

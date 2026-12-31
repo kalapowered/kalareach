@@ -949,6 +949,36 @@ class Screens: XCTestCase {
         shot("19-from-the-sheet")
     }
 
+    /// Words that gave way to a choice in the sheet over the Terminal don't come back on the card, and so aren't
+    /// sent with it.
+    func testAChoiceInTheSheetTakesTheWordsAway() {
+        open("asks-over-choice")
+        tap("session-claude")
+        let field = ownAnswer(0)
+        XCTAssertTrue(field.waitForExistence(timeout: 25), "no question")
+        sleep(2)
+        drag(to: field, "the field")
+        sleep(1)
+        field.tap()
+        app.typeText("Both of them")
+        XCTAssertEqual(field.value as? String, "Both of them")
+        tap("pane-terminal")
+        XCTAssertTrue(exists("not-now", timeout: 10), "the question didn't rise over the Terminal")
+        sleep(2)
+        XCTAssertEqual(field.value as? String, "Both of them", "the sheet knows nothing of it")
+        let choice = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "After tax")).firstMatch
+        choice.tap()
+        XCTAssertNotEqual(field.value as? String, "Both of them", "both are chosen")
+        app.staticTexts["Claude Code asks"].firstMatch.coordinate(withNormalizedOffset: .zero)
+            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.99)))
+        XCTAssertFalse(exists("not-now", timeout: 3), "the sheet is still there")
+        tap("pane-conversation")
+        XCTAssertTrue(field.waitForExistence(timeout: 4))
+        XCTAssertNotEqual(field.value as? String, "Both of them", "the words are back")
+        XCTAssertTrue(choice.isSelected, "the choice is lost")
+        shot("19-a-choice-from-the-sheet")
+    }
+
     /// An answer that was half written in the app before the update is still there after it.
     func testHalfWrittenAnswerOutlivesAnUpdate() {
         open("one-question", extra: ["-keeps", "-forgets"])
