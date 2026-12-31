@@ -182,7 +182,8 @@ class AppModel(
     fun look(ref: SessionRef?) {
         onScreen = ref
         // Its notifications have been seen, as far as the screen shows them.
-        ref?.let { Notifications.seen(context, it, wantAsk ?: cards(it).firstOrNull()?.id) }
+        val wanted = wantAsk?.takeIf { it !in ended && it !in withdrawn }
+        ref?.let { Notifications.seen(context, it, wanted ?: cards(it).firstOrNull()?.id) }
     }
 
     /** The ask of a tapped notification: its card comes first. */

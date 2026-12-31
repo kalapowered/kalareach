@@ -193,7 +193,11 @@ private fun Screens(model: AppModel, nav: NavHostController, wide: Boolean) {
             // What the app was opened for is the first page to be drawn, not the one after Machines.
             nav.setViewModelStore(viewModels)
             nav.graph = it
-            while (true) follow(model, nav, model.gone.tryReceive().getOrNull() ?: break)
+            while (true) {
+                val go = model.gone.tryReceive().getOrNull() ?: break
+                // The person looks at the page that is drawn in the end, and at none on the way to it.
+                if (go != Go.Look) follow(model, nav, go)
+            }
         }
     }
     NavHost(
