@@ -28,6 +28,13 @@ const FRESH: Duration = Duration::from_secs(1);
 /// trips. One that isn't was on a network that is gone.
 pub(crate) const GROWN: Duration = Duration::from_secs(2);
 
+/// How long an endpoint has to get onto a relay before another takes its place, while no computer can
+/// be reached. iroh waits up to 16 seconds between its tries, and tells nothing apart from that: its
+/// `network_change` does nothing as long as the phone's own addresses are the same, as they are when
+/// only the router has lost its line. A new endpoint tries at once, and often. A slow line takes
+/// several seconds for one relay, so this must not be shorter.
+const TIRED: Duration = Duration::from_secs(8);
+
 pub(crate) struct Net {
     key: SecretKey,
     endpoint: Mutex<Option<Arc<Bound>>>,
@@ -153,6 +160,13 @@ impl Net {
         !relays.is_empty() && !relays.iter().any(|relay| relay.is_connected())
     }
 
+    /// Locked, the endpoint is only being made, and that takes no time.
+    fn on_relay(&self) -> bool {
+        let Ok(endpoint) = self.endpoint.try_lock() else { return true };
+        let relays = endpoint.as_ref().map(|endpoint| endpoint.home_relay_status().get());
+        relays.is_some_and(|relays| relays.iter().any(|relay| relay.is_connected()))
+    }
+
     /// On Android only the app hears of a change, so the endpoint is told: it then looks for its
     /// sockets, its relay and its paths again.
     pub(crate) async fn changed(&self) {
@@ -181,6 +195,15 @@ impl Net {
     /// says that the endpoint is fine.
     pub(crate) fn silent(&self) {
         if self.lines.load(Ordering::SeqCst) <= 1 {
+            self.moved();
+        }
+    }
+
+    /// A dial came to nothing. Has the next one made on a new endpoint, if this one has had its time and
+    /// is on no relay. One that is on a relay is fine, and the computer is off.
+    pub(crate) fn failed(&self) {
+        let tired = self.times().made.is_some_and(|made| made.elapsed() >= TIRED);
+        if tired && self.lines.load(Ordering::SeqCst) == 0 && !self.on_relay() {
             self.moved();
         }
     }
@@ -261,6 +284,32 @@ mod tests {
         assert!(timeout(soon, net.hold()).await.is_ok(), "an answer was kept out");
         drop(pairing);
         closing.await;
+    }
+
+    #[tokio::test]
+    async fn an_endpoint_that_gets_onto_no_relay_gives_way_after_a_while() {
+        kr_net::testing::local();
+        let net = Net::new(SecretKey::generate());
+        let first = net.endpoint().await.expect("bound");
+        let same = async || {
+            net.failed();
+            net.renew_unused().await;
+            Arc::ptr_eq(&first, &net.endpoint().await.expect("bound"))
+        };
+        assert!(same().await, "it had no time at all");
+        // A computer that is off says nothing about it, however long that goes on.
+        timeout(Duration::from_secs(20), first.online()).await.expect("on a relay");
+        let long_ago =
+            Instant::now().checked_sub(TIRED * 2).expect("this computer runs for longer");
+        net.times().made = Some(long_ago);
+        assert!(same().await, "it was on its relay");
+        // This one has only begun to look for a relay.
+        let net = Net::new(SecretKey::generate());
+        let first = net.endpoint().await.expect("bound");
+        net.times().made = Some(long_ago);
+        net.failed();
+        net.renew_unused().await;
+        assert!(!Arc::ptr_eq(&first, &net.endpoint().await.expect("bound")), "it stayed");
     }
 
     #[tokio::test]

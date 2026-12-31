@@ -502,6 +502,10 @@ impl Shared {
         self.save_soon();
     }
 
+    pub(crate) fn online(&self) -> bool {
+        self.model().lost_network.is_none()
+    }
+
     /// A machine replied to what was sent to it at this time. If that was after the network went,
     /// there is one, whatever the phone's system says.
     pub(crate) fn reached(&self, machine: &str, sent: Instant, shown: &watch::Sender<MachineLink>) {
