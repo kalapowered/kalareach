@@ -916,8 +916,13 @@ async fn a_phone_that_was_paired_again_is_said_to_the_one_that_removed_it() {
     let is = |how| new.account().waiting.iter().any(|left| left.how == how);
     wait("the computer to be off", || is(HowCut::Off)).await;
 
-    // The phone is paired again before the one that removed it gets through.
+    // The phone is paired again before the one that removed it gets through. Its app was closed
+    // meanwhile: an open one still tries the port that the computer had, and here another test's
+    // computer may have that by now.
     new.core.active(false);
+    let keys = lost.keys.clone();
+    drop(lost);
+    let lost = Phone::new(&machine, "lost", "Lost iPhone", keys);
     machine.turn_on();
     let (_pair, code) = machine.show_code();
     lost.core.pair(code.link(), lost.seen.clone()).await.expect("paired again");
