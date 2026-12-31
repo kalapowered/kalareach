@@ -492,8 +492,10 @@ private struct ToolLine: View {
         case .open: OpenMark(size: 12)
         case .failed: Image(systemName: "xmark").font(.footnote.weight(.bold)).foregroundStyle(.danger)
         case .stopped: Image(systemName: "stop.circle").font(.footnote).foregroundStyle(.inkThird)
-        default:
-            Image(systemName: Picture.symbol(icon) ?? "checkmark.circle").font(.footnote).foregroundStyle(.inkThird)
+        // A tick only where it is known to have gone well.
+        case .good, .unknown:
+            Image(systemName: Picture.symbol(icon) ?? (state == .good ? "checkmark.circle" : "circle"))
+                .font(.footnote).foregroundStyle(.inkThird)
         }
     }
 }

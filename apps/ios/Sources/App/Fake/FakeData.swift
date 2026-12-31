@@ -604,7 +604,9 @@ enum FakeData {
                 item(4, .ran(title: "Ran python3 tides.py", detail: "python3 tides.py", state: .good,
                              output: "High at 14:20\n", more: false, exit: 0, took: 1400, folder: nil)),
                 item(5, .wrote(text: "High tide is at 14:20.", writing: false)),
-                shell(6, "git log --oneline", "4f2a91c Read the tides from a file\n"),
+                item(6, .ran(title: "Compared the tables", detail: "", state: .unknown, output: "", more: false,
+                             exit: nil, took: nil, folder: nil, icon: "other")),
+                shell(7, "git log --oneline", "4f2a91c Read the tides from a file\n"),
             ]
         }
         // An empty shell, where the big buttons are.
