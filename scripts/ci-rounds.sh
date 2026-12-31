@@ -54,7 +54,7 @@ play codex env PATH="$work/bin:$PATH" KR_ROUND_CODEX_PROVIDER="$work/provider.to
 play claude env HOME="$work/home" KR_ROUND_DISPOSABLE=1 python3 scripts/claude-round.py "$kr" \
     talk allow deny deny_say desk_yes desk_no question edits no_main interrupt queue \
     queue_while_asked queue_after no_pushary attach restart plan resume stream pickers compact \
-    own_command printed init new_and_back suspend print_mode quit
+    own_command printed limit init new_and_back suspend print_mode quit
 
 bad=0
 for round in $rounds; do

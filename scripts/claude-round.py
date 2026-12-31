@@ -1867,6 +1867,28 @@ def killed_midway(r):
     print(f"      cut {cut} times, nothing of it reached the shell")
 
 
+def limit(r):
+    """At a limit of the account. Only the stand-in can be told to reach one."""
+    r.say("do limit")
+    ask = r.wait("the question about the limit", r.asks, 30)[0]
+    question = ask["what"]["questions"][0]
+    names = [choice["name"] for choice in question["choices"]]
+    check(question["text"].startswith("You've hit your weekly limit · resets "), question)
+    check(len(names) == 2 and not any("fund" in name.lower() for name in names), names)
+    ids = [choice["id"] for choice in question["choices"] if choice["name"].startswith("Wait here")]
+    # Not with `answer`, which presses nothing beside a row that costs money.
+    got = r.call(do="answer", ask=ask["id"],
+                 answer={"is": "replies", "replies": [{"question": question["id"], "choices": ids}]})
+    check(got["got"] == "done", f"wait and go on: {got}")
+    waits = lambda: "continuingautomatically" in "".join(r.screen().split()).lower()
+    r.wait("that it goes on by itself", waits, 20)
+    r.wait("that it needs nobody", lambda: r.state() == "idle" and not r.asks(), 20)
+    r.wait("the note", lambda: any("will continue automatically" in item["what"].get("text", "")
+                                   for item in r.items()), 20)
+    r.desk("esc")
+    r.wait("that it waits no more", lambda: not waits(), 20)
+
+
 def quit(r):
     r.say("/exit")
     r.wait("shell", lambda: r.info().get("app") == "shell", 20)
@@ -1877,7 +1899,7 @@ def quit(r):
 # `plan` leaves Claude Code accepting edits, so it comes after the steps that need it to ask.
 STEPS = [start, trust, not_trusted, home_folder, talk, rest, allow, deny, deny_say, desk_yes, desk_no,
          question, two_questions, plan_back, edits, background_ask, made_files, no_main, interrupt, queue, queue_while_asked, queue_after, held, no_pushary, attach, restart, plan, resume, stream, pickers, long_message, ultracode, compact,
-         own_command, printed, panel, init, new_and_back, web_app, suspend, print_mode, from_make, hooks_off, left_arrow, left_behind, dialogs,
+         own_command, printed, limit, panel, init, new_and_back, web_app, suspend, print_mode, from_make, hooks_off, left_arrow, left_behind, dialogs,
          autocompact_notice, killed_midway, quit]
 
 
@@ -1909,7 +1931,7 @@ def main():
     threading.Thread(target=watch_cards, daemon=True).start()
     try:
         for step in STEPS:
-            if wanted and step is not start and step.__name__ not in wanted:
+            if (wanted or step is limit) and step is not start and step.__name__ not in wanted:
                 continue
             began = time.time()
             step_now[0] = step.__name__
