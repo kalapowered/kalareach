@@ -92,6 +92,7 @@
     <string name="end_session">End session</string>
     <string name="end_session_stops">%1$s stops.</string>
     <string name="end_session_unsent">What you typed and haven\'t sent is lost.</string>
+    <string name="end_session_resumes">You can continue this conversation later.</string>
     <string name="choose_this">Choose this</string>
     <string name="end_session_title">End this session?</string>
     <string name="failed">Failed</string>

@@ -91,8 +91,9 @@ class CardWork(val ref: SessionRef) {
 /**
  * The question before a session ends: what it said would be stopped, and lost. [front] is the
  * program that it was asked of, where one holds the screen; a shell's line changes it all the time.
+ * [resumes]: the program can take its conversation up again.
  */
-data class Ending(val ref: SessionRef, val stops: String?, val front: ULong?, val unsent: Boolean)
+data class Ending(val ref: SessionRef, val stops: String?, val front: ULong?, val unsent: Boolean, val resumes: Boolean)
 
 /** An answer on its way, or confirmed a moment ago. */
 data class Answering(val open: OpenAsk, val allows: Boolean, val word: Int, val state: State, val problem: String? = null) {
@@ -132,6 +133,9 @@ class AppModel(
 
     /** The machines that were away when this phone last knew. */
     private var away by mutableStateOf(prefs.away)
+
+    /** The programs that can take a conversation up again, by what they offered here: at work they don't. */
+    private val resuming = HashSet<String>()
 
     /** It is away, or it was and is only being looked for: its sessions don't come before it does. */
     fun isAway(card: MachineCard) = card.link is MachineLink.Away ||
@@ -262,6 +266,7 @@ class AppModel(
             list = {
                 val gone = machines.map { card -> card.machine.id } - it.map { card -> card.machine.id }.toSet()
                 machines = it
+                seeResuming(it)
                 val now = it.filter(::isAway).mapTo(HashSet()) { card -> card.machine.id }
                 if (now != away) {
                     away = now
@@ -632,7 +637,15 @@ class AppModel(
         val failed = core.machines().any { it.machine.id == ref.machine && ref.session in it.unsent }
         val unsent = failed || ref in kept || stores[ref]?.unsent == true || typed(cards.toList()).isNotEmpty()
         val front = session.front.takeUnless { session.kind == SessionKind.SHELL }
-        return if (stops == null && !unsent) null else Ending(ref, stops, front, unsent)
+        seeResuming(machines)
+        return if (stops == null && !unsent) null else Ending(ref, stops, front, unsent, session.isAgent && session.app in resuming)
+    }
+
+    /** A shell's past commands have that picture too, and are no conversation. */
+    private fun seeResuming(cards: List<MachineCard>) {
+        for (session in cards.flatMap { it.sessions }) {
+            if (session.isAgent && session.commands.any { it.icon == "resume" }) session.app?.let { resuming += it }
+        }
     }
 
     /** What ending would stop, as far as this phone can tell. */

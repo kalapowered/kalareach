@@ -26,9 +26,10 @@ fun EndQuestion(model: AppModel, asked: Ending, onDismiss: () -> Unit) {
     }
     val stops = asked.stops?.let { stringResource(R.string.end_session_stops, it) }
     val lost = stringResource(R.string.end_session_unsent).takeIf { asked.unsent }
+    val resumes = stringResource(R.string.end_session_resumes).takeIf { asked.resumes }
     Confirm(
         stringResource(R.string.end_session_title),
-        listOfNotNull(stops, lost).joinToString(" "),
+        listOfNotNull(stops, lost, resumes).joinToString(" "),
         stringResource(R.string.end_session),
         onDismiss = onDismiss,
     ) { if (!other()) model.end(asked.ref) }
