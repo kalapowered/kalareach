@@ -5,6 +5,7 @@
 package to.kala.reach.design
 
 import androidx.compose.foundation.gestures.ScrollableState
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
@@ -12,6 +13,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToDown
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -66,17 +71,36 @@ fun Modifier.fadeEnd(state: ScrollableState): Modifier = this
 
 /**
  * For a row of buttons, before the scrolling itself: both ends fade out where the row goes on, over so
- * much of it that a button which is cut there dissolves and says that more follows.
+ * much of it that a button which is cut there dissolves and says that more follows. Where it can
+ * hardly be seen, it takes no tap: a finger that misses what stands beside the row would press it.
  */
-fun Modifier.fadeSides(state: ScrollableState, over: Dp = 44.dp): Modifier = this
-    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-    .drawWithContent {
-        drawContent()
-        val width = over.toPx()
-        val ltr = layoutDirection == LayoutDirection.Ltr
-        val left = if (ltr) state.canScrollBackward else state.canScrollForward
-        val right = if (ltr) state.canScrollForward else state.canScrollBackward
-        val clear = listOf(Color.Transparent, Color.Black)
-        if (left) drawRect(Brush.horizontalGradient(clear, 0f, width), blendMode = BlendMode.DstIn)
-        if (right) drawRect(Brush.horizontalGradient(clear.reversed(), size.width - width, size.width), blendMode = BlendMode.DstIn)
-    }
+@Composable
+fun Modifier.fadeSides(state: ScrollableState, over: Dp = 44.dp): Modifier {
+    val ltr = LocalLayoutDirection.current == LayoutDirection.Ltr
+    return this
+        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+        .drawWithContent {
+            drawContent()
+            val width = over.toPx()
+            val left = if (ltr) state.canScrollBackward else state.canScrollForward
+            val right = if (ltr) state.canScrollForward else state.canScrollBackward
+            val clear = listOf(Color.Transparent, Color.Black)
+            if (left) drawRect(Brush.horizontalGradient(clear, 0f, width), blendMode = BlendMode.DstIn)
+            if (right) drawRect(Brush.horizontalGradient(clear.reversed(), size.width - width, size.width), blendMode = BlendMode.DstIn)
+        }
+        .pointerInput(state, over, ltr) {
+            val hidden = over.toPx() / 2
+            awaitPointerEventScope {
+                while (true) {
+                    // Before the button sees it, so that a swipe still scrolls.
+                    for (touch in awaitPointerEvent(PointerEventPass.Initial).changes) {
+                        if (!touch.changedToDown()) continue
+                        val x = touch.position.x
+                        val left = x < hidden && if (ltr) state.canScrollBackward else state.canScrollForward
+                        val right = x > size.width - hidden && if (ltr) state.canScrollForward else state.canScrollBackward
+                        if (left || right) touch.consume()
+                    }
+                }
+            }
+        }
+}
