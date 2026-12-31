@@ -65,10 +65,14 @@ set -euo pipefail
 ${BUILD_SETUP:-}
 cd '$remote'
 echo "== Building"
-# The plugins are in the tree or in a repository of their own, and cargo knows where.
-plugins=\$(cd src/new && cargo metadata --format-version 1 --locked | python3 -c '
+# The plugins are in the tree or in a repository of their own, and cargo knows where. An older version
+# may have none.
+plugins_of() { # tree
+    (cd "src/\$1" && cargo metadata --format-version 1 --locked) | python3 -c '
 import json, os, sys
-print(next(os.path.dirname(one["manifest_path"]) for one in json.load(sys.stdin)["packages"] if one["name"] == "kr-plugins"))')
+print(next((os.path.dirname(one["manifest_path"]) for one in json.load(sys.stdin)["packages"] if one["name"] == "kr-plugins"), ""))'
+}
+plugins=\$(plugins_of new)
 if [ -n '${SIGNED:-}' ]; then
     curl -sS -f '$downloads/$old/kr-linux-x86_64.gz' -o given/old.gz
     cp '${SIGNED:-}/$new/kr-linux-x86_64.gz' given/new.gz
@@ -84,15 +88,23 @@ assert found == 1
 open(sys.argv[1], "w").write(text)
 PY
     done
-    CARGO_TARGET_DIR=\$PWD/target/modules sh "\$plugins/build.sh" "\$PWD/modules" >modules.log 2>&1 || { tail -30 modules.log; exit 1; }
-    cp "\$plugins"/programs/*.toml modules/
-    echo 1 >modules/SERIAL
+    # Each version has the plugins that it came with, and those of the new one count as newer.
+    modules() { # tree serial
+        of=\$(plugins_of "\$1")
+        [ -n "\$of" ] || return 0
+        CARGO_TARGET_DIR=\$PWD/target/modules sh "\$of/build.sh" "\$PWD/modules-\$1" >modules.log 2>&1 || { tail -30 modules.log; exit 1; }
+        cp "\$of"/programs/*.toml "modules-\$1/"
+        echo "\$2" >"modules-\$1/SERIAL"
+    }
+    rm -rf modules-old modules-new
+    modules old 1
+    modules new 2
     # The new one is built as for a release, however long that takes. A target folder for each tree: cargo
     # gives a crate one file name in all of them.
     build() { # tree version settings...
         (
             cd "src/\$1"
-            export KR_VERSION=\$2 KR_PLUGINS='$remote/modules' CARGO_TARGET_DIR='$remote/target/'\$1
+            export KR_VERSION=\$2 KR_PLUGINS='$remote/modules-'\$1 CARGO_TARGET_DIR='$remote/target/'\$1
             export CARGO_ZIGBUILD_ZIG_PATH='$ZIG' RUSTFLAGS='$LINUX_RUSTFLAGS' "\${@:3}"
             cargo zigbuild --quiet --release --locked -p kr --target x86_64-unknown-linux-musl
         )
