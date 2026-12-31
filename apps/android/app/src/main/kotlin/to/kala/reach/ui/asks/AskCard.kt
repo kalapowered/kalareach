@@ -278,10 +278,9 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
         CodeBlock(
             Modifier.fillMaxWidth().padding(vertical = Space.xs).heightIn(max = if (compact) 128.dp else 200.dp),
             scroll = false,
+            inside = Modifier.fadeTop(detail.canScrollBackward).fadeBottom(detail.canScrollForward).verticalScroll(detail),
         ) {
-            Box(Modifier.fadeTop(detail.canScrollBackward).fadeBottom(detail.canScrollForward).verticalScroll(detail)) {
-                Text(what.detail, style = Type.mono, color = p.blockText)
-            }
+            Text(what.detail, style = Type.mono, color = p.blockText)
         }
     }
     if (open.ask.changed.isNotEmpty()) {

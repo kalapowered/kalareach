@@ -243,6 +243,8 @@ fun IconAction(
 fun CodeBlock(
     modifier: Modifier = Modifier,
     scroll: Boolean = true,
+    /** On all that stands in the block, its margins too: so a scroll takes a finger there as well. */
+    inside: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
     val p = kala
@@ -252,6 +254,7 @@ fun CodeBlock(
         modifier
             .clip(RoundedCornerShape(Radius.block))
             .background(p.block)
+            .then(inside)
             .padding(vertical = Space.s),
     ) {
         Box(
