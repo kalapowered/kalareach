@@ -82,15 +82,23 @@ class Window:
         return ESCAPES.sub("", self.seen).replace("\r", "")
 
 
-def quick_start(window):
-    """Runs the install, ends the wait at the code, and gives what setup said last."""
+def install(window):
+    """Runs the install without signing in, ends the wait at the code, and gives what comes then."""
     window.type('curl -fsSL "$KR_DOWNLOADS/install.sh" | sh')
-    window.wait(r"Code: |To add your phone|No code")
+    code = r"Code: |To add your phone|No code"
+    if "skip" in window.wait(rf"Enter to skip|{code}").group():
+        os.write(window.fd, b"\r")
+        window.wait(code)
     time.sleep(1)
     window.seen = ""
     os.write(window.fd, b"\x03")
     window.read(4)
-    said = window.text()
+    return window.text()
+
+
+def quick_start(window):
+    """Installs, and gives what setup said last."""
+    said = install(window)
     found = re.search(r"(?m)^(New terminal windows|With sh|KalaReach has no lines)[\s\S]*", said)
     if not found:
         raise SystemExit(f"FAILED: no quick start after Ctrl-C:\n{said}")
@@ -149,13 +157,8 @@ def check(shell, served, port):
         listed = [line.strip() for line in window.text().split("\n") if session in line]
         print(f"  {name}: typed `{line}`, and kr status lists it: {listed[-1]}")
     # An install over this one says only what is new for the window.
-    first.type('curl -fsSL "$KR_DOWNLOADS/install.sh" | sh')
-    first.wait(r"Code: |To add your phone|No code")
-    time.sleep(1)
-    first.seen = ""
-    os.write(first.fd, b"\x03")
-    first.read(4)
-    assert "kr remove" not in first.text() and "to type:" not in first.text().lower(), first.text()
+    said = install(first)
+    assert "kr remove" not in said and "type:" not in said and "type in it:" not in said, said
     print("  an install over it, in a window that has it: nothing more to type")
     run(ENGINE, "rm", "-f", "-t", "0", box)
 
