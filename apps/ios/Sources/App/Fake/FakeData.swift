@@ -655,6 +655,10 @@ enum FakeData {
             return [item(1, .ran(title: "claude", detail: "", state: .open, output: "", more: false,
                                  exit: nil, took: nil, folder: nil), at: 5)]
         }
+        // Something to open while a question comes in another session.
+        if scenario == "asks-over", session == "codex" {
+            return [item(1, .file(file: file("tides.html", 2000, "text/html")))]
+        }
         // A page an agent wrote.
         if scenario == "page", session == "claude" {
             let page = file("tides.html", 2000, "text/html")

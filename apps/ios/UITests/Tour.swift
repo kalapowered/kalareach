@@ -807,7 +807,8 @@ class Screens: XCTestCase {
     func testSheetWaitsUnderAFile() {
         open("asks-over")
         tap("session-codex")
-        tap("file-errors.log")
+        tap("file-tides.html")
+        XCTAssertTrue(app.navigationBars["tides.html"].waitForExistence(timeout: 6), "the file didn't open")
         // The question comes 20 seconds after the session was opened.
         XCTAssertFalse(exists("not-now", timeout: 25), "the sheet rose over a file")
         shot("17-under-a-file")
