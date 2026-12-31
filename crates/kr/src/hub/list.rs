@@ -6,11 +6,14 @@ use super::Hub;
 use crate::{paths, system};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long a change waits. A computer that shuts down ends sessions too, and the main process
 /// hears of its own end within this time, so that the list stays as it was.
 pub const SETTLE: Duration = Duration::from_secs(1);
+
+/// How long it waits at most where one session after the other ends, as with a script that opens them.
+const SETTLE_AT_MOST: Duration = Duration::from_secs(10);
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -111,7 +114,12 @@ pub async fn keep(hub: Arc<Hub>) {
         } else {
             hub.list.notified().await;
         }
-        tokio::time::sleep(SETTLE).await;
+        // A session that ends after the change waits as long from its own end on.
+        let (mut rest, since) = (SETTLE, Instant::now());
+        while !rest.is_zero() && since.elapsed() < SETTLE_AT_MOST {
+            tokio::time::sleep(rest).await;
+            rest = hub.settles();
+        }
         if hub.frozen() {
             return;
         }

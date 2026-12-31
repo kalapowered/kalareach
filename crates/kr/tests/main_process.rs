@@ -1199,6 +1199,34 @@ fn a_shutdown_while_the_main_process_starts_loses_no_session() {
     }
 }
 
+/// A computer that shuts down ends the sessions before the main process hears of it. That is so too
+/// where the list changed just before, as by a window that somebody opened to type the command.
+#[test]
+fn sessions_that_end_right_after_a_change_stay_on_the_list_for_a_while() {
+    let (three, _main) = Three::open("changed");
+    // What changed before is on the disk.
+    std::thread::sleep(Duration::from_secs(2));
+    start(&three.home, "four");
+    std::thread::sleep(Duration::from_millis(500));
+    let end = Instant::now();
+    three.shells.iter().for_each(|shell| signal(*shell, libc::SIGKILL));
+    std::thread::sleep(Duration::from_millis(700));
+    let list = three.home.list();
+    let listed = |id: &String| {
+        list["sessions"].as_array().unwrap().iter().any(|one| one["id"] == id.as_str())
+    };
+    // A busy computer may be slower than that, and then there is nothing to see.
+    let late = end.elapsed() > Duration::from_millis(900);
+    assert!(late || three.ids.iter().all(listed), "{list}");
+    until("those that ended are off the list", || {
+        let list = three.home.list();
+        let list = list["sessions"].as_array().unwrap().clone();
+        list.len() == 2
+            && list.iter().all(|one| three.ids[1..].iter().all(|id| one["id"] != id.as_str()))
+    });
+    signal(three.hangs, libc::SIGCONT);
+}
+
 /// Without a shutdown, a session that is closed while the old version saves the others stays closed.
 #[test]
 fn a_session_closed_in_the_middle_of_an_update_stays_closed() {

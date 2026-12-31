@@ -122,6 +122,8 @@ struct State {
     awake: Staying,
     /// The last sessions that ended. Their holders linger for a moment and are not taken in again.
     ended: Vec<String>,
+    /// When the last session went off the list.
+    struck: Option<Instant>,
     /// Sessions that are gone, and the phones haven't been told.
     going: BTreeSet<String>,
     /// Sessions of windows that have taken the place of a restored one. Each takes one.
@@ -421,6 +423,7 @@ impl Hub {
             before: Vec::new(),
             lost: Vec::new(),
             ended: Vec::new(),
+            struck: None,
             going: BTreeSet::new(),
             awake: Staying::default(),
             stood_for: BTreeSet::new(),
@@ -1036,8 +1039,16 @@ impl Hub {
     }
 
     fn forget_later(&self, session: &str) {
-        self.state().lost.retain(|entry| entry.id != session);
+        let mut state = self.state();
+        state.lost.retain(|entry| entry.id != session);
+        state.struck = Some(Instant::now());
         self.list.notify_one();
+    }
+
+    /// How long the disk must still list the session that went last.
+    fn settles(&self) -> Duration {
+        let struck = self.state().struck;
+        struck.map_or(Duration::ZERO, |at| list::SETTLE.saturating_sub(at.elapsed()))
     }
 
     fn has_session(&self) -> bool {
@@ -1356,6 +1367,7 @@ impl Hub {
             } else {
                 self.tell_later(&mut state, session);
             }
+            state.struck = Some(Instant::now());
             self.list.notify_one();
         }
     }
