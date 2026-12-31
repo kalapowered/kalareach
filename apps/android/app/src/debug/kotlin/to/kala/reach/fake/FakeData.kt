@@ -179,6 +179,25 @@ object FakeData {
         ),
     )
 
+    /** Several questions in one, more than a phone shows at a time. */
+    fun four(): Ask {
+        fun question(id: String, text: String, vararg choices: Pair<String, String>) = Question(
+            id, text, choices.map { (name, detail) -> Choice("$id-$name", name, detail) }, false, true, false)
+        return Ask(
+            "ask-four", "claude", "claude", "Claude Code", "$HOME/work/shop", ago(20),
+            AskWhat.Question(
+                listOf(
+                    question(
+                        "store", "Where should the carts be kept?", "Postgres" to "One database for everything",
+                        "Redis" to "Faster, but a second service to run", "SQLite" to "A file beside the app"),
+                    question("tests", "Which tests should run before a release?", "All of them" to "About nine minutes", "Only the fast ones" to "Under a minute"),
+                    question("name", "What should the new command be called?", "shop sync" to "", "shop pull" to "", "shop fetch" to ""),
+                    question("push", "Should I push when it is green?", "Push it" to "To a branch of its own", "Leave it here" to "You push it yourself"),
+                )
+            ),
+        )
+    }
+
     private fun demo(): List<MachineCard> = listOf(
         MachineCard(
             machine("studio", "Studio Mac"), MachineLink.Connected,
@@ -276,6 +295,7 @@ object FakeData {
                 )
                 card.copy(sessions = listOf(release) + card.sessions.drop(1), asks = listOf(release()))
             }
+            "four" -> first { card -> card.copy(asks = listOf(four())) }
             "waits" -> first { card -> card.copy(asks = listOf(menu(1, 1uL))) }
             "plan" -> first { card -> card.copy(asks = listOf(plan())) }
             "held" -> first { card -> card.copy(asks = emptyList()) }

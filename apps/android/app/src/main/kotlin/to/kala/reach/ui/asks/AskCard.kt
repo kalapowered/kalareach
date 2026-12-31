@@ -521,8 +521,9 @@ private fun Questions(model: AppModel, open: OpenAsk, questions: List<Question>,
                 else -> R.string.choose_answer
             }),
         {
+            val counts = still.counts()
             if (next != null) scope.launch { down.animateScrollTo(starts[next.id] ?: down.maxValue) }
-            else if (still.counts()) afterTyping {
+            else if (counts) afterTyping {
                 val replies = questions.map { q ->
                     QuestionReply(q.id, q.choices.map { it.id }.filter { it in picked[q.id].orEmpty() }, typed[q.id]?.trim()?.ifEmpty { null })
                 }
