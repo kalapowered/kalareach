@@ -230,6 +230,7 @@ impl Drop for Shell {
         }
         eprintln!("session: {:?}", self.phone.session.lock());
         eprintln!("screen: {:?}", self.phone.screen.lock());
+        eprintln!("questions that are over: {:?}", self.phone.over.lock());
         let Ok(items) = self.phone.items.lock() else { return };
         for item in items.values().skip(items.len().saturating_sub(6)) {
             let mut said = format!("{:?}", item.what);
