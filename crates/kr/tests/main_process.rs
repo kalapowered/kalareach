@@ -969,7 +969,7 @@ fn the_first_window_after_a_restart_is_told_what_waits() {
 /// their sessions, which no window then opens. KalaReach updates itself before the slow two are
 /// there. Each terminal that wasn't closed is still there.
 #[test]
-fn ten_windows_reopened_after_a_restart_lose_no_terminal() {
+fn a_restart_that_reopens_ten_windows_at_once_loses_no_terminal() {
     let home = Home::new("ten");
     let main = Main::start(&home);
     let before: Vec<String> = (0..10).map(|n| format!("desk{n:02}")).collect();
