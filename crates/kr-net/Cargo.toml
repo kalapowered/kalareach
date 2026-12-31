@@ -13,6 +13,8 @@ homepage.workspace = true
 # Asks the router to open a port, so that more connections go direct. Machines turn it on. Phones
 # don't: iOS needs an entitlement for the multicast that it uses.
 portmapper = ["iroh/portmapper"]
+# Counts the connections to relays: iroh tells in no other way of one that isn't its home relay.
+counts = ["iroh/metrics"]
 # A relay and a pairing server on this computer, for tests.
 testing = ["dep:iroh-relay"]
 

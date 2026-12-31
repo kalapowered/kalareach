@@ -15,9 +15,9 @@ use iroh_relay::server::{RelayConfig, RelayUrls, Server, ServerConfig};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, mpsc};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 /// Where they listen. Give these to a `kr` that a test starts, as `KR_TEST_RELAY` and
 /// `KR_TEST_API`.
@@ -92,15 +92,50 @@ pub(crate) fn value(name: &str) -> Option<String> {
 
 /// A relay that lives as long as the returned server.
 pub async fn relay() -> (String, Server) {
+    let (listener, url) = free();
+    let server = serve(listener, &url).await;
+    (url, server)
+}
+
+/// A relay behind a line that can die as a mobile one does: from `false` on it takes everything,
+/// brings nothing and closes nothing.
+pub async fn relay_on_a_line() -> (String, Server, watch::Sender<bool>) {
+    let ((line, url), (listener, behind)) = (free(), free());
+    let server = serve(listener, &url).await;
+    let line = TcpListener::from_std(line).expect("a listener");
+    let (alive, lives) = watch::channel(true);
+    tokio::spawn(async move {
+        while let Ok((mut near, _)) = line.accept().await {
+            let (mut lives, behind) = (lives.clone(), behind.clone());
+            tokio::spawn(async move {
+                let address = behind.trim_start_matches("http://");
+                let mut far = TcpStream::connect(address).await.expect("the relay runs");
+                let dies = async { lives.wait_for(|alive| !alive).await.is_ok() };
+                tokio::select! {
+                    _ = copy_bidirectional(&mut near, &mut far) => {}
+                    true = dies => std::future::pending().await,
+                }
+            });
+        }
+    });
+    (url, server, alive)
+}
+
+fn free() -> (std::net::TcpListener, String) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
     listener.set_nonblocking(true).expect("a socket");
     let url = format!("http://{}", listener.local_addr().expect("bound"));
+    (listener, url)
+}
+
+/// The relay on `listener`, which phones and machines know as `url`.
+async fn serve(listener: std::net::TcpListener, url: &str) -> Server {
     let mut relay = RelayConfig::from_http_listener(listener).expect("a listener");
     let urls = [url.parse().expect("a URL")];
     relay.relay_urls = Some(RelayUrls::new(urls).expect("a supported URL"));
     let mut config = ServerConfig::default();
     config.relay = Some(relay);
-    (url, Server::spawn(config).await.expect("the relay starts"))
+    Server::spawn(config).await.expect("the relay starts")
 }
 
 #[derive(Default)]

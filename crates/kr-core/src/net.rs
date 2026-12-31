@@ -85,6 +85,13 @@ impl Bound {
     pub(crate) fn number(&self) -> u64 {
         self.number
     }
+
+    /// Whether it is connected to a relay. On a slow line that lets no UDP through, iroh finds no
+    /// home relay for half a minute, and reaches computers over its relays all the same.
+    fn on_relay(&self) -> bool {
+        let counts = &self.endpoint.metrics().socket;
+        counts.relay_conns_success.get() > counts.relay_conns_closed.get()
+    }
 }
 
 impl Deref for Bound {
@@ -172,13 +179,13 @@ impl Net {
     /// Whether the endpoint has had its time and is on no relay. One that is on a relay is fine, and
     /// the computer is off.
     fn is_tired(&self, endpoint: &Bound) -> bool {
-        let relays = endpoint.home_relay_status().get();
         let mut times = self.times();
-        if relays.iter().any(|relay| relay.is_connected()) {
+        if endpoint.on_relay() {
             times.tired = 0;
             return false;
         }
-        let time = if relays.is_empty() { TIRED * (1 + times.tired / TIRES) } else { SLOW };
+        let chosen = !endpoint.home_relay_status().get().is_empty();
+        let time = if chosen { SLOW } else { TIRED * (1 + times.tired / TIRES) };
         let tired = times.made.is_some_and(|made| made.elapsed() >= time);
         times.tired += u32::from(tired);
         tired
@@ -290,7 +297,12 @@ fn let_go(held: &mut Option<Arc<Bound>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kr_net::iroh::{RelayMode, endpoint::presets};
     use tokio::time::timeout;
+
+    fn ago(time: Duration) -> Instant {
+        Instant::now().checked_sub(time).expect("this computer runs for longer")
+    }
 
     #[tokio::test]
     async fn closing_that_has_to_wait_keeps_nobody_out() {
@@ -308,7 +320,6 @@ mod tests {
     #[tokio::test]
     async fn an_endpoint_that_gets_onto_no_relay_gives_way_after_a_while() {
         kr_net::testing::local();
-        let ago = |time| Instant::now().checked_sub(time).expect("this computer runs for longer");
         let net = Net::new(SecretKey::generate());
         let first = net.endpoint().await.expect("bound");
         // A computer that is off says nothing about it, however long that goes on.
@@ -335,6 +346,50 @@ mod tests {
         net.moved();
         net.renew().await;
         assert!(!stays(TIRED, true).await, "another network begins anew");
+    }
+
+    #[tokio::test]
+    async fn an_endpoint_that_reaches_a_computer_before_it_has_a_home_relay_stays() {
+        kr_net::testing::local();
+        let computer = kr_net::endpoint(SecretKey::generate(), &[b"test"]).await.expect("bound");
+        timeout(Duration::from_secs(20), computer.online()).await.expect("on a relay");
+        let net = Net::new(SecretKey::generate());
+        let first = net.endpoint().await.expect("bound");
+        let answering = async { computer.accept().await.expect("a dial").await.expect("a phone") };
+        let dialling = async { first.connect(kr_net::address(computer.id()), b"test").await };
+        let (_theirs, ours) = tokio::join!(answering, dialling);
+        let _ours = ours.expect("connected over a relay");
+        assert!(first.home_relay_status().get().is_empty(), "iroh found its home relay sooner");
+        net.times().made = Some(ago(TIRED * 9));
+        net.renew_unused(true).await;
+        assert!(Arc::ptr_eq(&first, &net.endpoint().await.expect("bound")), "it was on a relay");
+    }
+
+    #[tokio::test]
+    async fn an_endpoint_whose_relay_has_fallen_silent_gives_way() {
+        let (url, _relay, line) = kr_net::testing::relay_on_a_line().await;
+        let endpoint = Endpoint::builder(presets::Minimal)
+            .relay_mode(RelayMode::custom([url.parse().expect("a URL")]))
+            .bind()
+            .await
+            .expect("bound");
+        let retired = Retired::default();
+        let first = Arc::new(Bound { endpoint, retired, runtime: Handle::current(), number: 0 });
+        let net = Net::new(SecretKey::generate());
+        *net.endpoint.lock().await = Some(first.clone());
+        let stays = async || {
+            net.times().made = Some(ago(TIRED * 9));
+            net.renew_unused(true).await;
+            net.endpoint.lock().await.is_some()
+        };
+        timeout(Duration::from_secs(20), first.online()).await.expect("on a relay");
+        assert!(stays().await, "it was on its relay");
+
+        // Nobody closes the connection. iroh asks the relay for a sign of life all the same.
+        line.send(false).expect("the line is there");
+        tokio::time::pause();
+        sleep(Duration::from_secs(21)).await;
+        assert!(!stays().await, "it stayed on a relay that is silent");
     }
 
     #[tokio::test]
