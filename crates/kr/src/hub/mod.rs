@@ -264,6 +264,8 @@ struct Live {
     unused: u32,
     /// Another main process had it, and its program has reported nothing to this one.
     taken_over: bool,
+    /// What waited for the person in that one and hasn't been asked again, by its id, and since when.
+    asked: BTreeMap<String, u64>,
     /// What opens its agent's conversation again after a reboot.
     agent: Option<list::Agent>,
     web_apps: web_apps::WebApps,
@@ -1123,6 +1125,7 @@ impl Hub {
             let state = self.state();
             let live = state.sessions.get(session)?;
             stash::Kept {
+                asked: self.asked(&state, session),
                 talk: live.talk.clone(),
                 state: live.state,
                 line: live.line.clone(),
@@ -1349,6 +1352,7 @@ impl Hub {
             unused: 0,
             restored: false,
             taken_over: false,
+            asked: BTreeMap::new(),
             agent: None,
             web_apps: Default::default(),
             info,

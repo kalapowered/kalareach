@@ -5,7 +5,8 @@
 
 use crate::hub::Cx;
 use crate::hub::shell::UNRUN;
-use crate::hub::terminal_card::{self, Keys, Offer, TerminalCard};
+use crate::hub::stash::Carded;
+use crate::hub::terminal_card::{self, Keys, Known, Offer, TerminalCard};
 use crate::plugins;
 use crate::shells::Shell;
 use crate::system;
@@ -69,6 +70,19 @@ impl Waits {
     /// Whether a phone has pressed Stop on the card since this was last asked.
     pub fn take_stopped(&mut self) -> bool {
         self.card.take_stopped()
+    }
+
+    /// The card, for the next main process.
+    pub fn kept(&self) -> Option<Carded> {
+        let Known { seen, id, typed, answered, .. } = self.card.kept()?;
+        Some(Carded { id, seen, stamp: self.stamp, typed: typed.terminal, answered })
+    }
+
+    /// If the same question is still on the screen, it goes on with its card.
+    pub fn restore(&mut self, Carded { id, seen, stamp, typed, answered }: Carded) {
+        self.stamp = stamp;
+        let typed = Keys { terminal: typed, below: 0 };
+        self.card.restore(Some(Known { seen, id, typed, answered, stands_since: 0 }));
     }
 
     /// Something was printed, or there is another reason to look again. `typed`: how often somebody
@@ -180,7 +194,11 @@ impl Waits {
                 let back_only = !asked.own && (lost || terminal_card::buys(&rows, manifest));
                 (Some(asked.text), Some(offer), back_only)
             }
-            None => (None, None, false),
+            None => {
+                // The one from before the last start has been answered since.
+                self.card.restore(None);
+                (None, None, false)
+            }
         };
         self.card.offer = offer;
         let key = self.card.look(cx, &rows, view.app_cursor(), name, text.as_deref(), back_only);

@@ -6,7 +6,7 @@
 //! makes the random id and keeps it when it has to connect again. This is only the list.
 
 use super::session::now;
-use super::{Hub, Who};
+use super::{Hub, State, Who};
 use crate::change::{self, Files};
 use crate::hub::call::no;
 use crate::{paths, really};
@@ -86,6 +86,10 @@ const TAKE: Duration = Duration::from_secs(16);
 /// How long after its start the main process waits for an ask that it doesn't know. Whoever asked
 /// the one before asks again within a few seconds, under the same id.
 const AGAIN: Duration = Duration::from_secs(10);
+/// For this long after its start an ask may be one that the main process before this one had, and
+/// waits as long as that did: a plugin gets ten seconds for each try to come back. Later the same id
+/// is a dialog that has come up once more.
+const BACK: Duration = Duration::from_secs(60);
 
 /// An answer. Call [`Reply::taken`] when the agent really has it.
 pub struct Reply {
@@ -167,6 +171,12 @@ impl Asks {
 
     fn knows(&self, id: &str) -> bool {
         self.open.contains_key(id) || self.over.iter().any(|over| over.ask == id)
+    }
+
+    /// Since when each of them has waited in this session.
+    fn waiting_since(&self, session: &str) -> impl Iterator<Item = (String, u64)> {
+        let asks = self.open.values().map(|open| &open.ask);
+        asks.filter(move |ask| ask.session == session).map(|ask| (ask.id.clone(), ask.since))
     }
 
     pub fn open(&self) -> Vec<Ask> {
@@ -281,6 +291,15 @@ impl Hub {
         }
     }
 
+    /// What waits for the person in this session, for the next main process, and since when.
+    pub(super) fn asked(&self, state: &State, session: &str) -> BTreeMap<String, u64> {
+        let live = state.sessions.get(session).filter(|_| self.since.elapsed() < BACK);
+        // What was asked before the last start may still be on its way.
+        let mut asked = live.map(|live| live.asked.clone()).unwrap_or_default();
+        asked.extend(state.asks.waiting_since(session));
+        asked
+    }
+
     /// Puts something in front of the person on all their phones.
     pub fn ask(self: &Arc<Self>, mut ask: Ask) -> AskTicket {
         fit(&mut ask);
@@ -291,9 +310,11 @@ impl Hub {
         let session = ask.session.clone();
         {
             let mut state = self.state();
+            let live = state.sessions.get_mut(&session);
+            let before = live.and_then(|live| live.asked.remove(&id));
             // Stamped under the lock that `open_asks` reads under: what a list leaves out is never
-            // older than the list.
-            ask.since = now();
+            // older than the list. Before the ones from the last start are back, no list goes out.
+            ask.since = before.filter(|_| self.since.elapsed() < BACK).unwrap_or_else(now);
             let open = Open { ask: ask.clone(), to: Some(send), from: None, taps: tap };
             state.asks.open.insert(id.clone(), open);
         }

@@ -2219,6 +2219,43 @@ async fn a_question_in_the_line_is_put_in_front_of_the_person() {
     .await;
 }
 
+/// The phones have rung for it, and show since when it waits.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_of_a_command_is_the_same_one_after_a_restart() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    let ask = r#"read -p "Delete it? [y/N] ""#;
+    let line = format!("bash -c '{ask} a; {ask} b; echo got-$a-$b'");
+    shell.say(&line, Vec::new());
+    let card = shell.carded("Delete it? [y/N]").await;
+    let since = || match shell.now().state {
+        SessionState::NeedsYou { since } => Some(since),
+        _ => None,
+    };
+    let first = wait("needs you", since).await;
+    for crash in [false, true] {
+        // Longer than it takes until a question is kept, and then until one is up.
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        match crash {
+            true => machine.kill(),
+            false => machine.restart(),
+        }
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert_eq!(shell.carded("Delete it? [y/N]").await.ask, card.ask);
+        assert_eq!(wait("needs you", since).await, first);
+    }
+
+    // It takes its answer, and what is asked behind it in the same words is another question.
+    shell.tap(&card, "y").await;
+    let next = wait("the next question", || shell.card().filter(|now| now.ask != card.ask)).await;
+    assert!(wait("needs you", since).await > first);
+    shell.tap(&next, "n").await;
+    let done = shell.done(&line).await;
+    assert!(done.output.trim_end().ends_with("got-y-n"), "{}", done.output);
+}
+
 /// A list that the shell's line opens, as fzf on Ctrl+R, runs in the shell's own group. The phone
 /// shows it as it is, and what is said picks from it.
 #[tokio::test(flavor = "multi_thread")]

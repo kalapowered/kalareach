@@ -55,3 +55,61 @@ async fn a_conversation_that_is_noted_after_the_end_is_soon_forgotten() {
     tokio::time::sleep(Duration::from_secs(32)).await;
     assert!(!noted());
 }
+
+/// A person sees how long something has worked or waited. Another main process changes nothing of it,
+/// however the last one ended.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_and_a_question_are_as_old_as_before_a_restart() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    small(&machine.home);
+    machine.restart();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.run(&format!("export KR={}", env!("CARGO_BIN_EXE_kr"))).await;
+    shell.start_program("./small").await;
+    shell.kind(SessionKind::Agent).await;
+    let kept = || tokio::time::sleep(Duration::from_secs(3));
+
+    shell.say("wait", Vec::new());
+    let works = || match shell.now().state {
+        SessionState::Working { since } => Some(since),
+        _ => None,
+    };
+    let first = wait("work", works).await;
+    // What the next instance reads as well, and takes for news.
+    let word = "{\"id\":\"word\",\"text\":\"\",\"by\":\"work\"}\n";
+    std::fs::write(machine.home.join(".small/book.jsonl"), word).unwrap();
+    let since = wait("its word", || works().filter(|since| *since > first)).await;
+    kept().await;
+    machine.kill();
+    shell.notes("started 1 times before").await;
+    // Its first word about the turn comes behind that.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(works(), Some(since));
+    let (id, session, front) = (&shell.machine, &shell.session, shell.now().front);
+    let stop = shell.core.run(id.clone(), session.clone(), front, "small/stop".to_owned(), None);
+    stop.await.expect("stopped");
+    shell.wrote("stopped by b'\\x1b'").await;
+
+    shell.say("run make", Vec::new());
+    let ask = shell.asked("make").await;
+    let asked = || shell.questions().into_iter().find(|now| now.id == ask).map(|now| now.since);
+    let since = asked().expect("a question");
+    for (crash, before) in [(false, 2), (true, 3), (true, 4)] {
+        // The last one goes before the question has long been back.
+        if before < 4 {
+            kept().await;
+        }
+        match crash {
+            true => machine.kill(),
+            false => machine.restart(),
+        }
+        shell.notes(&format!("started {before} times before")).await;
+        assert_eq!(wait("the question", asked).await, since, "{before}");
+    }
+    assert_eq!(shell.now().state, SessionState::NeedsYou { since });
+    let yes = Answer::Allow { always: None };
+    shell.core.answer(shell.machine.clone(), ask, yes).await.expect("answered");
+    shell.wrote("ran it").await;
+}

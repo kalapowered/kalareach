@@ -518,8 +518,16 @@ impl Cx {
             if live.taken_over && unseen && state == SessionState::Idle {
                 return;
             }
+            live.state = match (live.state, state) {
+                // It goes on with a turn, and tells only that. The person saw since when.
+                (SessionState::Working { since: before }, SessionState::Working { since })
+                    if live.taken_over =>
+                {
+                    SessionState::Working { since: before.min(since) }
+                }
+                _ => state,
+            };
             live.taken_over = false;
-            live.state = state;
         });
     }
 
@@ -1014,6 +1022,7 @@ impl Task {
         let mut left_full = false;
         let mut desk = Desk::default();
         let mut told = None;
+        let mut waits = Waits::default();
         let hidden = cx.hub.live(&cx.session, |live| live.hidden).unwrap_or_default();
         if let Some(resumed) = start.resumed {
             let was = hold::Program { pid: resumed.program, started: resumed.started };
@@ -1053,6 +1062,7 @@ impl Task {
             prompt_in = resumed.prompt_in.map(PathBuf::from);
             left_full = resumed.left_full;
             told = resumed.told.filter(|_| is(was, hold::Program { started, ..was }));
+            resumed.carded.into_iter().for_each(|carded| waits.restore(carded));
         }
         shell.shown(&cx, &start.view);
         let startup = start.startup.or(left_over);
@@ -1086,7 +1096,7 @@ impl Task {
             ends_when_left: start.ends_when_left,
             tty: String::new(),
             question: Question::default(),
-            waits: Waits::default(),
+            waits,
             resume,
             startup,
             startup_at,
@@ -2669,6 +2679,7 @@ impl Task {
             prompt_in: self.prompt_in.as_ref().map(|at| at.to_string_lossy().into_owned()),
             left_full: self.left_full,
             told: self.told,
+            carded: self.waits.kept(),
             plugins: self.cx.hub.plugins.stash(&self.cx.session),
         };
         let (hub, session) = (&self.cx.hub, &self.cx.session);

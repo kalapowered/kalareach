@@ -42,6 +42,20 @@ pub struct Left {
     pub blob: Vec<u8>,
 }
 
+/// The card for what a command asks. The next main process puts up the same one: phones have rung for
+/// it, and show since when it waits.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Carded {
+    pub id: String,
+    /// Its picture, and the stamp that is part of that.
+    pub seen: u64,
+    pub stamp: u64,
+    /// How often somebody had typed in the terminal when it appeared, and whether a phone has
+    /// answered it.
+    pub typed: u64,
+    pub answered: bool,
+}
+
 /// Has the holder keep which messages are on their way. True once it does.
 pub async fn keep_sent(cx: &Cx) -> bool {
     // The last list that is written is the newest.
@@ -103,6 +117,7 @@ pub struct Parts {
     pub left_full: bool,
     /// The process group that asked last whether the terminal is dark, and what it heard.
     pub told: Option<(u32, Option<bool>)>,
+    pub carded: Option<Carded>,
     pub plugins: Vec<Left>,
 }
 
@@ -123,6 +138,8 @@ pub struct Kept {
     pub phone_typed: u64,
     /// In no list, because its window shows another session.
     pub hidden: bool,
+    /// What waits for the person, by its id, and since when.
+    pub asked: BTreeMap<String, u64>,
 }
 
 /// What the next task goes on with.
@@ -144,6 +161,7 @@ pub struct Resumed {
     pub prompt_in: Option<String>,
     pub left_full: bool,
     pub told: Option<(u32, Option<bool>)>,
+    pub carded: Option<Carded>,
     pub plugins: Vec<Left>,
 }
 
@@ -192,6 +210,10 @@ struct Head {
     left_full: bool,
     #[serde(default)]
     told: Option<(u32, Option<bool>)>,
+    #[serde(default)]
+    carded: Option<Carded>,
+    #[serde(default)]
+    asked: BTreeMap<String, u64>,
     talk: Talk,
     /// The lengths of what follows the head.
     snapshot: usize,
@@ -235,6 +257,8 @@ pub fn pack(parts: &Parts, kept: Kept) -> Option<Vec<u8>> {
         prompt_in: parts.prompt_in.clone(),
         left_full: parts.left_full,
         told: parts.told,
+        carded: parts.carded.clone(),
+        asked: kept.asked,
         talk: kept.talk,
         snapshot: parts.snapshot.len(),
         shell: parts.shell.as_ref().map(Vec::len),
@@ -313,6 +337,7 @@ fn unpack(blob: &[u8]) -> Option<Unpacked> {
             restored: head.restored,
             phone_typed: head.phone_typed,
             hidden: head.hidden,
+            asked: head.asked,
         },
         resumed: Resumed {
             front: head.front,
@@ -330,6 +355,7 @@ fn unpack(blob: &[u8]) -> Option<Unpacked> {
             prompt_in: head.prompt_in,
             left_full: head.left_full,
             told: head.told,
+            carded: head.carded,
             plugins,
         },
     })
