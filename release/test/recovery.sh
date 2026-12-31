@@ -106,12 +106,13 @@ fail() { echo "FAILED: \$*"; in_box 'cat /root/.kalareach/update.json; tail -20 
 installed() { in_box "\$kr --version" | cut -d' ' -f2; }
 main_runs() { in_box 'readlink /proc/\$(cat /root/.kalareach/run/update.pid)/exe' 2>/dev/null | sed -n 's|.*/versions/\([^/]*\)/kr.*|\1|p'; }
 wait_main() { for _ in \$(seq 60); do [ "\$(main_runs)" = "\$1" ] && return 0; sleep 0.5; done; fail "the main process runs \$(main_runs), not \$1"; }
-# A computer with the good version, in a home folder on a disk of its own.
+# A computer with the good version, in a home folder on a disk of its own. These quick builds are twice
+# as big as a release, and three of them have to fit, with one still packed.
 start() {
     rm -f dl/slow dl/cut
     offer $good
     "\$engine" rm -f -t 0 \$box >/dev/null 2>&1 || true
-    "\$engine" run -d --init --name \$box --platform linux/amd64 --network host --tmpfs /root:rw,exec,size=96m \
+    "\$engine" run -d --init --name \$box --platform linux/amd64 --network host --tmpfs /root:rw,exec,size=192m \
         -e KR_DOWNLOADS="http://127.0.0.1:\$(cat port)" -v "\$PWD/dl/$good/kr-linux-x86_64.gz:/old.gz:ro" \
         docker.io/library/debian:trixie sleep 900 >/dev/null
     in_box "cd /root && gzip -dc /old.gz >kr && chmod 755 kr && ./kr setup --test >/dev/null && rm kr"
