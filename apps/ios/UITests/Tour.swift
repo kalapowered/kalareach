@@ -1199,6 +1199,24 @@ class Screens: XCTestCase {
         XCTAssertTrue(exists("session-build"), "one that was there lost its sessions")
     }
 
+    /// Without a network the phone says that it is the phone, on the list and in a session, and what was
+    /// there stays to be read.
+    func testPhoneWithoutANetwork() {
+        open("no-network")
+        let says = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH 'Your phone is offline'")).firstMatch
+        XCTAssertTrue(says.waitForExistence(timeout: 6), "the list doesn't say it")
+        XCTAssertFalse(exists("not-now", timeout: 2), "a question rose that can't be answered")
+        shot("93-offline-list")
+        tap("session-claude")
+        XCTAssertTrue(exists("session-title"))
+        let notice = app.descendants(matching: .any).matching(identifier: "link-notice").firstMatch
+        XCTAssertTrue(notice.waitForExistence(timeout: 6), "the session says nothing")
+        XCTAssertEqual(notice.label, "Your phone is offline")
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'discount-flow.png'"))
+            .firstMatch.waitForExistence(timeout: 6), "what was there is gone")
+        shot("93-offline-session")
+    }
+
     /// Nor does the menu behind a session's title offer what is on a computer that is off.
     func testTitleLeavesOutAComputerThatIsOff() {
         open("demo")

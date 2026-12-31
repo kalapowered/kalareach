@@ -273,7 +273,10 @@ struct LinkLine: View {
                     Text("Connecting")
                 }
             case .offline:
-                Text("Your phone is offline")
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Image(systemName: "wifi.slash").font(.caption2).accessibilityHidden(true)
+                    Text("Your phone is offline")
+                }
             case .away(let since):
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Image(systemName: "moon").font(.caption2)

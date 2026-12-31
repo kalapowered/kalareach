@@ -175,6 +175,7 @@ struct LinkNotice: View {
             }
         }
         .barSize()
+        .accessibilityIdentifier("link-notice")
         .padding(.vertical, link == .connected ? 0 : Space.xxs)
         .frame(maxWidth: .infinity)
         .background(link == .connected ? Color.clear : Color.fill)

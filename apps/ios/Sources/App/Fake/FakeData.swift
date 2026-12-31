@@ -655,6 +655,8 @@ enum FakeData {
             ]
         case "connecting":
             for i in cards.indices { cards[i].link = .connecting(since: ago(20)) }
+        case "no-network":
+            for i in cards.indices { cards[i].link = .offline(since: ago(20)) }
         case "took-off":
             cards[0].link = .removed
             cards[0].asks = []
