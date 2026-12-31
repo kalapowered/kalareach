@@ -3,7 +3,7 @@
 //! The words of a notification and what its buttons do.
 
 use crate::change::{self, Line};
-use crate::hub::Word;
+use crate::hub::{Word, question};
 use data_encoding::BASE64;
 use flate2::{Compression, write::DeflateEncoder};
 use kr_net::{hidden, hides};
@@ -21,6 +21,9 @@ const SUBJECT: usize = 31;
 const BODY: usize = 600;
 /// Of what an agent says by itself. All of it stands in the conversation.
 const WORDS: usize = 300;
+/// Of an agent's answer. An Android phone shows all of it when the notification is opened, an iPhone
+/// the first [`KEPT`].
+const SAID: usize = 400;
 const CHOICE: usize = 40;
 /// Of what a choice means.
 const DETAIL: usize = 200;
@@ -473,14 +476,20 @@ fn choices(question: &Question) -> Option<Vec<NoteChoice>> {
     Some(names)
 }
 
-/// An agent's long turn is over.
-pub fn finished(machine: &Machine, session: &Session, at: u64, failed: bool) -> Note {
-    let body = match session.line.trim() {
-        "" if failed => "Stopped with an error".to_owned(),
-        "" => at_home(&session.folder, &machine.home),
-        line => line.to_owned(),
+/// An agent's long turn is over. `reply` is its last answer, in Markdown.
+pub fn finished(machine: &Machine, session: &Session, reply: &str, at: u64, failed: bool) -> Note {
+    let (body, asks) = match session.line.trim() {
+        "" if failed => ("Stopped with an error".to_owned(), false),
+        "" => (at_home(&session.folder, &machine.home), false),
+        line => said(line, reply),
     };
-    let how = if failed { "stopped" } else { "finished" };
+    let how = if failed {
+        "stopped"
+    } else if asks {
+        "asks"
+    } else {
+        "finished"
+    };
     Note {
         machine: machine.id.clone(),
         session: session.id.clone(),
@@ -512,6 +521,63 @@ pub fn word(machine: &Machine, word: &Word, folder: &str) -> Note {
         cut_ok: false,
         whole: None,
     }
+}
+
+/// The start of an answer, and whether it asks something at its end. Then that comes first: a locked
+/// phone shows only a few lines. `line` is what the list of sessions says, the question or the first
+/// words.
+fn said(line: &str, reply: &str) -> (String, bool) {
+    const MARKS: [char; 5] = ['-', '*', '+', ' ', '\n'];
+    let words = reply.lines().map(unmarked).filter(|line| !line.is_empty());
+    let words = words.collect::<Vec<_>>().join("\n");
+    // As the list has it. What stands somewhere in it stands at the same place in the words.
+    let flat = words.replace('\n', " ");
+    let short = spaced(line.trim_matches('…'));
+    let first = flat.trim_start_matches(MARKS).starts_with(&short);
+    let Some(listed) = (if first { Some(0) } else { flat.rfind(&short) }) else {
+        // The answer is on its way here still, and this is something that was said before it.
+        return (line.to_owned(), question::at_the_end(line).is_some());
+    };
+    // Whole, as the list cuts a long one. Behind one that only the list knows, more was said.
+    let whole = question::at_the_end(reply).and_then(|asked| flat.rfind(&unmarked(&asked)));
+    let cut = line.starts_with('…').then(|| words[..listed].rfind('\n').map_or(0, |end| end + 1));
+    let (before, asked) = words.split_at(whole.or(cut).unwrap_or(listed));
+    let before = before.trim_end_matches(MARKS);
+    if before.is_empty() {
+        // A title like "What is new?" asks nobody.
+        let asks = !reply.trim_start().starts_with('#') && question::at_the_end(line).is_some();
+        return (clip(&words, SAID), whole.is_some() || !first || asks);
+    }
+    (clip(&format!("{asked}\n{before}"), SAID), true)
+}
+
+fn spaced(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A line of Markdown as it reads: a link or a picture is its text. Nothing is left of one that only
+/// draws a line or begins some code.
+fn unmarked(line: &str) -> String {
+    let mut rest = line.trim().trim_start_matches(['#', '>', ' ']);
+    if rest.starts_with("```") || rest.chars().all(|c| "-*_=|: ".contains(c)) {
+        return String::new();
+    }
+    let mut out = String::new();
+    while let Some(open) = rest.find('[') {
+        let inside = &rest[open + 1..];
+        let end = inside.find(['[', ']']).unwrap_or(inside.len());
+        let Some(address) = inside[end..].strip_prefix("](") else {
+            out.push_str(&rest[..=open]);
+            rest = inside;
+            continue;
+        };
+        let Some((_, behind)) = address.split_once(')') else { break };
+        out.push_str(rest[..open].trim_end_matches('!'));
+        out.push_str(&inside[..end]);
+        rest = behind;
+    }
+    out.push_str(rest);
+    spaced(&plain(&out.replace("**", "").replace('`', "")))
 }
 
 /// Another phone was paired with this machine.
@@ -1012,12 +1078,14 @@ mod tests {
             dark: None,
         };
         let said = |session: &Session, failed| {
-            let note = finished(&machine(), session, 1, failed);
+            let note = finished(&machine(), session, "", 1, failed);
             (note.title, note.body)
         };
         let is = |title: &str, body: &str| (title.to_owned(), body.to_owned());
+        assert_eq!(said(&session, false), is("Claude Code asks on Studio Mac", "Shall I go on?"));
         let title = "Claude Code finished on Studio Mac";
-        assert_eq!(said(&session, false), is(title, "Shall I go on?"));
+        session.line = "All done.".into();
+        assert_eq!(said(&session, false), is(title, "All done."));
         session.line.clear();
         assert_eq!(said(&session, false), is(title, "~/tides"));
         let title = "Claude Code stopped on Studio Mac";
@@ -1028,6 +1096,65 @@ mod tests {
             said(&session, false).0,
             "The new landing page for the s… finished on Studio Mac"
         );
+    }
+
+    #[test]
+    fn a_finished_turn_says_the_start_of_the_answer_and_its_question_first() {
+        let is = |body: &str, asks| (body.to_owned(), asks);
+        let reply = "## Ready\n\nI built **all three** and put them in [out](/w/out).\n\n\
+            ```sh\nls out\n```\n---\nThe notes are written. May the beta start at noon?\n";
+        let start = "Ready\nI built all three and put them in out.\nls out\nThe notes are written.";
+        let question = "May the beta start at noon?";
+        assert_eq!(said(question, reply), is(&format!("{question}\n{start}"), true));
+        // A module of before says the first words.
+        assert_eq!(said("Ready", reply), is(&format!("{question}\n{start}"), true));
+        assert_eq!(said(question, question), is(question, true));
+        assert_eq!(
+            said("Why? Because.", "Why? Because.\nMore."),
+            is("Why? Because.\nMore.", false)
+        );
+        assert_eq!(said("One", "- One\n- **Two or `three`?**"), is("Two or three?\n- One", true));
+        // The list knows a question also where more is said behind it.
+        for (line, reply, body) in [
+            (
+                "Which one?",
+                "Both work.\n\nWhich one?\n- A\n- B",
+                "Which one?\n- A\n- B\nBoth work.",
+            ),
+            (
+                "Shall I? Else I stop.",
+                "Done. Shall I?  Else\nI stop.",
+                "Shall I? Else\nI stop.\nDone.",
+            ),
+            (
+                "…it now? I wait.",
+                "Done.\nShall I send it now? I wait.",
+                "Shall I send it now? I wait.\nDone.",
+            ),
+        ] {
+            assert_eq!(said(line, reply), is(body, true));
+        }
+        assert_eq!(said("Which one?", "Which one?\n- A\n- B"), is("Which one?\n- A\n- B", true));
+        let news = "What is new?\nThe menu.";
+        assert_eq!(said("What is new?", &format!("## {news}")), is(news, false));
+        assert_eq!(said("Push? Go?", "Two things:\n1. Push?\n2. Go?"), is("Push? Go?", true));
+        assert_eq!(said("Done.", "Done.\nMore.\nDone."), is("Done.\nMore.\nDone.", false));
+        // An answer that isn't the one of this turn, or none.
+        for older in ["", "Hello."] {
+            assert_eq!(said(question, older), is(question, true));
+            assert_eq!(said("All done.", older), is("All done.", false));
+        }
+        // The question is whole also where the list cuts it, and the rest takes what is left.
+        let question = format!("Shall I {}?", "go on and ".repeat(15));
+        let cut = clip(&question, 120);
+        let (body, asks) = said(&cut, &format!("{}\n{question}", "word ".repeat(1000)));
+        assert!(asks && body.starts_with(&format!("{question}\nword ")) && body.ends_with('…'));
+        assert_eq!(body.chars().count(), SAID);
+        assert_eq!(said("word", &"word ".repeat(1000)).0.chars().count(), SAID);
+        // One that is all brackets ends too.
+        for line in ["[", "[a](", "[a]("] {
+            assert!(said("[", &line.repeat(100_000)).0.chars().count() <= SAID);
+        }
     }
 
     #[test]

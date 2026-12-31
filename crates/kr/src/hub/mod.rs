@@ -614,6 +614,13 @@ impl Hub {
         }
     }
 
+    /// The answer that an agent gave last, in Markdown. Empty when there is none.
+    pub fn last_wrote(&self, session: &str) -> String {
+        let state = self.state();
+        let talk = state.sessions.get(session).map(|live| &live.talk);
+        talk.and_then(|talk| talk.last_wrote()).unwrap_or_default().to_owned()
+    }
+
     /// The phones that look at a session now.
     pub fn lookers(&self, session: &str) -> Vec<String> {
         self.state().sessions.get(session).map(|live| live.lookers.clone()).unwrap_or_default()

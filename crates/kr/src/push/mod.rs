@@ -376,7 +376,8 @@ impl<O: Out> Pusher<O> {
         if !matches!(session.state, SessionState::Finished { at: now, .. } if now == at) {
             return;
         }
-        let shown = Arc::new(note::finished(&self.hub.machine(), &session, at, failed));
+        let reply = self.hub.last_wrote(&session.id);
+        let shown = Arc::new(note::finished(&self.hub.machine(), &session, &reply, at, failed));
         let looking = self.hub.lookers(&session.id);
         for phone in self.phones().into_iter().filter(|phone| !looking.contains(phone)) {
             let name = format!("finished-{}", session.id);
