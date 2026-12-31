@@ -166,6 +166,8 @@ pub struct Waiting {
     unsaved: Option<Vec<Done>>,
     /// The last main process was killed while a line was being offered.
     cut_off: bool,
+    /// Lines that were not sent to the program in front as they came. None of them gets one.
+    for_prompt: Vec<String>,
 }
 
 impl Waiting {
@@ -232,6 +234,11 @@ impl Shell {
                 // One that is still being offered came first, so it shows first.
                 self.show_offered(cx);
                 show(cx, &line);
+                if reader.is_none() {
+                    let waits = cx.queued(SHELL_LINES);
+                    self.waiting.for_prompt.retain(|id| waits.contains(id));
+                    self.waiting.for_prompt.push(line.id.clone());
+                }
                 // An answer to a program that doesn't read is no command for the shell.
                 match reader.filter(|_| free) {
                     _ if asked => keep_from(cx, &line.id, ASKED),
@@ -384,7 +391,10 @@ impl Shell {
             // What was sent while this one was offered is for the same reader. What waited before
             // it was left by a program already, and is for the shell.
             let waits = cx.queued(SHELL_LINES);
-            let next = waits.iter().find(|next| next.as_str() > id).cloned();
+            let for_prompt = |id: &String| self.marked && self.waiting.for_prompt.contains(id);
+            let behind = waits.iter().filter(|next| next.as_str() > id && !for_prompt(next));
+            let behind: Vec<String> = behind.cloned().collect();
+            let next = behind.first().cloned();
             if secret {
                 self.hold_waiting(cx);
             } else if !self.marked
@@ -412,7 +422,7 @@ impl Shell {
             } else if offered.reader.for_it() {
                 // The one that asked has gone.
                 let meant = |next: &&String| offered.last.as_ref().is_none_or(|last| *next <= last);
-                for next in waits.iter().filter(|next| next.as_str() > id).filter(meant) {
+                for next in behind.iter().filter(meant) {
                     keep(cx, next);
                 }
             }

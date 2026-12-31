@@ -66,8 +66,8 @@ pub struct Shell {
     first: Option<shells::Shell>,
     /// By now a shell with our lines would have printed a mark.
     overdue: bool,
-    /// It isn't at its first prompt yet, so a line waits for that.
-    begins: bool,
+    /// A line that is typed now waits for the prompt that is still to come.
+    later: bool,
     /// Somebody has begun a line in a shell that only says where its prompts are, and can't put it
     /// aside.
     begun: bool,
@@ -457,8 +457,8 @@ impl Shell {
         self.overdue = true;
     }
 
-    pub fn begins(&mut self, begins: bool) {
-        self.begins = begins;
+    pub fn later(&mut self, later: bool) {
+        self.later = later;
     }
 
     /// It has printed one of our marks.
@@ -650,12 +650,11 @@ impl Shell {
         if self.begun {
             return typing::give_back(cx, line, no(Why::NotNow, typing::IN_THE_WAY));
         }
-        let first = !self.marked && self.begins;
-        if self.run.is_some() || !self.marked && !first {
+        if self.run.is_some() || !self.marked && !self.later {
             return self.type_line(cx, line, b"", None).await;
         }
         match line {
-            Typing { text, files, of: Of::Phone(done), .. } if first || self.is_early() => {
+            Typing { text, files, of: Of::Phone(done), .. } if self.later || self.is_early() => {
                 self.say_later(cx, None, false, &text, &files, done);
             }
             line => self.type_at_prompt(cx, line).await,

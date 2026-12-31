@@ -149,41 +149,138 @@ fn lines_of_the_first_moments_run_once() {
     }
 }
 
+fn wait(what: &str, until: &dyn Fn() -> bool) {
+    let since = Instant::now();
+    while !until() {
+        assert!(since.elapsed() < SOON, "waited too long for {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn file(at: &Path) -> String {
+    std::fs::read_to_string(at).unwrap_or_default()
+}
+
+fn press(machine: &Machine, id: &str, key: &str) {
+    let press = json!({ "do": "press", "keys": [key] });
+    assert_eq!(send(machine, id, &front(machine, id), press), None);
+}
+
 /// The start file asks something and goes on by itself. An answer to that which comes only now is no
-/// command.
+/// command, whether the question had its card by then or not.
 #[test]
 fn an_answer_that_comes_after_the_start_file_is_refused() {
+    for (asks, seconds) in [("Would you like to update? [Y/n]", 5), ("Your name:", 4)] {
+        let mut machine = Machine::start();
+        let asks = format!(
+            "bash -c 'printf \"{asks} \"; touch ~/asked; read -r -t {seconds} told'\ntouch ~/over\n"
+        );
+        start_files(&machine.home, true, &asks, &asks);
+        let folder = machine.home.join("work");
+        let id = start(&machine, &folder);
+        machine.sessions.push(id.clone());
+        wait("the question", &|| machine.home.join("asked").exists());
+        // For as long as a person takes to read it.
+        std::thread::sleep(Duration::from_secs(2));
+        let known = front(&machine, &id);
+        wait("the start file's end", &|| machine.home.join("over").exists());
+        std::thread::sleep(Duration::from_secs(1));
+        let now = front(&machine, &id);
+        // Only zsh puts what its start file runs in front, and only that has a number of its own.
+        if now == known {
+            return;
+        }
+        let refusal = say(&machine, &id, &known, "touch answered");
+        assert!(
+            refusal.as_ref().is_some_and(|why| why.starts_with("The program changed")),
+            "{asks}: {refusal:?}"
+        );
+        assert_eq!(say(&machine, &id, &now, "touch command"), None);
+        wait("the command", &|| folder.join("command").exists());
+        assert!(!folder.join("answered").exists(), "{asks}");
+    }
+}
+
+/// A program of the start file takes the keyboard for good and says no more. What a person sends
+/// then is for that program.
+#[test]
+fn a_program_that_the_start_file_ends_in_gets_the_line() {
     let mut machine = Machine::start();
-    let asks = "bash -c 'printf \"Would you like to update? [Y/n] \"; read -r -t 5 told'\n\
-                printf '' >~/over\n";
-    start_files(&machine.home, true, asks, asks);
+    let ends = "sh -c 'echo ready; stty raw; exec cat >~/got'\n";
+    start_files(&machine.home, true, ends, ends);
+    let id = start(&machine, &machine.home.join("work"));
+    machine.sessions.push(id.clone());
+    let before = front(&machine, &id);
+    wait("the program", &|| machine.home.join("got").exists());
+    // Until it is known that no prompt comes.
+    std::thread::sleep(Duration::from_secs(8));
+    let now = front(&machine, &id);
+    // As above. Without a group of its own it looks as the shell's own editor does, and the person
+    // is told to look.
+    if now == before {
+        return;
+    }
+    assert_eq!(say(&machine, &id, &now, "hello"), None);
+    wait("the line", &|| file(&machine.home.join("got")).starts_with("hello"));
+}
+
+/// Two phones: what one of them sent for the first prompt is not for the program that reads what the
+/// other one says.
+#[test]
+fn a_line_for_the_prompt_goes_to_no_program() {
+    let mut machine = Machine::start();
+    let runs = "echo one\nsleep 1\necho two\ntouch ~/over\n";
+    start_files(&machine.home, true, runs, runs);
     let folder = machine.home.join("work");
     let id = start(&machine, &folder);
     machine.sessions.push(id.clone());
-    let wait = |what: &str, until: &dyn Fn() -> bool| {
-        let since = Instant::now();
-        while !until() {
-            assert!(since.elapsed() < SOON, "waited too long for {what}");
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    };
-    let over = || machine.home.join("over").exists();
-    let asked = || machine.status()["asks"].as_array().is_some_and(|asks| !asks.is_empty());
-    wait("the question", &|| asked() || over());
-    let known = front(&machine, &id);
-    wait("the start file's end", &over);
-    std::thread::sleep(Duration::from_secs(1));
+    let before = front(&machine, &id);
+    wait("the start file's end", &|| machine.home.join("over").exists());
+    std::thread::sleep(Duration::from_millis(500));
     let now = front(&machine, &id);
-    // Only zsh puts what its start file runs in front, and only that has a number of its own.
-    if now == known {
+    // As above. Elsewhere the prompt has the number that the command begins with, and what is sent
+    // with that one is for the command.
+    if now == before {
         return;
     }
-    let refusal = say(&machine, &id, &known, "touch answered");
+    assert_eq!(say(&machine, &id, &now, "cat >got"), None);
+    wait("cat", &|| folder.join("got").exists());
+    assert_eq!(say(&machine, &id, &front(&machine, &id), "data"), None);
+    // On a computer that is busy it may come too late, which is said.
+    let refusal = say(&machine, &id, &before, "touch there");
+    wait("the data", &|| !file(&folder.join("got")).is_empty());
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(file(&folder.join("got")), "data\n", "{refusal:?}");
+    if refusal.is_none() {
+        press(&machine, &id, "ctrl+d");
+        wait("the line at the prompt", &|| folder.join("there").exists());
+    }
+}
+
+/// What was sent to a program comes long after that has ended. A command that began right behind it
+/// doesn't make it one for the shell.
+#[test]
+fn a_line_for_a_program_that_is_long_over_is_refused() {
+    let mut machine = Machine::start();
+    start_files(&machine.home, true, "", "");
+    let folder = machine.home.join("work");
+    let id = start(&machine, &folder);
+    machine.sessions.push(id.clone());
+    let before = front(&machine, &id);
+    assert_eq!(say(&machine, &id, &before, "cat >got"), None);
+    wait("cat", &|| folder.join("got").exists() && front(&machine, &id) != before);
+    let cat = front(&machine, &id);
+    press(&machine, &id, "ctrl+c");
+    wait("the next command", &|| {
+        say(&machine, &id, &front(&machine, &id), "sleep 5; touch over").is_none()
+    });
+    std::thread::sleep(Duration::from_secs(3));
+    let refusal = say(&machine, &id, &cat, "touch late");
     assert!(
         refusal.as_ref().is_some_and(|why| why.starts_with("The program changed")),
         "{refusal:?}"
     );
-    assert_eq!(say(&machine, &id, &now, "touch command"), None);
-    wait("the command", &|| folder.join("command").exists());
-    assert!(!folder.join("answered").exists());
+    wait("its end", &|| folder.join("over").exists());
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!folder.join("late").exists());
 }

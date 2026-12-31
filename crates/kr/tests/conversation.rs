@@ -2983,7 +2983,7 @@ async fn a_line_is_not_typed_behind_what_stands_at_the_prompt() {
 async fn zsh_asks_about_spelling_only_at_the_desk() {
     let mut machine = Machine::start();
     start_files(&machine.home);
-    let (shell, _talk, _watch) = start(&mut machine).await;
+    let (shell, talk, _watch) = start(&mut machine).await;
     shell.prompt().await;
     if shell.name != "zsh" {
         return;
@@ -3003,8 +3003,12 @@ async fn zsh_asks_about_spelling_only_at_the_desk() {
     terminal.type_in(b"ecoh three\r".to_vec());
     let card = shell.carded("zsh: correct 'ecoh' to 'echo' [nyae]?").await;
     assert_eq!(card.keys, ["y", "n", "enter"]);
+    let asked = shell.now().front;
     shell.tap(&card, "y").await;
     assert_eq!(shell.done("echo three").await.output.trim(), "three");
+    // Another answer to that comes only now.
+    let why = shell.refused(&talk, asked, "y", Vec::new()).await;
+    assert!(why.starts_with("The program changed"), "{why}");
 }
 
 /// What a person's own .bashrc sets, on Debian and Ubuntu also what theirs comes with.
