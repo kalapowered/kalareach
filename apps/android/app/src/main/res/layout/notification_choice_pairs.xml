@@ -34,7 +34,9 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:gravity="start|center_vertical"
-            android:maxLines="1"
+            android:maxLines="2"
+            android:paddingTop="0dp"
+            android:paddingBottom="0dp"
             android:textAllCaps="false" />
 
         <Button
@@ -45,7 +47,9 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:gravity="start|center_vertical"
-            android:maxLines="1"
+            android:maxLines="2"
+            android:paddingTop="0dp"
+            android:paddingBottom="0dp"
             android:textAllCaps="false" />
     </LinearLayout>
 
@@ -61,7 +65,9 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:gravity="start|center_vertical"
-            android:maxLines="1"
+            android:maxLines="2"
+            android:paddingTop="0dp"
+            android:paddingBottom="0dp"
             android:textAllCaps="false" />
 
         <Button
@@ -72,7 +78,9 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:gravity="start|center_vertical"
-            android:maxLines="1"
+            android:maxLines="2"
+            android:paddingTop="0dp"
+            android:paddingBottom="0dp"
             android:textAllCaps="false" />
     </LinearLayout>
 </LinearLayout>

@@ -5,6 +5,10 @@
 
 package to.kala.reach.push
 
+import android.graphics.Typeface
+import android.text.SpannableString
+import android.text.style.RelativeSizeSpan
+import android.text.style.StyleSpan
 import android.util.Log
 import android.annotation.SuppressLint
 import android.app.Notification
@@ -32,6 +36,7 @@ import uniffi.kr_core.OpenedNote
 import uniffi.kr_core.Unconfirmed
 import uniffi.kr_core.openNote
 import uniffi.kr_wire.Note
+import uniffi.kr_wire.NoteChoice
 import uniffi.kr_wire.NoteWhat
 
 private const val NEEDS = "needs"
@@ -386,6 +391,7 @@ object Notifications {
             .setContentTitle(note?.title ?: context.getString(R.string.app_name))
             .setContentText(outcome.words)
             .setStyle(NotificationCompat.BigTextStyle().bigText(outcome.words))
+            .setSubText(note?.folder?.ifEmpty { null })
             .setSilent(settled)
             .setAutoCancel(true)
         if (settled) result.setTimeoutAfter(10_000)
@@ -483,6 +489,8 @@ object Notifications {
             .setContentTitle(note.title)
             .setContentText(note.body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(note.body))
+            // Tells two sessions of one agent apart.
+            .setSubText(note.folder.ifEmpty { null })
             .setWhen(note.at.toLong())
             .setShowWhen(true)
             .setCategory(if (what is NoteWhat.Finished) NotificationCompat.CATEGORY_STATUS else NotificationCompat.CATEGORY_MESSAGE)
@@ -550,10 +558,16 @@ object Notifications {
                 // Three buttons are all a notification has; more choices get a row of their own.
                 val spare = if (what.free) 2 else 3
                 val stacked = choices.size > spare
-                val labels = choices.map { it.name } +
+                val names = choices.map { it.name }
+                val labels = names +
                     listOfNotNull(context.getString(R.string.reply).takeIf { what.free && !stacked })
                 // Four only fit two to a row.
-                val pairs = fit.pairs(choices.map { it.name })
+                val pairs = fit.pairs(names)
+                // What the choices mean never costs a button. Here Android would cut it off without a sign.
+                val means = choices.filter { it.detail.isNotEmpty() }
+                val inFull = (listOf(note.body) + means.map { context.getString(R.string.choice_means, it.name, it.detail) })
+                    .joinToString("\n")
+                if (fit.text(inFull, TEXT_LINES)) b.setStyle(NotificationCompat.BigTextStyle().bigText(inFull))
                 if (choices.size > 4 || choices.size == 4 && !pairs || !fit.buttons(labels, stacked) ||
                     !fit.text(note.body, if (stacked) ROW_LINES else TEXT_LINES)
                 ) {
@@ -574,7 +588,7 @@ object Notifications {
                             val choice = choices.getOrNull(i)
                             view.setViewVisibility(slot, if (choice == null) android.view.View.GONE else android.view.View.VISIBLE)
                             if (choice != null) {
-                                view.setTextViewText(slot, choice.name)
+                                view.setTextViewText(slot, if (fit.twoLines) meaning(choice) else choice.name)
                                 view.setOnClickPendingIntent(slot, confirm(context, tap(Tap.CHOICE, choice.id, what.question), note.body))
                             }
                         }
@@ -601,6 +615,15 @@ object Notifications {
             is NoteWhat.Finished, NoteWhat.CodeUsed, is NoteWhat.Removed, is NoteWhat.Over, NoteWhat.Unknown -> {}
         }
         return b
+    }
+
+    /** An answer, and under it in small what it means, which ends in an ellipsis where it is longer. */
+    private fun meaning(choice: NoteChoice): CharSequence {
+        if (choice.detail.isEmpty()) return choice.name
+        return SpannableString("${choice.name}\n${choice.detail}").apply {
+            setSpan(StyleSpan(Typeface.BOLD), 0, choice.name.length, 0)
+            setSpan(RelativeSizeSpan(0.85f), choice.name.length, length, 0)
+        }
     }
 
     private fun confirm(context: Context, tap: Tap, what: String): PendingIntent = PendingIntent.getActivity(

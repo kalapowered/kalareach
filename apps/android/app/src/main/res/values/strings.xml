@@ -305,6 +305,8 @@
     <string name="update_app">Update KalaReach on this phone to connect.</string>
     <string name="used_last">Used last</string>
     <string name="waiting">Waiting</string>
+    <!-- An answer that can be chosen, and what it means. -->
+    <string name="choice_means">%1$s: %2$s</string>
     <string name="waiting_for">Waiting %1$s</string>
     <string name="waiting_line">%1$s · %2$s</string>
     <string name="web_app">Web app</string>

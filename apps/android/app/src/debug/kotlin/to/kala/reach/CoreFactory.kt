@@ -40,19 +40,27 @@ object CoreFactory {
             "notify" -> model.offerNotifications = true
             "note" -> demoNote(
                 context, intent.getStringExtra("text") ?: "Run: npm run migrate -- --env staging",
-                intent.getStringExtra("choices")?.split(","),
+                intent.getStringExtra("choices")?.split(","), intent.getStringExtra("folder").orEmpty(),
+                intent.getBooleanExtra("free", false),
             )
         }
     }
 
-    /** A permission, or a question with [choices], as a machine's push would make it. Its buttons lead nowhere. */
-    private fun demoNote(context: Context, text: String, choices: List<String>?) {
+    /**
+     * A permission, or a question with [choices] ("Friday=All users at once"), as a machine's push would
+     * make it. Its buttons lead nowhere.
+     */
+    private fun demoNote(context: Context, text: String, choices: List<String>?, folder: String, free: Boolean) {
         val title = "Claude Code on Studio Mac"
         val ask = "ask-demo-${System.currentTimeMillis()}"
         val note = Note(
             "studio", "claude", System.currentTimeMillis().toULong(), title, text,
             if (choices == null) NoteWhat.Permission(ask)
-            else NoteWhat.Question(ask, "which", choices.map { NoteChoice(it, it) }, false),
+            else NoteWhat.Question(
+                ask, "which",
+                choices.map { NoteChoice(it, it.substringBefore('='), it.substringAfter('=', "")) }, free,
+            ),
+            folder = folder,
         )
         val id = "demo ${System.currentTimeMillis()}"
         Notifications.shows(context, OpenedNote(note, "Studio Mac"), sealed = id, push = id, loud = true, handed = 0)

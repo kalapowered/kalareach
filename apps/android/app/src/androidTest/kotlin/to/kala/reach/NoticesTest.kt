@@ -8,6 +8,8 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.content.Intent
 import android.os.Build
+import android.widget.FrameLayout
+import android.widget.TextView
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -33,6 +35,7 @@ import to.kala.reach.push.Notifications
 import to.kala.reach.push.Outcome
 import uniffi.kr_core.OpenedNote
 import uniffi.kr_wire.Note
+import uniffi.kr_wire.NoteChoice
 import uniffi.kr_wire.NoteWhat
 
 /** What a push puts up while the app is open, on a made-up computer of the debug build. */
@@ -190,6 +193,45 @@ class NoticesTest {
         done("codex", "done before their eyes")
         finished("claude", "done elsewhere")
         assertNull(shown("done before their eyes"))
+    }
+
+    /** Opened, a question says what each choice means, and its header which folder it is about. */
+    @Test
+    fun aQuestionSaysWhatItsChoicesMeanWhereThatFits() = open {
+        fun asks(title: String, detail: String, free: Boolean = false): Notification {
+            val id = "$title-${System.nanoTime()}"
+            val choices = listOf(NoteChoice("a", "Friday", detail), NoteChoice("b", "Monday"), NoteChoice("c", "Never", "Nobody gets it"))
+            val note = Note(
+                "studio", "claude", System.currentTimeMillis().toULong(), title, "When does it go out?",
+                NoteWhat.Question(id, "when", choices, free), folder = "website",
+            )
+            Notifications.shows(app, OpenedNote(note, "Studio Mac"), sealed = id, push = id, loud = true, handed = 0)
+            until { shown(title) != null }
+            return shown(title)!!
+        }
+        val short = asks("explained", "All users at once")
+        assertEquals("website", short.extras.getCharSequence(Notification.EXTRA_SUB_TEXT).toString())
+        assertEquals("When does it go out?", short.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        assertEquals(
+            "When does it go out?\nFriday: All users at once\nNever: Nobody gets it",
+            short.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString(),
+        )
+        assertEquals(listOf("Friday", "Monday", "Never"), short.actions.map { it.title.toString() })
+
+        val long = asks("too long", "All users at once. ".repeat(20))
+        assertEquals("When does it go out?", long.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
+        assertEquals(3, long.actions.size)
+
+        // With Reply there is no room for lines above the choices, and each says it on its button.
+        fun rows(of: Notification): List<String> {
+            lateinit var rows: List<String>
+            screen.runOnUiThread {
+                val view = of.bigContentView.apply(app, FrameLayout(app))
+                rows = listOf(R.id.c0, R.id.c1, R.id.c2).map { view.findViewById<TextView>(it).text.toString() }
+            }
+            return rows
+        }
+        assertEquals(listOf("Friday\nAll users at once", "Monday", "Never\nNobody gets it"), rows(asks("in rows", "All users at once", free = true)))
     }
 
     /** The app was left with one session open, and another one is done too. */
