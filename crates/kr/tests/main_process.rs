@@ -2437,8 +2437,8 @@ fn an_agent_at_rest_says_what_it_was_asked_last() {
     until("the next one says the same", || is("finished", "Now another"));
 }
 
-/// An agent that ends its turn on a question in plain words waits for an answer, and the list says
-/// what it asks until it has one.
+/// An agent that ends its turn on a question in plain words waits for the person, and the list says
+/// what it asks until they have looked or answered. The report of a helper begins a turn by itself.
 #[test]
 fn an_agent_at_rest_says_what_it_asks() {
     let (claude, main) = StandIn::start("asks", &[asked("u1", "Prepare the beta")]);
@@ -2456,13 +2456,26 @@ fn an_agent_at_rest_says_what_it_asks() {
     let question = "May the beta start at noon?";
     turn("2", "Upload it", &format!("It is uploaded.\n\n{question}"));
     until("it asks", || is("finished", question));
-    call(&claude.home, json!({ "do": "seen", "session": claude.id }), None);
-    until("somebody has looked, and hasn't answered", || is("idle", question));
-    main.stop();
-    let _main = Main::start(&claude.home);
-    until("the next one says the same", || is("idle", question));
+    claude.home.holder_as_window(&claude.id).sender().unwrap().input(1, b"Yes").unwrap();
+    until("somebody has typed at the desk", || is("idle", "Upload it"));
     turn("3", "Yes, at noon", "It starts at noon.");
     until("it has its answer", || is("finished", "Yes, at noon"));
+
+    let question = "Shall I publish it?";
+    turn("4", "Look it over", &format!("All is well.\n\n{question}"));
+    until("it asks again", || is("finished", question));
+    let report = "<task-notification>\n<summary>It has ended</summary>\n</task-notification>";
+    turn("5", report, "The helper has ended.");
+    claude.until_shown("it has said so", "The helper has ended.");
+    until("its question still waits", || is("finished", question));
+    main.stop();
+    let main = Main::start(&claude.home);
+    until("the next one says so too", || is("finished", question));
+    call(&claude.home, json!({ "do": "seen", "session": claude.id }), None);
+    until("somebody has looked", || is("idle", "Look it over"));
+    main.stop();
+    let _main = Main::start(&claude.home);
+    until("the next one knows that", || is("idle", "Look it over"));
 }
 
 /// A question is open and a message waits behind it. Claude Code would run the message after the

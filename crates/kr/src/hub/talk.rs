@@ -2,6 +2,7 @@
 
 //! The conversation of one session: items by id, in order, each with a revision.
 
+use crate::hub::question::Question;
 use crate::hub::shell::SHELL_LINES;
 use kr_wire::{Event, FileRef, Item, What};
 use serde::{Deserialize, Serialize};
@@ -39,6 +40,9 @@ pub struct Talk {
     /// still say that they wait, so they count as sent until it has something newer.
     #[serde(skip)]
     taken: Vec<String>,
+    /// The last question that a turn ended on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<Question>,
 }
 
 /// A message from a phone that waits its turn, or that a stop held back. It is kept with the
@@ -127,7 +131,7 @@ impl Talk {
     /// and couldn't read the old ones back.
     pub fn new(epoch: String) -> Talk {
         let (items, queued) = (Vec::new(), BTreeMap::new());
-        Talk { epoch, rev: 0, place: 0, items, gone: 0, queued, taken: Vec::new() }
+        Talk { epoch, rev: 0, place: 0, items, gone: 0, queued, taken: Vec::new(), question: None }
     }
 
     /// Goes on after the main process restarted. A phone may have revisions and places that were not
@@ -574,13 +578,18 @@ impl Talk {
 
     /// What the agent wrote last, until somebody has written to it.
     pub fn last_wrote(&self) -> Option<&str> {
-        let words = |item: &&Item| {
-            matches!(item.what, What::Wrote { .. } | What::Said { queued: false, held: false, .. })
-        };
-        match &self.items.iter().rev().find(words)?.what {
+        match &self.last_words()?.what {
             What::Wrote { text, .. } => Some(text),
             _ => None,
         }
+    }
+
+    /// The last thing that either of them said.
+    pub fn last_words(&self) -> Option<&Item> {
+        let words = |item: &&Item| {
+            matches!(item.what, What::Wrote { .. } | What::Said { queued: false, held: false, .. })
+        };
+        self.items.iter().rev().find(words)
     }
 
     pub fn item(&self, id: &str) -> Option<&Item> {

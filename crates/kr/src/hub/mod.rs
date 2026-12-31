@@ -25,6 +25,7 @@ mod made;
 mod password;
 mod plugin;
 mod proto;
+mod question;
 mod ran;
 mod row;
 mod run;
@@ -59,7 +60,6 @@ use crate::plugins::apps;
 use crate::shells::aliases::{self, Alias};
 use crate::system;
 use kr_hold::holder::stops;
-use kr_plugin_api::reply;
 use kr_wire::{
     Ask, AskWhat, Call, DetailIs, Event, Got, InstalledApp, Item, Machine, ScreenText, Session,
     SessionKind, SessionState, TermSize, What,
@@ -285,6 +285,7 @@ impl Live {
 
     /// What the phones see follows from what the session does and what it waits for.
     fn refresh(&mut self, asks: &asks::Asks) {
+        self.note_question();
         match asks.waiting(&self.info.id) {
             Some(ask) => {
                 self.hidden = false;
@@ -322,12 +323,10 @@ impl Live {
             (true, _) => self.ran.clone(),
             // What it asks wants an answer. Otherwise what it was asked last tells two agents in one
             // folder apart.
-            (_, true) => self
-                .talk
-                .last_wrote()
-                .and_then(|wrote| reply::Reply::read(wrote).asks())
-                .or_else(|| self.talk.last_said().map(str::to_owned))
-                .unwrap_or_default(),
+            (_, true) => {
+                let said = || self.talk.last_said().map(str::to_owned);
+                self.asks().or_else(said).unwrap_or_default()
+            }
             _ => String::new(),
         };
         if at_rest && self.info.state == SessionState::Idle && self.info.line.is_empty() {
@@ -342,6 +341,11 @@ impl Live {
             self.info.line.clone_from(&self.info.detail);
         }
         bounds::lines(&mut self.info);
+    }
+
+    /// Whether somebody has seen it on a phone since then, or typed in it.
+    fn met_since(&self, at: u64) -> bool {
+        [self.looked, self.phone_typed, self.desk.typed].iter().any(|when| *when > at)
     }
 
     /// Somebody has it in front of them, so what finished has been looked at now.
@@ -546,6 +550,7 @@ impl Hub {
     }
 
     pub fn word(&self, word: Word) {
+        self.update(&word.session, |live| live.says(&word.text, word.at));
         // Without a way to the phones nobody listens.
         let _ = self.words.0.send(word);
     }
@@ -638,9 +643,7 @@ impl Hub {
 
     /// Whether somebody has seen this session on a phone since then, or typed in it.
     pub fn met_since(&self, session: &str, at: u64) -> bool {
-        self.state().sessions.get(session).is_some_and(|live| {
-            [live.looked, live.phone_typed, live.desk.typed].iter().any(|when| *when > at)
-        })
+        self.state().sessions.get(session).is_some_and(|live| live.met_since(at))
     }
 
     /// The phones that look at a session now.
