@@ -79,6 +79,7 @@ final class FakeCore: CoreProtocol, @unchecked Sendable {
         conversation.stopped = { [world] in
             MainActor.assumeIsolated { world.unwatch(machine, session, listener) }
         }
+        conversation.earlier = { [world] in await world.older(machine, session) }
         conversation.again = { [world] in MainActor.assumeIsolated { world.sayAgain(machine, session) } }
         return conversation
     }
@@ -242,7 +243,8 @@ private final class FakeWatch: Watch, @unchecked Sendable {
 }
 
 private final class FakeConversation: Conversation, @unchecked Sendable {
-    override func older() async {}
+    var earlier: @Sendable () async -> Void = {}
+    override func older() async { await earlier() }
     override func output(item: String) async throws -> String {
         (1...400).map { "line \($0) of the whole output" }.joined(separator: "\n")
     }

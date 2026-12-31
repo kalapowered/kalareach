@@ -294,9 +294,26 @@ final class FakeWorld {
             guard let now = self.session(machine, session), let c = card(machine) else { return }
             listener.session(session: now)
             listener.link(link: cards[c].link)
-            listener.items(items: items[key] ?? [], fresh: true, older: false)
+            let all = items[key] ?? []
+            // A phone has the last rows of a long conversation, and the computer the rest.
+            let here = scenario == "long-way" ? all.suffix(100) : all[...]
+            first[key] = here.first?.place
+            listener.items(items: Array(here), fresh: true, older: here.count < all.count)
             if now.app == "nano" { listener.screen(screen: screen) }
         }
+    }
+
+    /// The first row that the phone has of a conversation.
+    private var first: [String: UInt64] = [:]
+
+    func older(_ machine: String, _ session: String) async {
+        let key = "\(machine)/\(session)"
+        let before = (items[key] ?? []).filter { $0.place < first[key] ?? 0 }
+        // Late, when the finger is off: a page that they move shows it.
+        try? await Task.sleep(for: .seconds(2))
+        guard let page = before.suffix(60).first else { return }
+        first[key] = page.place
+        conversations[key]?.items(items: before.suffix(60), fresh: false, older: before.count > 60)
     }
 
     private func add(_ machine: String, _ session: String, _ what: What) {

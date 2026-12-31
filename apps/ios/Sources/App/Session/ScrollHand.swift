@@ -22,6 +22,9 @@ final class ScrollHand {
     /// A row is about to open. Said before it grows: what follows the end would take it from under the finger.
     func opens() { probe?.up() }
 
+    /// The page became this much longer above what is read. Said to the property: a glide goes on.
+    func goesOn(by more: CGFloat) { scroll?.contentOffset.y += more }
+
     /// To the end after the page became shorter: SwiftUI would go to where the end was, and show nothing there.
     func toEnd() {
         guard let scroll else { return }

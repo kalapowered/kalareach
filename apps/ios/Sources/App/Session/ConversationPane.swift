@@ -435,6 +435,11 @@ private struct ItemList: View {
         }
         .onScrollGeometryChange(for: ScrollGeometry.self) { @Sendable scroll in scroll } action: { old, new in
             hand.length = new.contentSize.height
+            // Rows came in above somebody who reads there. SwiftUI's anchor only holds a page that is at its end.
+            let grown = new.contentSize.height - old.contentSize.height
+            if revealing, !following, grown > 0, new.below - old.below > grown / 2 {
+                return hand.goesOn(by: grown)
+            }
             let resized = new.contentInsets != old.contentInsets || new.containerSize != old.containerSize
             if resized { hand.resized = .now }
             // The page went up, no finger or glide moves it and nothing else changed: VoiceOver, the status
