@@ -2284,8 +2284,10 @@ impl Task {
                 false => !asked.unsure || modes.is_some_and(|now| now.lines),
             }
         };
+        // Windows doesn't say how a password is read, and fish reads it in its line editor.
+        let secret = (cfg!(windows) || edits) && asks_secret(&line);
         if self.asker().await.is_some()
-            || cfg!(windows) && self.asks_out_of_sight()
+            || secret
             || waits::asked_on(&self.view, &self.tty).is_some_and(question)
         {
             self.plain = None;

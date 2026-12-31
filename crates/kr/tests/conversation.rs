@@ -3381,6 +3381,58 @@ async fn a_program_waits_for_what_the_start_file_asks() {
     assert_eq!(answers, ["y", "", "correct horse"]);
 }
 
+/// The start file asks for a password as it goes on, which fish reads as it reads its prompt. What
+/// the session is started with is no answer, and starts by itself behind it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_starts_behind_a_password_of_the_start_file() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let asks = "Password for the key: ";
+    let sh = format!(
+        "echo hello; sleep 1.2; printf '{asks}'; stty -echo; read told; stty echo\n\
+         echo \"$told\" >~/told; echo; sleep 0.5\n"
+    );
+    let fish =
+        format!("echo hello; sleep 1.2; read -s -P '{asks}' told; echo $told >~/told; sleep 0.5\n");
+    for (file, asks) in [(".zshrc", &sh), (".bashrc", &sh), (".config/fish/config.fish", &fish)] {
+        let file = machine.home.join(file);
+        let rest = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, asks.to_owned() + &rest).unwrap();
+    }
+    let (shell, _talk, _watch) = start_app(&mut machine, Some("python")).await;
+    shell.shows(asks.trim_end()).await;
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    let told = || std::fs::read_to_string(machine.home.join("told")).unwrap_or_default();
+    assert_eq!(told(), "");
+    let terminal = shell.terminal();
+    terminal.type_in(b"open sesame\r".to_vec());
+    wait("the answer", || (!told().is_empty()).then_some(())).await;
+    assert_eq!(told(), "open sesame\n");
+    shell.shows(">>>").await;
+}
+
+/// Some themes draw the prompt in a way that keeps our lines from telling of it. What the session is
+/// started with starts all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_starts_at_a_prompt_that_nothing_tells_of() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    for (file, more) in [
+        (".zshrc", "precmd_functions=()\n"),
+        (".bashrc", "PROMPT_COMMAND=true\ntrap true DEBUG\n"),
+        (
+            ".config/fish/config.fish",
+            "functions -e (functions -a | string match '__kr_*')\nfunction fish_prompt; echo 'me> '; end\n",
+        ),
+    ] {
+        let file = machine.home.join(file);
+        let rest = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, rest + more).unwrap();
+    }
+    let (shell, _talk, _watch) = start_app(&mut machine, Some("python")).await;
+    shell.shows(">>>").await;
+}
+
 /// A start file hangs. Whoever stops it doesn't mean what the phone starts there to run then: neither
 /// while that waits, nor once it is typed and nothing has read it, nor where the Stop is for a
 /// program that has just ended.
