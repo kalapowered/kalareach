@@ -49,7 +49,9 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -106,6 +108,9 @@ fun NewSessionSheet(model: AppModel, request: NewSession) {
     // What the machine no longer has counts as a plain terminal, in the list and in what is asked for.
     val chosen = card?.apps?.firstOrNull { it.id == app }
 
+    // What was said of the last try is about what was chosen then.
+    LaunchedEffect(machine, app, folder) { model.notStarted = null }
+
     val haptics = LocalHapticFeedback.current
     // A phone held sideways has little height: there only the button stays put.
     val short = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() } < 480.dp
@@ -155,6 +160,14 @@ fun NewSessionSheet(model: AppModel, request: NewSession) {
             if (card != null && id != null) {
                 // The window choice and the button stay in view, however long the list above is.
                 if (!short) windowChoice()
+                model.notStarted?.let {
+                    Text(
+                        it,
+                        Modifier.padding(horizontal = Space.page).padding(top = Space.xs)
+                            .semantics { liveRegion = LiveRegionMode.Assertive },
+                        style = Type.secondary, color = p.danger,
+                    )
+                }
                 KalaButton(
                     chosen?.let { stringResource(R.string.start_named, it.name) } ?: stringResource(R.string.new_terminal),
                     {

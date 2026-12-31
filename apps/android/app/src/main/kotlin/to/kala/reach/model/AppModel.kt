@@ -629,9 +629,13 @@ class AppModel(
     var starting by mutableStateOf<String?>(null)
         private set
 
+    /** Why nothing was started, said in the sheet that asked for it: it stays open, with what is in it. */
+    var notStarted by mutableStateOf<String?>(null)
+
     fun startSession(machine: String, app: String?, folder: String?) {
         if (starting != null) return
         starting = machine
+        notStarted = null
         // The sheet that asked, if one did. What comes of this moves nobody who has gone on since.
         val asked = newSession
         val card = card(machine)
@@ -654,8 +658,7 @@ class AppModel(
                     go(Go.Open(SessionRef(machine, session)))
                 }
             } catch (e: Trouble) {
-                problem = words(e)
-                if (newSession === asked) newSession = null
+                if (asked != null && newSession === asked) notStarted = words(e) else problem = words(e)
             } finally {
                 starting = null
             }
