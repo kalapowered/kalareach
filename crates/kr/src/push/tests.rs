@@ -316,6 +316,79 @@ async fn a_phone_that_wants_no_word_of_a_finished_turn_still_hears_what_asks() {
     assert_eq!(rung, [pass_of("p1").pass, pass_of("p2").pass]);
 }
 
+/// An agent in the middle of its turn says this.
+fn says(test: &Test, text: &str) {
+    let app_name = "Claude Code".into();
+    test.pusher.hub.word(Word { session: "s1".into(), app_name, text: text.into(), at: now() });
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_agents_word_reaches_the_phones_while_it_works() {
+    let mut test = Test::new(&["p1"]).await;
+    let works = session(SessionKind::Agent, SessionState::Working { since: now() });
+    test.pusher.hub.typed_at_desk(works, now() - 60_000);
+    says(&test, &format!("The build is ready.\n{}", "Look at it. ".repeat(40)));
+    let push = test.next().await;
+    assert_eq!(push.note.title, "Claude Code on Studio Mac");
+    assert_eq!((push.note.what, push.note.session.as_str()), (NoteWhat::Finished, "s1"));
+    assert!(push.note.body.starts_with("The build is ready.\nLook at it."));
+    assert_eq!(push.note.body.chars().count(), 300);
+    assert!(push.loud);
+    test.quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_word_right_after_a_start_rings_only_where_nobody_comes_back_to_it() {
+    let mut test = Test::with(&["p1", "p2"], None).await;
+    typed_ago(&test, Duration::from_secs(600));
+    says(&test, "one");
+    sleep(Duration::from_secs(3)).await;
+    let _looking = test.pusher.hub.looking("s1", "p1");
+    assert_eq!(test.next().await.pass, pass_of("p2").pass);
+    test.quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn of_many_words_the_last_one_rings_once_in_ten_seconds() {
+    let mut test = Test::new(&["p1"]).await;
+    let began = Instant::now();
+    let mut rang = Vec::new();
+    for text in ["one", "two", "three"] {
+        says(&test, text);
+        sleep(Duration::from_secs(2)).await;
+    }
+    // Nothing follows the third, and it rings all the same.
+    for _ in 0..2 {
+        rang.push((test.next().await.note.body, began.elapsed().as_secs()));
+    }
+    assert_eq!(rang[0].0, "one");
+    assert_eq!(rang[1], ("three".to_owned(), 10));
+    test.quiet().await;
+    says(&test, "four");
+    let asked = Instant::now();
+    assert_eq!(test.next().await.note.body, "four");
+    assert!(asked.elapsed() < Duration::from_secs(1), "the last one was long ago");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_word_does_not_ring_while_somebody_types_at_the_desk() {
+    let mut test = Test::new(&["p1"]).await;
+    typed_ago(&test, Duration::from_secs(5));
+    says(&test, "one");
+    sleep(Duration::from_secs(3)).await;
+    // The clock of the computer goes on while the test's stands still.
+    let info = session(SessionKind::Agent, SessionState::Idle);
+    test.pusher.hub.typed_at_desk(info, now() + 1);
+    std::thread::sleep(Duration::from_millis(5));
+    test.quiet().await;
+    // They have left since.
+    typed_ago(&test, Duration::from_secs(5));
+    says(&test, "two");
+    let said = Instant::now();
+    assert_eq!(test.next().await.note.body, "two");
+    assert_eq!(said.elapsed().as_secs(), 10);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_phone_that_gives_its_pass_while_the_ask_is_open_hears_of_it() {
     let mut test = Test::new(&[]).await;

@@ -82,6 +82,7 @@ pub enum Who {
 pub struct Hub {
     state: Mutex<State>,
     changes: broadcast::Sender<Event>,
+    words: broadcast::Sender<Word>,
     /// The connection to the phones, once it is there.
     link: OnceLock<Link>,
     /// Why there will be none, if starting it failed.
@@ -102,6 +103,15 @@ pub struct Hub {
     taker: Mutex<Option<&'static Location<'static>>>,
     /// When this main process started, which on a Mac is when somebody logs in.
     since: Instant,
+}
+
+/// What a program has to say to the person, wherever they are, and needs no answer to.
+#[derive(Clone)]
+pub struct Word {
+    pub session: String,
+    pub app_name: String,
+    pub text: String,
+    pub at: u64,
 }
 
 struct State {
@@ -412,6 +422,7 @@ impl Drop for Looking {
 impl Hub {
     pub fn new(machine: Machine) -> Arc<Hub> {
         let (changes, _) = broadcast::channel(1024);
+        let (words, _) = broadcast::channel(64);
         let state = State {
             machine,
             apps: Vec::new(),
@@ -433,6 +444,7 @@ impl Hub {
         Arc::new(Hub {
             state: Mutex::new(state),
             changes,
+            words,
             link: OnceLock::new(),
             no_link: OnceLock::new(),
             list: Notify::new(),
@@ -491,6 +503,16 @@ impl Hub {
             apps: offered(&state.apps),
         };
         (now, self.changes.subscribe())
+    }
+
+    /// What programs have to say from now on.
+    pub fn words(&self) -> broadcast::Receiver<Word> {
+        self.words.subscribe()
+    }
+
+    pub fn word(&self, word: Word) {
+        // Without a way to the phones nobody listens.
+        let _ = self.words.send(word);
     }
 
     /// The conversation of a session after a revision. New items come through [`Hub::watch`].

@@ -414,7 +414,7 @@ impl Cx {
 
     /// What happens to a message now is so for the next main process too, however soon that comes.
     /// Else it could go out after a Stop, or come back after it was deleted.
-    fn saves_soon(&self) {
+    pub fn saves_soon(&self) {
         self.hub.live(&self.session, |live| live.soon = true);
     }
 

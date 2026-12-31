@@ -7,10 +7,10 @@
 use super::front::in_another_terminal;
 use super::typing::Job;
 use super::{Follower, process, talk};
-use crate::hub::Mail;
 use crate::hub::made;
 use crate::hub::session::now;
 use crate::hub::web_apps::links;
+use crate::hub::{Mail, Word, within};
 use crate::shells::{self, Shell};
 use crate::system;
 use kr_engine::Asked;
@@ -24,6 +24,8 @@ use tokio::time::timeout;
 
 /// The most that a plugin may save.
 const SAVED: usize = 1024 * 1024;
+/// Older words of a program's are no news: they come out of a log that was read late.
+const NEWS: Duration = Duration::from_secs(600);
 /// How long the files of one turn may be looked for.
 const LOOKS: Duration = Duration::from_secs(5);
 
@@ -49,6 +51,10 @@ pub fn want(follower: &Arc<Follower>, asked: Asked, want: Want, tail: Vec<u8>) {
         }
         Want::Show(show) => {
             follower.wants_shown(show);
+            asked.done();
+        }
+        Want::Notify { item, text, at } => {
+            follower.notifies(item, text, at);
             asked.done();
         }
         Want::Did { person, how } => {
@@ -148,6 +154,22 @@ impl Follower {
             *ask = self.phones_ask(ask);
         }
         self.cx.put_at(item, what, at.unwrap_or_else(now));
+    }
+
+    fn notifies(&self, item: Option<String>, text: String, at: Option<u64>) {
+        if let Some(item) = item {
+            // A log that is read again says it once more.
+            if self.cx.has(&item) {
+                return;
+            }
+            // Else it could ring twice, when this process ends before the item is kept.
+            self.cx.saves_soon();
+            self.put(item, What::Wrote { text: text.clone(), writing: false }, at);
+        }
+        if at.is_none_or(|at| within(NEWS, at)) {
+            let (session, app_name) = (self.cx.session.clone(), self.module().name().to_owned());
+            self.cx.hub.word(Word { session, app_name, text, at: now() });
+        }
     }
 
     /// The shell that the program was started by.

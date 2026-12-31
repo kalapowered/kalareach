@@ -10,7 +10,7 @@ use crate::{really, stand_in, system};
 use kr_engine::{Asked, Down, Instance, Level, May};
 use kr_plugin_api::manifest::Where;
 use kr_plugin_api::talk::SessionState;
-use kr_plugin_api::{Event, On, Program, Role, Start, Want};
+use kr_plugin_api::{Event, NOTIFY, On, Program, Role, Start, Want};
 use kr_wire::What;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -222,7 +222,7 @@ impl Follower {
             Start {
                 host: module::host(&self.module().id, configs(self)),
                 role: Role::Program(program),
-                can: Vec::new(),
+                can: vec![NOTIFY.to_owned()],
             },
             blob,
         )

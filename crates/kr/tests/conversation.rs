@@ -215,6 +215,7 @@ with open("got.txt", "a") as got:
 
 struct Shell {
     core: Arc<Core>,
+    keys: Arc<Keychain>,
     phone: Arc<Phone>,
     machine: String,
     session: String,
@@ -562,7 +563,8 @@ async fn start_app(
         system: "iOS 27.2".into(),
         version: "0.1.0 (1)".into(),
     };
-    let core = Core::new(setup, Arc::new(Keychain::default())).expect("a core");
+    let keys = Arc::new(Keychain::default());
+    let core = Core::new(setup, keys.clone()).expect("a core");
     let phone = Arc::new(Phone::default());
     let watch = core.watch_machines(phone.clone());
     core.active(true);
@@ -579,7 +581,7 @@ async fn start_app(
     let talk = core.watch_conversation(id.clone(), session.clone(), phone.clone());
     let name = kr_hold::user().expect("an account").shell;
     let name = name.file_name().unwrap().to_string_lossy().into_owned();
-    let shell = Shell { core, phone, machine: id, session, name };
+    let shell = Shell { core, keys, phone, machine: id, session, name };
     let knows = |now: &Session| !now.commands.is_empty();
     wait("the shell", || {
         shell.phone.session.lock().unwrap().as_ref().filter(|s| knows(s)).map(drop)

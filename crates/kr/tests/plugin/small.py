@@ -14,10 +14,10 @@ said = 0
 servers = []
 
 
-def write(text):
+def write(text, by="small"):
     global said
     said += 1
-    line = {"id": f"small-{os.getpid()}-{said}", "text": text, "by": "small"}
+    line = {"id": f"small-{os.getpid()}-{said}", "text": text, "by": by}
     with open(home + "/book.jsonl", "a") as book:
         book.write(json.dumps(line) + "\n")
 
@@ -92,6 +92,13 @@ def works(words):
         wait_for("next")
         show("Pay now?\r\n  yes\r\n  no")
         write("paid" if select.select([0], [], [], 1)[0] else "chose once")
+    elif words == "news":
+        write("The tea is ready", by="news")
+    elif words == "news later":
+        wait_for("away")
+        write("The tea is cold", by="news")
+        wait_for("gone")
+        write("The tea is gone", by="reply")
     elif words == "nap":
         show("Nap")
         wait_for("wake")

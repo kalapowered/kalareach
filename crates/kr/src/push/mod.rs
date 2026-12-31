@@ -13,7 +13,7 @@ mod send;
 #[cfg(test)]
 mod tests;
 
-use crate::hub::{Hub, Now, now, within};
+use crate::hub::{Hub, Now, Word, now, within};
 use crate::link::Tell;
 use crate::paths;
 use kr_net::IntroError;
@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::oneshot;
-use tokio::task::JoinSet;
+use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Instant, sleep, sleep_until};
 
 /// Somebody who typed at the machine within this long may answer there.
@@ -41,6 +41,8 @@ const WATCHING: Duration = Duration::from_secs(120);
 const OPENED: Duration = Duration::from_secs(5);
 /// An agent's turn that took longer than this is worth a push when it ends, even then.
 const LONG_TURN: Duration = Duration::from_secs(30);
+/// Of the words that an agent has for the person, at most one rings in this time: the last.
+const BETWEEN: Duration = Duration::from_secs(10);
 /// While an ask is open: who has stopped looking, or has only now given a pass.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 /// How many rung phones the record keeps.
@@ -60,16 +62,20 @@ const DAY: u64 = 24 * 60 * 60;
 /// trying while our server can't be reached.
 #[derive(Clone, Copy)]
 struct Kind {
+    /// No use any more once the agent has gone on.
+    until_next: bool,
     loud: bool,
     ttl: u64,
     tries: Duration,
 }
 
 /// Tried for as long as the ask is open: the task is stopped when it ends.
-const ASK: Kind = Kind { loud: true, ttl: DAY, tries: Duration::from_secs(30 * DAY) };
-const OVER: Kind = Kind { loud: false, ttl: DAY, tries: Duration::from_secs(120) };
-const FINISHED: Kind = Kind { loud: true, ttl: DAY, tries: Duration::from_secs(600) };
-const PAIRED: Kind = Kind { loud: true, ttl: 7 * DAY, tries: Duration::from_secs(3600) };
+const ASK: Kind =
+    Kind { loud: true, ttl: DAY, tries: Duration::from_secs(30 * DAY), until_next: false };
+const OVER: Kind = Kind { loud: false, tries: Duration::from_secs(120), ..ASK };
+const WORD: Kind = Kind { tries: Duration::from_secs(600), ..ASK };
+const FINISHED: Kind = Kind { until_next: true, ..WORD };
+const PAIRED: Kind = Kind { ttl: 7 * DAY, tries: Duration::from_secs(3600), ..ASK };
 
 /// Watches the hub and pushes to the phones that don't look.
 pub async fn run(hub: Arc<Hub>) {
@@ -81,6 +87,7 @@ pub async fn run(hub: Arc<Hub>) {
 
 async fn watch<O: Out>(pusher: Arc<Pusher<O>>, mut tells: broadcast::Receiver<Tell>) {
     let mut seen = Seen::default();
+    let mut words = pusher.hub.words();
     let (now, mut changes) = pusher.hub.watch();
     pusher.catch_up(&mut seen, now);
     let mut pairing = true;
@@ -100,6 +107,8 @@ async fn watch<O: Out>(pusher: Arc<Pusher<O>>, mut tells: broadcast::Receiver<Te
                 }
                 Err(RecvError::Closed) => return,
             },
+            // Whoever falls behind loses the oldest ones, which would make room for the last anyway.
+            Ok(word) = words.recv() => pusher.word(&mut seen, word),
             told = tells.recv(), if pairing => match told {
                 Ok(Tell::Paired { phone, name }) => {
                     tokio::spawn(pusher.clone().paired(phone, name));
@@ -120,6 +129,8 @@ struct Seen {
     open: HashMap<String, oneshot::Sender<()>>,
     /// Since when each session's turn runs.
     working: HashMap<String, u64>,
+    /// When each session's last word rings or rang, and the task that waits for that.
+    words: HashMap<String, (Instant, AbortHandle)>,
 }
 
 struct Pusher<O> {
@@ -162,6 +173,7 @@ impl<O: Out> Pusher<O> {
             Event::Session { session } => self.changed(seen, session),
             Event::Ended { session } => {
                 seen.working.remove(&session);
+                seen.words.remove(&session);
             }
             _ => {}
         }
@@ -357,6 +369,38 @@ impl<O: Out> Pusher<O> {
         }
     }
 
+    /// The agent has something to say, whether it goes on or not.
+    fn word(self: &Arc<Self>, seen: &mut Seen, word: Word) {
+        let now = Instant::now();
+        let mut rings = if self.at_desk(&word.session) { now + DESK_WAIT } else { now };
+        rings = rings.max(self.rings_from);
+        if let Some((last, task)) = seen.words.remove(&word.session) {
+            // One that still waits makes room for this one.
+            task.abort();
+            rings = rings.max(if last > now { last } else { last + BETWEEN });
+        }
+        let session = word.session.clone();
+        let task = tokio::spawn(self.clone().tell(word, rings));
+        seen.words.insert(session, (rings, task.abort_handle()));
+    }
+
+    async fn tell(self: Arc<Self>, word: Word, rings: Instant) {
+        sleep_until(rings).await;
+        let session = &word.session;
+        // Somebody typed there since, and has the words in front of them.
+        if self.at_desk(session) && self.hub.desk(session).is_some_and(|desk| desk.typed > word.at)
+        {
+            return;
+        }
+        let shown = Arc::new(note::word(&self.hub.machine(), &word));
+        let looking = self.hub.lookers(session);
+        for phone in self.phones().into_iter().filter(|phone| !looking.contains(phone)) {
+            // Each stays on the phone until it is read.
+            let name = format!("word-{session}-{}", word.at);
+            tokio::spawn(self.clone().deliver(phone, shown.clone(), name, WORD));
+        }
+    }
+
     /// Tells the phones that were paired before about the new one.
     async fn paired(self: Arc<Self>, new: String, name: String) {
         let shown = Arc::new(note::paired(&self.hub.machine(), &new, &name, now()));
@@ -388,12 +432,13 @@ impl<O: Out> Pusher<O> {
     }
 
     /// Somebody looked at the finished session, or the agent went on.
-    fn superseded(&self, note: &Note) -> bool {
+    fn superseded(&self, note: &Note, kind: Kind) -> bool {
         note.what == NoteWhat::Finished
             && (self.hub.has_ended(&note.session)
-                || self.hub.session(&note.session).is_some_and(|session| {
-                    !matches!(session.state, SessionState::Finished { at, .. } if at == note.at)
-                }))
+                || kind.until_next
+                    && self.hub.session(&note.session).is_some_and(|session| {
+                        !matches!(session.state, SessionState::Finished { at, .. } if at == note.at)
+                    }))
     }
 
     /// Hands one note for one phone to our server, again and again if that fails. `name` is what
@@ -419,7 +464,7 @@ impl<O: Out> Pusher<O> {
             if kind.loud && self.hub.lookers(&note.session).contains(&phone) {
                 return (phone, Done::No);
             }
-            if self.superseded(&note) {
+            if self.superseded(&note, kind) {
                 return (phone, Done::Yes);
             }
             let mut out = Note::clone(&note);

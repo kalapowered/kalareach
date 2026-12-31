@@ -2,7 +2,7 @@
 
 //! Two relays and a pairing server on this computer, for tests. A relay is the released
 //! `iroh-relay` without TLS. The server does what ours does for pairing, for a phone's passes and
-//! for accounts, signatures included.
+//! for accounts, signatures included. It keeps the notifications that it should pass on.
 
 mod accounts;
 
@@ -64,6 +64,12 @@ pub fn too_many(label: &str) {
 fn busy() -> MutexGuard<'static, HashSet<String>> {
     static BUSY: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
     BUSY.lock().expect("no test holds this across a panic")
+}
+
+/// The sealed notes of all pushes so far, of every machine of this process.
+pub fn pushed() -> MutexGuard<'static, Vec<String>> {
+    static PUSHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    PUSHED.lock().expect("no test holds this across a panic")
 }
 
 /// Takes the first relay away, for good.
@@ -205,7 +211,8 @@ fn handle(request: &Request, entries: &Entries) -> (&'static str, String) {
     ("200 OK", "{}".into())
 }
 
-/// A phone's registration and the passes that it gets for its machines.
+/// A phone's registration and the passes that it gets for its machines. A push is signed by the
+/// machine that the pass is for.
 fn pass(
     request: &Request,
     now: u64,
@@ -229,6 +236,10 @@ fn pass(
         ("POST", "/api/v1/passes") => {
             passes.insert((phone, machine.clone()));
             ("200 OK", serde_json::json!({ "pass": format!("pass-{machine}") }).to_string())
+        }
+        ("POST", "/api/v1/push") if body["pass"] == format!("pass-{phone}") => {
+            pushed().push(body["note"].as_str().unwrap_or_default().to_owned());
+            ("200 OK", "{}".into())
         }
         ("DELETE", "/api/v1/passes") => {
             passes.remove(&(phone, machine));

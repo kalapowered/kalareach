@@ -3,6 +3,7 @@
 //! The words of a notification and what its buttons do.
 
 use crate::change::{self, Line};
+use crate::hub::Word;
 use data_encoding::BASE64;
 use flate2::{Compression, write::DeflateEncoder};
 use kr_net::{hidden, hides};
@@ -18,6 +19,8 @@ const TITLE: usize = 100;
 /// stands before the computer's name.
 const SUBJECT: usize = 31;
 const BODY: usize = 600;
+/// Of what an agent says by itself. All of it stands in the conversation.
+const WORDS: usize = 300;
 const CHOICE: usize = 40;
 const CUT: &str = "Only the start is shown";
 /// Where all of it is in the notification, and a phone with little room may still cut it.
@@ -456,6 +459,23 @@ pub fn finished(machine: &Machine, session: &Session, at: u64, failed: bool) -> 
         at,
         title: format!("{} {how} on {}", clip(&session.title, SUBJECT), machine.name),
         body,
+        what: NoteWhat::Finished,
+        sent: 0,
+        open: None,
+        cut_ok: false,
+        whole: None,
+    }
+}
+
+/// Words that an agent has for the person.
+pub fn word(machine: &Machine, word: &Word) -> Note {
+    Note {
+        machine: machine.id.clone(),
+        session: word.session.clone(),
+        at: word.at,
+        title: clip(&format!("{} on {}", word.app_name, machine.name), TITLE),
+        body: clip(&each_line(&word.text), WORDS),
+        // Every app shows it, with no button and nothing to answer.
         what: NoteWhat::Finished,
         sent: 0,
         open: None,

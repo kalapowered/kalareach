@@ -124,6 +124,11 @@ fn read(cx: &Cx, batch: &Batch) {
         let text = text.to_owned();
         if line["by"] == "work" {
             cx.state(SessionState::Working { since: now() });
+        } else if line["by"] == "news" {
+            cx.notify(id, text, None);
+        } else if line["by"] == "reply" {
+            cx.put(id, What::Wrote { text: text.clone(), writing: false });
+            cx.notify_only(text, now());
         } else if line["by"] == "small" {
             cx.put(id, What::Wrote { text, writing: false });
             cx.state(SessionState::Finished { at: now(), failed: false });

@@ -176,7 +176,8 @@ async fn names_as_people_have_them() {
     let phone = Arc::new(Phone::default());
     let (core, id) = (shell.core.clone(), shell.machine.clone());
     let _talk = core.watch_conversation(id.clone(), back.clone(), phone.clone());
-    let again = Shell { core, phone, machine: id, session: back, name: shell.name.clone() };
+    let (keys, name) = (shell.keys.clone(), shell.name.clone());
+    let again = Shell { core, keys, phone, machine: id, session: back, name };
     wait("the shell", || again.phone.session.lock().unwrap().as_ref().map(drop)).await;
     again.prompt().await;
     assert_eq!(again.run("pwd").await.output.trim(), at);
