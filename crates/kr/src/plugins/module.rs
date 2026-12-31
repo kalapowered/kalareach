@@ -485,7 +485,7 @@ pub fn host(id: &str, config: BTreeMap<String, String>) -> api::Host {
         os: super::here(),
         version: kr_hold::VERSION.to_owned(),
         root: text(&paths::root()),
-        program: std::env::current_exe().map(|path| text(&path)).unwrap_or_default(),
+        program: text(&paths::this_kr()),
         home: text(&paths::home()),
         uploads: text(&files_folder()),
         own: text(&files(id)),
