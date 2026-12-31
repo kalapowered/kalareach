@@ -19,6 +19,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
@@ -74,6 +75,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -86,6 +88,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import to.kala.reach.R
 import to.kala.reach.design.ButtonKind
 import to.kala.reach.design.CodeBlock
@@ -473,7 +476,7 @@ private fun Failure(answering: Answering?) {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ColumnScope.Questions(
+private fun Questions(
     model: AppModel, open: OpenAsk, questions: List<Question>, compact: Boolean, head: @Composable () -> Unit,
 ) {
     val work = remember(open.id) { model.work(open) }
@@ -496,109 +499,143 @@ private fun ColumnScope.Questions(
     // On its way or there: it stands as it was sent.
     val sent = answering?.state == Answering.State.Sending || answering?.state == Answering.State.Done
     val scope = rememberCoroutineScope()
-    Column(
-        Modifier.weight(1f, fill = false)
-            .heightIn(max = if (compact) 340.dp else 520.dp)
-            .onFocusChanged { inField = it.hasFocus }
-            // The line that is being written is the last in view, and has to be clear.
-            .fadeBottom(down.canScrollForward && !typing)
-            .verticalScroll(down),
-    ) {
-        head()
-        if (bare) Spacer(Modifier.height(Space.s))
-        for (q in questions) {
-            // A single question is already the headline of the sheet, and of the card if it is short.
-            if (questions.size > 1 || compact && !headline(q.text)) {
-                Text(
-                    q.text,
-                    Modifier.onPlaced { starts[q.id] = it.positionInParent().y.roundToInt() }
-                        .padding(top = Space.xs, bottom = Space.xxs).semantics { heading() },
-                    style = if (compact) Type.bodyStrong else Type.title,
-                )
-            }
-            for (choice in q.choices) {
-                val on = choice.id in picked[q.id].orEmpty()
-                val row = if (q.many) {
-                    Modifier.toggleable(on, enabled = !sent, role = Role.Checkbox) {
-                        picked[q.id] = if (it) picked[q.id].orEmpty() + choice.id else picked[q.id].orEmpty() - choice.id
+    AboveOrBeside {
+        Column(
+            Modifier.heightIn(max = if (compact) 340.dp else 520.dp)
+                .onFocusChanged { inField = it.hasFocus }
+                // The line that is being written is the last in view, and has to be clear.
+                .fadeBottom(down.canScrollForward && !typing)
+                .verticalScroll(down),
+        ) {
+            head()
+            if (bare) Spacer(Modifier.height(Space.s))
+            for (q in questions) {
+                // A single question is already the headline of the sheet, and of the card if it is short.
+                if (questions.size > 1 || compact && !headline(q.text)) {
+                    Text(
+                        q.text,
+                        Modifier.onPlaced { starts[q.id] = it.positionInParent().y.roundToInt() }
+                            .padding(top = Space.xs, bottom = Space.xxs).semantics { heading() },
+                        style = if (compact) Type.bodyStrong else Type.title,
+                    )
+                }
+                for (choice in q.choices) {
+                    val on = choice.id in picked[q.id].orEmpty()
+                    val row = if (q.many) {
+                        Modifier.toggleable(on, enabled = !sent, role = Role.Checkbox) {
+                            picked[q.id] = if (it) picked[q.id].orEmpty() + choice.id else picked[q.id].orEmpty() - choice.id
+                        }
+                    } else {
+                        Modifier.selectable(on, enabled = !sent, role = Role.RadioButton) {
+                            picked[q.id] = setOf(choice.id)
+                            typed.remove(q.id)
+                        }
                     }
-                } else {
-                    Modifier.selectable(on, enabled = !sent, role = Role.RadioButton) {
-                        picked[q.id] = setOf(choice.id)
-                        typed.remove(q.id)
+                    Row(row.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = Space.xs), verticalAlignment = Alignment.CenterVertically) {
+                        if (q.many) Checkbox(on, null) else RadioButton(on, null)
+                        Column(Modifier.padding(start = Space.s)) {
+                            Text(choice.name, style = Type.body)
+                            if (choice.detail.isNotBlank()) Text(choice.detail, style = Type.footnote, color = kala.inkThird)
+                        }
+                    }
+                    HorizontalDivider(color = kala.lineSoft)
+                }
+                if (q.free || q.choices.isEmpty()) {
+                    OutlinedTextField(
+                        typed[q.id].orEmpty(),
+                        {
+                            typed[q.id] = it
+                            if (!q.many && it.isNotEmpty()) picked.remove(q.id)
+                        },
+                        Modifier.fillMaxWidth().padding(top = Space.s, bottom = Space.xs)
+                            .focusRequester(fields.getValue(q.id)).testTag("free-${q.id}"),
+                        readOnly = sent,
+                        placeholder = { Text(stringResource(if (q.choices.isEmpty()) R.string.type_answer else R.string.something_else)) },
+                        visualTransformation = if (q.secret) PasswordVisualTransformation() else VisualTransformation.None,
+                        // The keyboard neither shows nor learns a secret.
+                        keyboardOptions = if (q.secret) KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false) else KeyboardOptions.Default,
+                    )
+                }
+            }
+        }
+        Column {
+            Failure(answering)
+            val unanswered = questions.firstOrNull { picked[it.id].isNullOrEmpty() && typed[it.id].isNullOrBlank() }
+            val complete = unanswered == null
+            // One is answered and another, out of sight, isn't.
+            val next = unanswered?.takeIf {
+                val answered = questions.any { q -> !picked[q.id].isNullOrEmpty() || !typed[q.id].isNullOrBlank() }
+                val inSight by remember(it.id) {
+                    derivedStateOf {
+                        // At the end of them all there is nothing further to go to.
+                        val seen = if (down.reachedEnd) down.viewportSize else down.viewportSize * 3 / 4
+                        starts[it.id]?.let { at -> at in down.value..<down.value + seen } == true
                     }
                 }
-                Row(row.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = Space.xs), verticalAlignment = Alignment.CenterVertically) {
-                    if (q.many) Checkbox(on, null) else RadioButton(on, null)
-                    Column(Modifier.padding(start = Space.s)) {
-                        Text(choice.name, style = Type.body)
-                        if (choice.detail.isNotBlank()) Text(choice.detail, style = Type.footnote, color = kala.inkThird)
-                    }
-                }
-                HorizontalDivider(color = kala.lineSoft)
+                answered && !inSight
             }
-            if (q.free || q.choices.isEmpty()) {
-                OutlinedTextField(
-                    typed[q.id].orEmpty(),
-                    {
-                        typed[q.id] = it
-                        if (!q.many && it.isNotEmpty()) picked.remove(q.id)
-                    },
-                    Modifier.fillMaxWidth().padding(top = Space.s, bottom = Space.xs)
-                        .focusRequester(fields.getValue(q.id)).testTag("free-${q.id}"),
-                    readOnly = sent,
-                    placeholder = { Text(stringResource(if (q.choices.isEmpty()) R.string.type_answer else R.string.something_else)) },
-                    visualTransformation = if (q.secret) PasswordVisualTransformation() else VisualTransformation.None,
-                    // The keyboard neither shows nor learns a secret.
-                    keyboardOptions = if (q.secret) KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false) else KeyboardOptions.Default,
-                )
+            val done = answering?.state == Answering.State.Done
+            KalaButton(
+                stringResource(
+                    when {
+                        done -> R.string.sent
+                        answering?.state == Answering.State.Sending -> R.string.sending
+                        complete -> R.string.send_answer
+                        next != null -> R.string.next_question
+                        else -> R.string.choose_answer
+                    }),
+                {
+                    val counts = still.counts()
+                    if (next != null) {
+                        // What is typed from now on is no longer for the question before.
+                        afterTyping {
+                            if (next.choices.isEmpty()) fields.getValue(next.id).requestFocus() else if (inField) focus.clearFocus()
+                            scope.launch { down.animateScrollTo(starts[next.id] ?: down.maxValue) }
+                        }
+                    } else if (counts) afterTyping {
+                        val replies = questions.map { q ->
+                            QuestionReply(q.id, q.choices.map { it.id }.filter { it in picked[q.id].orEmpty() }, typed[q.id]?.trim()?.ifEmpty { null })
+                        }
+                        model.answer(open, Answer.Replies(replies))
+                    }
+                },
+                Modifier.fillMaxWidth().padding(top = Space.xs).watched(still).testTag("send-answer"),
+                enabled = (complete || next != null) && !sent,
+                height = if (compact) 48.dp else 54.dp,
+            )
+        }
+    }
+}
+
+/**
+ * What scrolls and what stands still, one above the other. On a phone held sideways they stand side by
+ * side: above its keyboard there is no room for a line and Send below it.
+ */
+@Composable
+private fun AboveOrBeside(two: @Composable () -> Unit) {
+    val window = LocalWindowInfo.current.containerSize
+    val beside = with(LocalDensity.current) { window.height.toDp() < 480.dp && window.width.toDp() >= 480.dp }
+    Layout(two) { (scrolls, stands), room ->
+        val free = room.copy(minHeight = 0)
+        if (beside) {
+            val end = stands.measure(room.copy(minWidth = 0, minHeight = 0, maxWidth = room.maxWidth / 3))
+            val gap = Space.m.roundToPx()
+            val wide = room.maxWidth - end.width - gap
+            val start = scrolls.measure(free.copy(minWidth = wide, maxWidth = wide))
+            val high = maxOf(start.height, end.height)
+            layout(room.maxWidth, high) {
+                start.placeRelative(0, 0)
+                end.placeRelative(wide + gap, high - end.height)
+            }
+        } else {
+            val end = stands.measure(free)
+            val start = scrolls.measure(free.offset(vertical = -end.height))
+            layout(room.maxWidth, start.height + end.height) {
+                start.placeRelative(0, 0)
+                end.placeRelative(0, start.height)
             }
         }
     }
-    Failure(answering)
-    val unanswered = questions.firstOrNull { picked[it.id].isNullOrEmpty() && typed[it.id].isNullOrBlank() }
-    val complete = unanswered == null
-    // One is answered and another, out of sight, isn't.
-    val next = unanswered?.takeIf {
-        val answered = questions.any { q -> !picked[q.id].isNullOrEmpty() || !typed[q.id].isNullOrBlank() }
-        val inSight by remember(it.id) {
-            derivedStateOf {
-                // At the end of them all there is nothing further to go to.
-                val seen = if (down.reachedEnd) down.viewportSize else down.viewportSize * 3 / 4
-                starts[it.id]?.let { at -> at in down.value..<down.value + seen } == true
-            }
-        }
-        answered && !inSight
-    }
-    val done = answering?.state == Answering.State.Done
-    KalaButton(
-        stringResource(
-            when {
-                done -> R.string.sent
-                answering?.state == Answering.State.Sending -> R.string.sending
-                complete -> R.string.send_answer
-                next != null -> R.string.next_question
-                else -> R.string.choose_answer
-            }),
-        {
-            val counts = still.counts()
-            if (next != null) {
-                // What is typed from now on is no longer for the question before.
-                afterTyping {
-                    if (next.choices.isEmpty()) fields.getValue(next.id).requestFocus() else if (inField) focus.clearFocus()
-                    scope.launch { down.animateScrollTo(starts[next.id] ?: down.maxValue) }
-                }
-            } else if (counts) afterTyping {
-                val replies = questions.map { q ->
-                    QuestionReply(q.id, q.choices.map { it.id }.filter { it in picked[q.id].orEmpty() }, typed[q.id]?.trim()?.ifEmpty { null })
-                }
-                model.answer(open, Answer.Replies(replies))
-            }
-        },
-        Modifier.fillMaxWidth().padding(top = Space.xs).watched(still).testTag("send-answer"),
-        enabled = (complete || next != null) && !sent,
-        height = if (compact) 48.dp else 54.dp,
-    )
 }
 
 /** Where it comes from: "In ~/work/shop on Studio Mac". */
