@@ -17,6 +17,8 @@ const TITLE: usize = 100;
 const BODY: usize = 600;
 const CHOICE: usize = 40;
 const CUT: &str = "Only the start is shown";
+/// Where all of it is in the notification, and a phone with little room may still cut it.
+const MAY_BE_CUT: &str = "The end may be cut off here";
 /// More than this never fits in a push, however well it packs.
 const MOST_WHOLE: usize = 32 * 1024;
 /// What an opened notification shows on a phone that is not wide, with text of the usual size:
@@ -301,7 +303,7 @@ fn loses(diff: &str) -> bool {
 #[derive(PartialEq, Debug)]
 enum Shows {
     All,
-    /// The files and how much changes, and that only the start is shown.
+    /// The files and how much changes, and that the end is missing or may be.
     Start,
     /// Not even that much.
     Nothing,
@@ -350,8 +352,14 @@ fn changes(
     if fits(&whole) && on_screen(&whole) {
         return (whole, Shows::All);
     }
+    let shows = |body: &str| if on_screen(body) { Shows::Start } else { Shows::Nothing };
+    let start = format!("{head}\n{MAY_BE_CUT}");
+    let all = format!("{start}{}", &whole[head.len()..]);
+    if fits(&all) {
+        return (all, shows(&start));
+    }
     let mut body = format!("{head}\n{CUT}");
-    let shows = if on_screen(&body) { Shows::Start } else { Shows::Nothing };
+    let shows = shows(&body);
     for line in shown.by_ref() {
         let next = format!("{body}\n{line}");
         if fits(&next) {
@@ -841,12 +849,23 @@ mod tests {
         assert!(outside.body.starts_with("Wants to change a file: ~/.zshrc\n200 lines added\n"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_change_with_all_its_lines_says_only_that_a_phone_may_cut_it() {
+        assert!(wide(MAY_BE_CUT) <= ACROSS);
+        let new = "+# Notes\n+\n+- Buy oat milk\n+- Call the dentist about Tuesday\n+- Water it\n";
+        let note = ask(&machine(), &edit("/Users/riley/tides/a/longer/path/notes.md", new, false));
+        assert!(note.body.contains("\n5 lines added\nThe end may be cut off here\n+# Notes\n"));
+        assert!(note.body.ends_with("\n+- Water it"), "{}", note.body);
+        assert_eq!((note.what, note.cut_ok), (allowed(), true));
+    }
+
     #[test]
     fn a_change_that_has_to_be_seen_has_allow_only_where_the_note_holds_all_of_it() {
         for lines in 1..60 {
             let diff: String = (0..lines).map(|n| format!("+export A{n}=\"é\"\n")).collect();
             let note = ask(&machine(), &edit("/Users/riley/.zshrc", &diff, true));
-            let all = !note.body.contains(CUT);
+            let all = !note.body.contains(CUT) && !note.body.contains(MAY_BE_CUT);
             assert_eq!(note.what == allowed(), all, "{lines}: {}", note.body);
             if all {
                 assert_eq!(note.body.matches("+export").count(), lines);
@@ -1024,7 +1043,8 @@ mod tests {
             assert!(sent.len() <= MAX_NOTE);
             let sent: Note = serde_json::from_slice(&sent).unwrap();
             assert_eq!((sent.what.clone(), sent.cut_ok), (allowed(), true), "{count}");
-            let head = format!("\n{count} lines added\nOnly the start is shown\n");
+            let cut = if count == 10 { MAY_BE_CUT } else { CUT };
+            let head = format!("\n{count} lines added\n{cut}\n");
             assert!(sent.body.contains(&head), "{count}: {}", sent.body);
             if count == 10 {
                 assert_eq!(whole_of(&sent).lines.len(), 10);
