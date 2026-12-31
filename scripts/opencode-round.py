@@ -731,12 +731,14 @@ def long_one(r):
                 "location": {"directory": work}, "time": {"created": 1, "updated": length}}
         with open(os.path.join(home, "long.json"), "w") as file:
             json.dump({"info": info, "messages": [talk(n + 1) for n in range(length)]}, file)
-        before = len(r.items())
         run(f"opencode session import '{file.name}'; opencode --session {session}")
         last = lambda item: item["text"] == f"Row {length}"
-        wait("the last row", lambda: r.find("said", last, before), 60)
+        wait("the last row", lambda: r.find("said", last), 60)
+        # Of a long round only the end is kept, so this one's items are counted from its command on.
+        items = r.items()
+        begins = max(i for i, item in enumerate(items) if item["is"] == "ran")
         # On a slow computer it says so first.
-        texts = [item["text"] for item in r.items()[before:] if item["is"] in ("note", "said")
+        texts = [item["text"] for item in items[begins:] if item["is"] in ("note", "said")
                  and item["text"] != "OpenCode took a while to start."]
         assert texts[:2] == first, texts[:3]
         quit(r)
@@ -758,12 +760,17 @@ def picks_first(r):
     """A model and plan mode that a phone picks before the first message are what that gets."""
     run("opencode")
     now = lambda name: r.button(f"opencode/{name}")["does"].get("now")
-    wait("the models", lambda: r.session()["app"] == "opencode" and r.button("opencode/model"), 60)
-    assert (now("model"), now("agent")) == (None, None)
-    choices = r.button("opencode/model")["does"]["choices"]
-    # Of the same provider, which is the one that can answer here.
+    # Of the same provider, which is the one that can answer here. A busy OpenCode has its own models
+    # before those of the person's settings.
     ours = lambda known: known.startswith(args.model.split("/")[0] + "/") and known != args.model
-    other = next(c["id"] for c in choices if ours(c["id"]) and c["id"].endswith("free"))
+
+    def another():
+        button = r.session()["app"] == "opencode" and r.button("opencode/model")
+        choices = button["does"]["choices"] if button else []
+        return next((c["id"] for c in choices if ours(c["id"]) and c["id"].endswith("free")), None)
+
+    other = wait("the models", another, 60)
+    assert (now("model"), now("agent")) == (None, None)
     for name, value in [("model", other), ("agent", "plan")]:
         r.press(f"opencode/{name}", value)
         wait(f"{value} to be picked", lambda: now(name) == value, 5)
