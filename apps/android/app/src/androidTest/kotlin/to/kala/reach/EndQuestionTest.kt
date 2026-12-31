@@ -55,6 +55,8 @@ class EndQuestionTest {
     @Test
     fun aCommandInAShellDoesNot() {
         ask(SessionRef("box", "build"))
+        // It is called what the list calls it, not by its last words.
+        screen.onNode(hasText("cargo build stops.", substring = true)).assertExists()
         screen.onAllNodes(later).assertCountEquals(0)
     }
 }

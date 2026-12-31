@@ -635,7 +635,7 @@ class AppModel(
         if (session.isAgent || session.kind == SessionKind.SCREEN) return name
         // A command that waits for an answer runs as much as one that works.
         if (!session.working && session.state !is SessionState.NeedsYou) return null
-        return session.line.ifEmpty { name }
+        return name
     }
 
     /** What has to be asked before a session ends, or nothing where nothing is stopped or lost. */
