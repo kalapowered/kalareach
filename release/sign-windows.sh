@@ -9,7 +9,8 @@
 # The workflow runs on GitHub, where the certificate's keys are within reach, and each run waits
 # for a yes: this script gives it for the run that it started, as whoever gh is signed in as, who
 # has to be one of the environment's reviewers. The program gets there through the download
-# storage, under a name that nobody can guess, and is taken away again.
+# storage, under a name that nobody can guess. The run is public, so what it signed is taken away
+# from there as soon as it is here, and so is the program in the storage.
 #
 # From the environment:
 #   WINDOWS_SIGN_REPO    owner/name of the repository on GitHub
@@ -27,7 +28,18 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 . "$repo/release/windows-ssh.sh"
 work=$(mktemp -d "${TMPDIR:-/tmp}/kr-sign.XXXXXX")
 key=signing/$(openssl rand -hex 24)/kr.exe
-trap '$WRANGLER r2 object delete "$BUCKET/$key" --remote >/dev/null 2>&1 || true; rm -rf "${work:?}"' EXIT
+run=
+artifacts() { gh api "repos/$WINDOWS_SIGN_REPO/actions/runs/$run/artifacts" --jq '.artifacts[].id'; }
+take_away() {
+    $WRANGLER r2 object delete "$BUCKET/$key" --remote >/dev/null 2>&1 || true
+    [ -n "$run" ] || return 0
+    for artifact in $(artifacts); do
+        gh api -X DELETE "repos/$WINDOWS_SIGN_REPO/actions/artifacts/$artifact" >/dev/null || true
+    done
+}
+# A run that is still going would leave something there later.
+trap '[ -z "$run" ] || gh run cancel "$run" -R "$WINDOWS_SIGN_REPO" >/dev/null 2>&1 || true
+    take_away; rm -rf "${work:?}"' EXIT
 
 die() { printf 'sign-windows: %s\n' "$*" >&2; exit 1; }
 
@@ -37,7 +49,6 @@ sum=$(shasum -a 256 "$program" | cut -d' ' -f1)
 
 since=$(date -u -v-1M +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '1 minute ago' +%Y-%m-%dT%H:%M:%SZ)
 gh workflow run sign-windows.yml -R "$WINDOWS_SIGN_REPO" --ref main -f url="$DOWNLOADS/$key" -f sha256="$sum"
-run=
 for _ in $(seq 30); do
     sleep 4
     run=$(gh run list -R "$WINDOWS_SIGN_REPO" --workflow sign-windows.yml --limit 10 \
@@ -60,6 +71,11 @@ gh api -X POST "$pending" -F "environment_ids[]=$environment" -f state=approved 
     -f comment="kr.exe $sum, built for this release" >/dev/null || die "couldn't approve the signing run"
 gh run watch "$run" -R "$WINDOWS_SIGN_REPO" --exit-status --interval 20 >/dev/null || die "the signing run failed"
 gh run download "$run" -R "$WINDOWS_SIGN_REPO" --name signed --dir "$work/signed"
+take_away
+left=$(artifacts)
+[ -z "$left" ] || echo "  the run still has what it signed: artifact $left" >&2
+code=$(curl -sS -o /dev/null -w '%{http_code}' "$DOWNLOADS/$key") || code=nothing
+[ "$code" = 404 ] || echo "  $DOWNLOADS/$key should be gone, and answers $code" >&2
 
 # Nothing but a signature may have been added.
 python3 -I "$repo/release/check-signed.py" "$program" "$work/signed/kr.exe"
