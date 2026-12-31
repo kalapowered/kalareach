@@ -7,6 +7,12 @@
 set -uo pipefail
 log=$(mktemp)
 trap 'rm -f "${log:?}"' EXIT
+# The conversations' tests have a program of their own, whose plugin the first test that needs it builds.
+# All others wait for that, on a slow Mac for a minute. Begun now, it is there before they come.
+if [[ " $* " == *" con"* ]]; then
+    cargo build -q --release --locked --manifest-path crates/kr/tests/plugin/small/Cargo.toml \
+        --target wasm32-unknown-unknown --target-dir "${CARGO_TARGET_DIR:-target}/tmp/plugins" &
+fi
 tests=(cargo test --workspace --locked --no-fail-fast "$@")
 "${tests[@]}" 2>&1 | tee "$log" && exit
 
