@@ -4568,7 +4568,7 @@ async fn a_line_that_was_for_a_program_is_not_run_by_itself() {
 async fn a_line_for_a_program_that_is_busy_for_a_moment_is_no_command() {
     let mut machine = Machine::start();
     start_files(&machine.home);
-    let (shell, _talk, _watch) = start(&mut machine).await;
+    let (shell, talk, _watch) = start(&mut machine).await;
     shell.prompt().await;
     shell.run("echo zero").await;
     let work = machine.home.join("work");
@@ -4627,7 +4627,7 @@ async fn a_line_for_a_program_that_is_busy_for_a_moment_is_no_command() {
 
     // Of two that come at once, as from two phones, it reads one and ends, at once or a moment later.
     // The other was an answer too. If a busy computer gets to that one only later, it is the next
-    // command, and the two are sent once more.
+    // command, or refused if the phone had seen the program, and the two are sent once more.
     let ran = || {
         shell.items().into_iter().rev().find_map(|item| match item.what {
             What::Ran { title, .. } if title == "touch both" => Some(item.id),
@@ -4643,15 +4643,29 @@ async fn a_line_for_a_program_that_is_busy_for_a_moment_is_no_command() {
             shell.begin(&asks).await;
             wait("its question", || (printed(&asks, "Name:") == 1).then_some(())).await;
             let said = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
+            *shell.phone.refused.lock().unwrap() = Some(Vec::new());
             shell.say("Riley", Vec::new());
             shell.say("touch both", Vec::new());
             let done = shell.done(&asks).await;
             assert!(done.output.contains(&format!("hello {again} Riley")), "{}", done.output);
+            let refused = || shell.phone.refused.lock().unwrap().as_ref()?.first().cloned();
             let what = || {
                 let held = shell.waits("touch both").filter(|row| row.2).map(|row| (row.0, true));
                 held.or_else(|| Some((ran().filter(|id| last.as_ref() != Some(id))?, false)))
+                    .or_else(|| Some((refused()?.0, false)))
             };
             let (id, held) = wait("what became of the other", what).await;
+            if let Some((id, why)) = refused() {
+                assert!(why.starts_with("The program changed") && again < 9, "{more}: {why}");
+                talk.cancel(id);
+                let gone = || (*shell.phone.failed.lock().unwrap() == 0).then_some(());
+                wait("no message", gone).await;
+                shell.back().await;
+                assert!(!work.join("both").exists(), "{more}");
+                again += 1;
+                continue;
+            }
+            *shell.phone.refused.lock().unwrap() = None;
             if held {
                 break id;
             }
