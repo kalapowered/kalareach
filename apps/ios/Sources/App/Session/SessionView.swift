@@ -252,7 +252,7 @@ private struct SessionHeader: View {
                 Section(card.machine.name) {
                     ForEach(sessions) { other in
                         let to = SessionRef(machine: card.machine.id, session: other.id)
-                        let needs = card.asks.contains { $0.session == other.id }
+                        let needs = card.waits.contains { $0.session == other.id }
                         // A menu shows all of a text, however many lines it takes.
                         let told = other.lastTold.count > 60 ? other.lastTold.prefix(59) + "…" : other.lastTold[...]
                         let state = needs ? "Needs you"

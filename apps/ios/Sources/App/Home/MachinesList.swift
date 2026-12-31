@@ -140,7 +140,7 @@ struct MachinesList: View {
     /// What needs the person and what works always shows, and so do the ones used last, which the
     /// machine lists next: whoever comes back in the evening looks for those.
     private func split(_ card: MachineCard) -> (shown: [Session], folded: [Session]) {
-        let waiting = Set(card.asks.map(\.session))
+        let waiting = Set(card.waits.map(\.session))
         let quiet = card.sessions.dropFirst(Self.standing).filter {
             !waiting.contains($0.id) && $0.signal != .working && $0.signal != .needsYou
         }

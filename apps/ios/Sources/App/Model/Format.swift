@@ -167,6 +167,8 @@ extension Attachment {
 extension MachineCard {
     /// This phone was removed there, so nothing that it last showed counts any more.
     var gone: Bool { if case .removed = link { true } else { false } }
+    /// What waits for the person. A page that somebody opened to read doesn't.
+    var waits: [Ask] { asks.filter { $0.page == nil } }
     /// It was there and doesn't answer now.
     var asleep: Bool { if case .away = link { true } else { false } }
     /// What it shows can be acted on now.
@@ -175,5 +177,21 @@ extension MachineCard {
         case .connected, .connecting, .offline: true
         default: false
         }
+    }
+}
+
+/// A page of a program that somebody opened to read.
+struct Page {
+    let name: String
+    let rows: [String]
+    let keys: [String]
+    /// Which picture of the screen it is.
+    let seen: UInt64
+}
+
+extension Ask {
+    var page: Page? {
+        guard case .inTerminal(_, let rows, let keys, let seen, let name?) = what else { return nil }
+        return Page(name: name, rows: rows, keys: keys, seen: seen)
     }
 }

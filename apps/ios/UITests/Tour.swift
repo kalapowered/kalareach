@@ -1199,6 +1199,89 @@ class Screens: XCTestCase {
         XCTAssertTrue(exists("session-build"), "one that was there lost its sessions")
     }
 
+    /// A page that somebody opened is read and closed. It isn't a question: nothing says that it waits.
+    func testPageThatSomebodyOpened() {
+        open("opened-page")
+        XCTAssertFalse(exists("not-now", timeout: 3), "it rose as a question")
+        let row = app.descendants(matching: .any).matching(identifier: "session-claude").firstMatch
+        XCTAssertFalse(row.label.contains("Needs you"), row.label)
+        shot("94-page-list")
+        tap("session-claude")
+        let name = app.staticTexts["page-name"].firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 6))
+        XCTAssertEqual(name.label, "Usage")
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'waiting for you'")).firstMatch.exists)
+        XCTAssertTrue(app.staticTexts["Current session"].firstMatch.isHittable, "it doesn't begin at its top")
+        shot("94-page")
+        // A long row wraps under its own first letter, and nothing runs out at the side.
+        let long = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Long conversations'")).firstMatch
+        let short = app.staticTexts["Resets at 14:00"].firstMatch
+        XCTAssertTrue(long.exists)
+        XCTAssertLessThanOrEqual(long.frame.maxX, app.frame.maxX - 8, "a row runs out of the card")
+        XCTAssertGreaterThan(long.frame.height, short.frame.height * 2, "a long row is cut")
+        XCTAssertEqual(long.frame.minX, short.frame.minX, accuracy: 1)
+        let close = app.buttons["page-close"].firstMatch
+        XCTAssertTrue(close.isHittable, "Close isn't in reach")
+        // Nothing is above, and the key for it keeps its place.
+        XCTAssertTrue(app.buttons["page-pagedown"].isEnabled)
+        XCTAssertFalse(app.buttons["page-pageup"].isEnabled)
+        // On its side the phone still shows some of the rows.
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCTAssertTrue(close.waitForExistence(timeout: 4))
+        let third = app.staticTexts["Resets at 14:00"].firstMatch
+        XCTAssertTrue(third.waitForExistence(timeout: 4) && third.isHittable, "there is no room for the rows")
+        XCTAssertTrue(close.isHittable, "Close isn't in reach on its side")
+        shot("94-page-on-its-side")
+        XCUIDevice.shared.orientation = .portrait
+        // Its numbers change by themselves: who has scrolled stays there.
+        let last = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '24 Dec'")).firstMatch
+        let (low, high) = (CGVector(dx: 0.5, dy: 8), CGVector(dx: 0.5, dy: 2))
+        for _ in 0..<16 where !last.isHittable {
+            name.coordinate(withNormalizedOffset: low)
+                .press(forDuration: 0.05, thenDragTo: name.coordinate(withNormalizedOffset: high))
+        }
+        XCTAssertTrue(last.isHittable, "the end of the page is out of reach")
+        let stood = last.frame.minY
+        XCTAssertTrue(app.staticTexts["████░░░░░░  39% used"].firstMatch.waitForExistence(timeout: 45), "no new numbers")
+        XCTAssertEqual(last.frame.minY, stood, accuracy: 2, "it moved away from what is read")
+        // After a key it is read from the top again.
+        tap("page-pagedown")
+        let further = app.staticTexts["The month before"].firstMatch
+        XCTAssertTrue(further.waitForExistence(timeout: 6), "no next part")
+        XCTAssertTrue(further.wait(for: \.isHittable, toEqual: true, timeout: 3), "the next part doesn't begin at its top")
+        XCTAssertTrue(app.buttons["page-pageup"].isEnabled)
+        XCTAssertFalse(app.buttons["page-pagedown"].isEnabled)
+        tap("page-right")
+        XCTAssertTrue(app.staticTexts["Version   2.1.358"].firstMatch.waitForExistence(timeout: 6), "no next tab")
+        XCTAssertEqual(name.label, "Status")
+        XCTAssertFalse(app.buttons["page-pagedown"].exists, "a key that does nothing there")
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "answer-failed").firstMatch.exists)
+        shot("94-page-next")
+        tap("page-left")
+        XCTAssertTrue(app.staticTexts["Current session"].firstMatch.waitForExistence(timeout: 6), "no tab before")
+        close.tap()
+        XCTAssertTrue(name.waitForNonExistence(timeout: 6), "it stays")
+        shot("94-page-closed")
+    }
+
+    /// A question goes before a page that was there first, and the page isn't one more that waits.
+    func testQuestionBeforeAPage() {
+        open("page-and-question")
+        XCTAssertTrue(exists("not-now"), "the question didn't rise")
+        notNow()
+        tap("session-claude")
+        let allow = app.buttons["allow"].firstMatch
+        XCTAssertTrue(allow.waitForExistence(timeout: 6), "the page hides the question")
+        XCTAssertFalse(app.staticTexts["page-name"].exists)
+        XCTAssertFalse(app.staticTexts["1 more after this"].exists)
+        shot("94-question-first")
+        // A card takes no touch right after it came.
+        sleep(1)
+        allow.tap()
+        XCTAssertTrue(app.staticTexts["page-name"].firstMatch.waitForExistence(timeout: 6), "the page is gone too")
+    }
+
     /// Without a network the phone says that it is the phone, on the list and in a session, and what was
     /// there stays to be read.
     func testPhoneWithoutANetwork() {

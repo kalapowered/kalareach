@@ -16,7 +16,7 @@ struct SessionRow: View {
     /// Where the light starts: just inside the leaf's lower end.
     private var leafEnd: CGFloat { line / 2 + 9.5 * min(line / 22, 1.6) - 1.5 }
 
-    private var ask: Ask? { card.asks.first { $0.session == session.id } }
+    private var ask: Ask? { card.waits.first { $0.session == session.id } }
     private var needs: Bool { ask != nil || session.signal == .needsYou }
 
     var body: some View {

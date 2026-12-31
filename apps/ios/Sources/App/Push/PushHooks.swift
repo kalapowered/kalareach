@@ -271,7 +271,7 @@ enum PushHooks {
             guard known.contains(machine) else { return true }
             guard let card = cards.first(where: { $0.machine.id == machine }), card.link == .connected
             else { return false }
-            return $0.date < settled && !card.asks.contains { $0.id == ask }
+            return $0.date < settled && !card.waits.contains { $0.id == ask }
         }
     }
 }

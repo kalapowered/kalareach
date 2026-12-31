@@ -219,8 +219,12 @@ final class AppModel {
         }
     }
 
-    /// Every ask that waits, the one that has waited longest first, those answered "Not now" last.
-    var openAsks: [OpenAsk] {
+    /// Every ask that waits.
+    var openAsks: [OpenAsk] { askCards.filter { $0.ask.page == nil } }
+
+    /// Everything that has a card in its session: what waits, the one that has waited longest first and those
+    /// answered "Not now" last, and after all of them a page that somebody opened.
+    var askCards: [OpenAsk] {
         let later = Set(later)
         return machines.filter { !$0.gone }.flatMap { card in
             card.asks.filter { !withdrawn.contains(OpenAsk.key(card.machine.id, $0.id)) }.map { ask in
@@ -228,8 +232,8 @@ final class AppModel {
             }
         }
         .sorted {
-            (later.contains($0.mark) ? 1 : 0, $0.ask.since, $0.id)
-                < (later.contains($1.mark) ? 1 : 0, $1.ask.since, $1.id)
+            ($0.ask.page != nil ? 2 : later.contains($0.mark) ? 1 : 0, $0.ask.since, $0.id)
+                < ($1.ask.page != nil ? 2 : later.contains($1.mark) ? 1 : 0, $1.ask.since, $1.id)
         }
     }
 
@@ -293,7 +297,7 @@ final class AppModel {
     /// only just started again.
     private func tidy() {
         let waiting = machines.map {
-            "\($0.machine.id) \($0.link == .connected) \($0.link == .removed) \($0.asks.map(\.id))"
+            "\($0.machine.id) \($0.link == .connected) \($0.link == .removed) \($0.waits.map(\.id))"
         }
         guard waiting != tidied else { return }
         tidied = waiting

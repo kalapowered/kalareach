@@ -103,7 +103,7 @@ enum FakeData {
     /// pictures in the stores show these buttons, so there is none here that a real session doesn't have. FakeData.kt
     /// has the same.
     static func commands(_ session: Session, on card: MachineCard, scenario: String) -> [PaletteCommand] {
-        let asks = card.asks.contains { $0.session == session.id }
+        let asks = card.waits.contains { $0.session == session.id }
         let works = if case .working = session.state { true } else { false }
         let all = switch session.app {
         case "claude": claude(asks: asks, works: works)
@@ -655,6 +655,13 @@ enum FakeData {
             ]
         case "connecting":
             for i in cards.indices { cards[i].link = .connecting(since: ago(20)) }
+        case "opened-page", "page-and-question":
+            // A resting Claude Code, and somebody tapped "Usage". Then a helper of it may ask.
+            cards[0].asks = [Ask(
+                id: "page", session: "claude", app: "claude", appName: "Claude Code", folder: home + "/work/shop",
+                since: ago(60), what: page("Usage"))]
+            if name == "page-and-question" { cards[0].asks.append(migration) }
+            if let i = cards[0].sessions.firstIndex(where: { $0.id == "claude" }) { cards[0].sessions[i].state = .idle }
         case "no-network":
             for i in cards.indices { cards[i].link = .offline(since: ago(20)) }
         case "took-off":
@@ -718,6 +725,25 @@ enum FakeData {
 
     static func count(_ to: Int) -> String {
         (1...to).map { "\($0). The number \($0), and a short remark about it." }.joined(separator: "\n")
+    }
+
+    /// What Claude Code shows for "/usage", as `kr` sends it: whole rows from the top, without its frame.
+    static func page(_ name: String, further: Bool = false, used: Int = 38, seen: UInt64 = 1) -> AskWhat {
+        let days = { (month: String) in
+            (1...24).map { "  \($0 < 10 ? "0" : "")\($0) \(month)   \(12 + $0 * 3) messages   \(40 + $0 * 7)k tokens" }
+        }
+        let rows = name != "Usage" ? ["Version   2.1.358", "Folder    ~/work/shop", "Model     Opus 5.6", "Account   Riley"]
+            : further ? ["The month before", ""] + days("Nov") : [
+            "Current session", "  ████░░░░░░  \(used)% used", "  Resets at 14:00", "",
+            "Current week, all models", "  ██░░░░░░░░  21% used", "  Resets on 4 January at 09:00", "",
+            "What counts toward it", "",
+            "  Long conversations use more of it with each message, because all that was said is read again. /compact makes them short.",
+            "", "Each day", "",
+        ] + days("Dec")
+        return .inTerminal(
+            text: "Claude Code is waiting for you", rows: rows,
+            keys: ["left", "right", "esc"] + (name != "Usage" ? [] : [further ? "pageup" : "pagedown"]),
+            seen: seen, page: name)
     }
 
     static var long: [Item] {

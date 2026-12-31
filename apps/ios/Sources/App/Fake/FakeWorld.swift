@@ -52,6 +52,14 @@ final class FakeWorld {
                 }
             }
         }
+        // The numbers on a page change while it is read.
+        if scenario == "opened-page" {
+            after(40_000) {
+                guard self.cards[0].asks.first?.page?.seen == 1 else { return }
+                self.cards[0].asks[0].what = FakeData.page("Usage", used: 39, seen: 2)
+                self.publish()
+            }
+        }
         // Another dialog takes the first one's place, perhaps under a finger.
         if scenario == "dialog-moves" {
             after(10_000) {
@@ -531,6 +539,16 @@ final class FakeWorld {
         }
         if scenario == "errors" {
             throw Trouble.NoAnswer(text: "\(cards[c].machine.name) didn't answer. Try again.")
+        }
+        if case .key(let key, _) = answer, let page = open.page,
+           let i = cards[c].asks.firstIndex(where: { $0.id == ask }) {
+            if key == "esc" {
+                cards[c].asks.remove(at: i)
+            } else {
+                cards[c].asks[i].what = FakeData.page(
+                    key == "right" ? "Status" : "Usage", further: key == "pagedown", seen: page.seen + 1)
+            }
+            return publish()
         }
         if case .key(let key, let seen) = answer {
             guard case .inTerminal(let text, var rows, let keys, seen, _) = open.what else {

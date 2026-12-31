@@ -154,8 +154,10 @@ struct ConversationPane: View {
             || large && !typing && !cards.isEmpty
         let closing = fading != nil
         // Answered, or gone from the computer, and still seen. Commands that come back then would push it away.
-        let leaving = closing || cards.first.map { first in !model.openAsks.contains { $0.id == first.id } } == true
+        let leaving = closing || cards.first.map { first in !model.askCards.contains { $0.id == first.id } } == true
         let rises = reduce ? AnyTransition.opacity : .move(edge: .bottom).combined(with: .opacity)
+        // A page to read doesn't hold up the program, which may go on working under it.
+        let asked = cards.contains { $0.ask.page == nil }
         // The commands make room while the person reads back.
         // Under the big buttons of an empty shell they stay only for what those don't offer.
         let offers = model.startingName(store.ref) == nil && !cramped
@@ -166,14 +168,17 @@ struct ConversationPane: View {
             ProblemLine()
             // With the keyboard up only the commands and the bar stay. A half-written message keeps the
             // keyboard, so what waits says so in one line.
-            if !cards.isEmpty, typing {
+            if let open = cards.first, typing {
                 Button {
                     typing = false
                 } label: {
                     HStack(spacing: Space.xs) {
-                        Leaf().fill(Color.amberLeaf).frame(width: 6, height: 16).accessibilityHidden(true)
+                        if open.ask.page == nil {
+                            Leaf().fill(Color.amberLeaf).frame(width: 6, height: 16).accessibilityHidden(true)
+                        }
                         // The name stands above, and with large text there is no room for it twice.
-                        Text(large ? "Waits for your answer" : "\(session?.displayName ?? "It") waits for your answer")
+                        Text(open.ask.page.map { "\($0.name) is open" }
+                            ?? (large ? "Waits for your answer" : "\(session?.displayName ?? "It") waits for your answer"))
                             .font(Type.secondStrong)
                             .multilineTextAlignment(.leading)
                         Spacer(minLength: Space.xs)
@@ -195,7 +200,7 @@ struct ConversationPane: View {
                         // A long card scrolls, and leaves room for the commands, where they show, the bar and a
                         // line above.
                         SessionCard(
-                            open: open, others: cards.count - 1, openTerminal: openTerminal,
+                            open: open, others: cards.count { $0.ask.page == nil } - 1, openTerminal: openTerminal,
                             limit: height == 0 ? .infinity
                                 : max(height - (writes ? 60 : large ? 150 : 200), height * 0.55))
                             .padding(.horizontal, Space.xs)
@@ -215,7 +220,7 @@ struct ConversationPane: View {
             if store.screen != nil { Unsent(store: store).barSize() }
             if let commands, shown, !writes {
                 CommandRow(
-                    commands: commands, working: working && cards.isEmpty && commands.toStop != nil, low: low,
+                    commands: commands, working: working && !asked && commands.toStop != nil, low: low,
                     steady: full, blind: unseen, offered: offered)
                     // Grey like the arrows while the computer can't be reached: nothing would arrive.
                     .disabled(store.link != .connected)
@@ -235,7 +240,7 @@ struct ConversationPane: View {
                 let ready = model.awaitedName(store.ref) == nil
                 Composer(
                     store: store, session: session, ready: ready, waiting: unseen, focused: $typing,
-                    stops: cramped && working && cards.isEmpty ? commands : nil)
+                    stops: cramped && working && !asked ? commands : nil)
                     // Kept, with what is in it, while somebody writes in a card.
                     .frame(height: writes ? 0 : nil)
                     .clipped()
@@ -306,29 +311,18 @@ private struct SessionCard: View {
     @State private var position = ScrollPosition()
 
     var body: some View {
+        let page = open.ask.page
         Capped(limit: limit) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.xs) {
-                    // One card for each ask: what was chosen for one must not stand on the next.
-                    AskCard(open: open, openTerminal: openTerminal, toStart: { position.scrollTo(y: 0) })
-                        .id(open.mark)
-                    if others > 0 {
-                        Text(others == 1 ? "1 more after this" : "\(others) more after this")
-                            .font(Type.note)
-                            .foregroundStyle(.inkThird)
-                    }
-                }
-                .padding(Space.s)
+            if let page {
+                PageCard(open: open, page: page, openTerminal: openTerminal).id(open.mark)
+            } else {
+                question
             }
-            .scrollPosition($position)
-            .scrollBounceBehavior(.basedOnSize)
-            .fadingEdges()
-            .scrollIndicatorsFlash(onAppear: true)
         }
         .background {
             ZStack {
                 Color.surface
-                NeedsWash()
+                if page == nil { NeedsWash() }
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
@@ -336,6 +330,26 @@ private struct SessionCard: View {
             RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
                 .strokeBorder(Color.line, lineWidth: 0.66)
         }
+    }
+
+    private var question: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                // One card for each ask: what was chosen for one must not stand on the next.
+                AskCard(open: open, openTerminal: openTerminal, toStart: { position.scrollTo(y: 0) })
+                    .id(open.mark)
+                if others > 0 {
+                    Text(others == 1 ? "1 more after this" : "\(others) more after this")
+                        .font(Type.note)
+                        .foregroundStyle(.inkThird)
+                }
+            }
+            .padding(Space.s)
+        }
+        .scrollPosition($position)
+        .scrollBounceBehavior(.basedOnSize)
+        .fadingEdges()
+        .scrollIndicatorsFlash(onAppear: true)
     }
 }
 
@@ -624,7 +638,7 @@ private struct ItemList: View {
     /// An agent says it works, unless something waits or a card still says "Allowed": never both.
     private var workingSince: UInt64? {
         guard let session, session.isAgent, case .working(let since) = session.state,
-              cards.isEmpty
+              !cards.contains(where: { $0.ask.page == nil })
         else { return nil }
         return since
     }

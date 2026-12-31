@@ -75,9 +75,9 @@ extension AppModel {
         }
     }
 
-    /// The cards to draw: what waits, and what is being answered and is about to go.
+    /// The cards to draw: what waits or is open to be read, and what is being answered and is about to go.
     func cards(for ref: SessionRef) -> [OpenAsk] {
-        var cards = openAsks.filter { $0.ref == ref }
+        var cards = askCards.filter { $0.ref == ref }
         for held in answering.values where held.ask.ref == ref {
             if case .failed = held.state { continue }
             if !cards.contains(where: { $0.id == held.ask.id }) { cards.insert(held.ask, at: 0) }
