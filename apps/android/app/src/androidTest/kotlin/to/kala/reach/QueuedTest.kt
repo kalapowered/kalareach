@@ -17,6 +17,7 @@ import to.kala.reach.fake.FakeData
 import to.kala.reach.model.Go
 import to.kala.reach.model.Prefs
 import to.kala.reach.model.SessionRef
+import uniffi.kr_wire.Answer
 import uniffi.kr_wire.Ask
 
 /** Who writes into the message field what the agent asked on its card is told what their message waits for. */
@@ -50,6 +51,16 @@ class QueuedTest {
                 says("Queued")
                 asks(FakeData.plan().of("codex"))
                 says("Waits until you allow or deny")
+                // The answer is on its way, and then hasn't got through.
+                val core = app.model(null).core as FakeCore
+                it.onActivity { core.outOfReach() }
+                asks(FakeData.plan().of("codex"))
+                says("Waits until you allow or deny")
+                it.onActivity { app.model(null).run { answer(openAsks.single(), Answer.Deny(null)) } }
+                says("Queued")
+                core.givesUp.complete(Unit)
+                says("Waits until you allow or deny")
+                it.onActivity { core.inReach() }
                 asks()
                 says("Queued")
             } finally {

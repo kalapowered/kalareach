@@ -82,6 +82,7 @@ import to.kala.reach.design.TouchTarget
 import to.kala.reach.design.Type
 import to.kala.reach.design.fadeEnd
 import to.kala.reach.design.kala
+import to.kala.reach.model.Answering
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.ConversationStore
 import to.kala.reach.model.Go
@@ -318,7 +319,10 @@ private fun Said(model: AppModel, ref: SessionRef, text: String, files: List<Fil
 /** What a message to an agent waits for: the person, while the agent asks them something on its card. */
 @Composable
 private fun waitsFor(model: AppModel, ref: SessionRef): String {
-    val asks = model.openAsks.filter { it.ref == ref }
+    // One with an answer on its way waits for nobody.
+    val asks = model.openAsks.filter {
+        it.ref == ref && model.answering[it.id].let { answer -> answer == null || answer.state == Answering.State.Failed }
+    }
     val asked = asks.firstOrNull { it.id == model.wantAsk?.id } ?: asks.firstOrNull()
     return stringResource(
         when (asked?.ask?.what) {
