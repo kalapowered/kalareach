@@ -20,23 +20,24 @@ import to.kala.reach.model.Go
 import to.kala.reach.model.Prefs
 import to.kala.reach.push.Notifications
 
+/** A tap on a notification, as the system passes it on. */
+internal fun tap(on: PendingIntent) {
+    val options = ActivityOptions.makeBasic()
+    if (Build.VERSION.SDK_INT >= 36) {
+        options.setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS)
+    } else if (Build.VERSION.SDK_INT >= 34) {
+        @Suppress("DEPRECATION")
+        options.setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+    }
+    on.send(ApplicationProvider.getApplicationContext(), 0, null, null, null, null, options.toBundle())
+}
+
 /** What a tap on a notification does to an app that is open, on a made-up computer of the debug build. */
 @OptIn(ExperimentalTestApi::class)
 class DoorTest {
     @get:Rule val screen = createEmptyComposeRule()
 
     private val app = ApplicationProvider.getApplicationContext<ReachApp>()
-
-    private fun tap(on: PendingIntent) {
-        val options = ActivityOptions.makeBasic()
-        if (Build.VERSION.SDK_INT >= 36) {
-            options.setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS)
-        } else if (Build.VERSION.SDK_INT >= 34) {
-            @Suppress("DEPRECATION")
-            options.setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
-        }
-        on.send(app, 0, null, null, null, null, options.toBundle())
-    }
 
     @Test
     fun theOpenAppStaysAndShowsTheSession() {

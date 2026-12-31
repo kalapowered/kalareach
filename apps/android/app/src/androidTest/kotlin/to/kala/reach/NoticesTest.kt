@@ -3,6 +3,7 @@
 package to.kala.reach
 
 import android.Manifest
+import android.accessibilityservice.AccessibilityService
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.Intent
@@ -21,6 +22,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
+import to.kala.reach.model.Go
 import to.kala.reach.model.Prefs
 import to.kala.reach.push.End
 import to.kala.reach.push.Notifications
@@ -44,6 +46,15 @@ class NoticesTest {
         val opened = OpenedNote(note, "Studio Mac")
         Notifications.shows(app, opened, sealed = id, push = id, loud = true, handed = 0)
         return opened to id
+    }
+
+    /** The word that a session of that computer is done. */
+    private fun finished(session: String, title: String) {
+        val id = "$title-${System.nanoTime()}"
+        val note = Note("studio", session, System.currentTimeMillis().toULong(), title, "All done.", NoteWhat.Finished)
+        Notifications.shows(app, OpenedNote(note, "Studio Mac"), sealed = id, push = id, loud = true, handed = 0)
+        until { shown(title) != null }
+        assertNotNull(shown(title))
     }
 
     /** An Allow from the notification, with what became of it. */
@@ -76,6 +87,7 @@ class NoticesTest {
         Prefs(app).apply {
             askedNotifications = true
             notifyNeeds = true
+            notifyFinished = true
         }
         notices.cancelAll()
         ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java).putExtra("fake", "held")).use {
@@ -131,6 +143,35 @@ class NoticesTest {
         until { shown("the new question") != null }
         assertNotNull(shown("the new question"))
         scenario.moveToState(Lifecycle.State.RESUMED)
+    }
+
+    /** The app was left with one session open, and another one is done too. */
+    @Test
+    fun onlyTheSessionThatIsLookedAtLosesItsNotification() = open { scenario ->
+        fun open(session: String) = app.model(null).onScreen?.session == session
+        // Under a test, pages are drawn only while the test waits for them this way. For some seconds
+        // after Home, Android may hold back what would come to the front.
+        fun page(there: () -> Boolean) = screen.waitUntil(20_000, there)
+        tap(Notifications.open(app, "studio", "codex"))
+        page { open("codex") }
+        InstrumentationRegistry.getInstrumentation().uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+        until { scenario.state == Lifecycle.State.CREATED }
+        finished("codex", "the one that was open")
+        finished("claude", "the other one")
+
+        tap(Notifications.open(app, "studio", "claude"))
+        page { open("claude") && shown("the other one") == null }
+        assertNotNull(shown("the one that was open"))
+
+        // Back in the first one, and away; it is seen as soon as the app comes back, without a tap on it.
+        tap(Notifications.open(app, "studio", "codex"))
+        page { open("codex") && shown("the one that was open") == null }
+        InstrumentationRegistry.getInstrumentation().uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+        until { scenario.state == Lifecycle.State.CREATED }
+        finished("codex", "done while away")
+        app.startActivity(app.packageManager.getLaunchIntentForPackage(app.packageName)!!)
+        page { shown("done while away") == null }
+        scenario.onActivity { app.model(null).go(Go.Home) }
     }
 
     @Test

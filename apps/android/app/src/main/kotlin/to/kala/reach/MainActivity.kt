@@ -159,6 +159,9 @@ class MainActivity : ComponentActivity() {
         // the activity before the camera is up.
         if (madeWay) model?.picking = false
         madeWay = false
+        // What the open session was notified of meanwhile is seen now. A tapped notification has its
+        // page on the way before this, or it waits for the lock screen to go: then nothing is seen yet.
+        if (behindLock == null) model?.go(Go.Look)
     }
 
     override fun onNewIntent(intent: Intent) {

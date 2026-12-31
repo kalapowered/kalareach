@@ -42,7 +42,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
@@ -107,13 +106,7 @@ fun Root(model: AppModel) {
             if (home && model.hasMachines && !model.prefs.askedNotifications) model.offerNotifications = true
         }
         LaunchedEffect(entry) {
-            val e = entry
-            model.look(if (e?.destination?.route == SESSION) SessionRef(e.arg("machine"), e.arg("session")) else null)
-        }
-        // Back in front with a session already open: what it was notified of meanwhile is seen now.
-        LifecycleStartEffect(model) {
-            model.look(model.onScreen)
-            onStopOrDispose {}
+            model.look(entry?.session())
         }
 
         Surface(Modifier.fillMaxSize(), color = kala.ground, contentColor = kala.ink) {
@@ -212,12 +205,15 @@ private fun Screens(model: AppModel, nav: NavHostController, wide: Boolean) {
     )
 }
 
+/** The session whose page this is. */
+private fun NavBackStackEntry.session() =
+    if (destination.route == SESSION) SessionRef(arg("machine"), arg("session")) else null
+
 private fun follow(model: AppModel, nav: NavHostController, go: Go) {
     val current = nav.currentBackStackEntry?.destination?.route
     when (go) {
         is Go.Open -> {
-            val open = nav.currentBackStackEntry?.takeIf { current == SESSION }
-                ?.let { SessionRef(it.arg("machine"), it.arg("session")) }
+            val open = nav.currentBackStackEntry?.session()
             // A tap on a notification of the session that is open: a new page of it would blink.
             if (go.ref == open) {
                 model.wantEnd = open
@@ -241,6 +237,7 @@ private fun follow(model: AppModel, nav: NavHostController, go: Go) {
         Go.Account -> nav.navigate("account") { launchSingleTop = true }
         Go.Back -> if (nav.previousBackStackEntry != null) nav.popBackStack()
         Go.Home -> nav.popBackStack(nav.graph.startDestinationId, inclusive = false)
+        Go.Look -> nav.currentBackStackEntry?.session()?.let(model::look)
     }
 }
 

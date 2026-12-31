@@ -113,6 +113,8 @@ sealed interface Go {
     data object Account : Go
     data object Back : Go
     data object Home : Go
+    /** Nowhere: the app is back in front, and the person looks at the page that is open once all before it is done. */
+    data object Look : Go
 }
 
 class AppModel(
