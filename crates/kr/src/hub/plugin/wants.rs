@@ -100,7 +100,8 @@ pub fn want(follower: &Arc<Follower>, asked: Asked, want: Want, tail: Vec<u8>) {
         Want::PassOn { hook } => follower.pass_on(&hook, asked),
 
         Want::Reopens { with } => {
-            if follower.state().was_front {
+            // The person has left one that has ended, and nothing would forget what it notes now.
+            if follower.state().was_front && (with.is_none() || follower.is_there()) {
                 follower.reopens(with);
             }
             asked.done();

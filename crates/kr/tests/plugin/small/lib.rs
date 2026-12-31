@@ -27,6 +27,9 @@ const BOOK: &str = "book.jsonl";
 /// The phone gets the first row of the screen instead of messages.
 static ROWS: AtomicBool = AtomicBool::new(false);
 
+/// It notes its conversation once the program has ended.
+static LATE: AtomicBool = AtomicBool::new(false);
+
 async fn start(started: Started) {
     let Started { cx, mut events, start, saved, parcel } = started;
     if let Some(parcel) = parcel {
@@ -92,6 +95,10 @@ async fn start(started: Started) {
         read(&cx, &batch);
     }
     reader.abort();
+    if LATE.load(Relaxed) {
+        cx.goes_on("Small", &["again"]);
+        cx.put("noted", What::Wrote { text: "noted it late".to_owned(), writing: false });
+    }
 }
 
 /// Words for it wait until it has drawn something.
@@ -129,6 +136,10 @@ fn read(cx: &Cx, batch: &Batch) {
 fn person(cx: &Cx, id: u64, wish: Wish, done: Done) {
     match wish {
         Wish::Say { text, .. } if text == "break" => panic!("as the test wants it"),
+        Wish::Say { text, .. } if text == "note late" => {
+            LATE.store(true, Relaxed);
+            done.send(Did::Done);
+        }
         Wish::Say { text, .. } if text == "eat" => {
             // It is given back to the module, but never by the module to the computer.
             drop(std::hint::black_box(vec![1_u8; 40 << 20]));
