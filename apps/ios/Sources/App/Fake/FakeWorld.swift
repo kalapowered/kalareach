@@ -14,7 +14,7 @@ final class FakeWorld {
     /// What the "slow" link still has to carry.
     private(set) var unconfirmed: [Unconfirmed] = []
     private let scenario: String
-    /// The question of "asks-over" is on its way.
+    /// The question of "asks-over" or "two-questions-late" is on its way.
     private var asksOver = false
     private var conversations: [String: any ConversationListener] = [:]
     private var items: [String: [Item]] = [:]
@@ -317,6 +317,15 @@ final class FakeWorld {
             ask.session = "claude"
             after(20_000) { [ask] in
                 self.cards[0].asks = [ask]
+                self.publish()
+            }
+        }
+        // Its `kr` has just started: an ask of before comes back some seconds after the first list.
+        if scenario == "two-questions-late", session == "claude", !asksOver {
+            asksOver = true
+            after(2_000) { self.publish() }
+            after(7_000) {
+                self.cards[0].asks.append(FakeData.migration)
                 self.publish()
             }
         }

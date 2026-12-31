@@ -48,7 +48,9 @@ final class AppModel {
     /// The machines that were away when this phone last knew. Kept, as the app starts by looking for all.
     private var away: Set<String> = []
 
-    var path: [Route] = []
+    var path: [Route] = [] {
+        didSet { if let tapped, path.last != .session(tapped.ref) { self.tapped = nil } }
+    }
     var tab: HomeTab = .machines
     var pairing: PairingRequest?
     var newSession: NewSessionRequest?
@@ -68,8 +70,11 @@ final class AppModel {
         didSet { if keeps { UserDefaults.standard.set(putOff, forKey: Self.putOffKey) } }
     }
     static let putOffKey = "asks.put-off"
-    /// The ask whose notification was tapped, until its computer says that it doesn't wait any more.
-    private var tapped: (ask: String, ref: SessionRef)?
+    /// The ask whose notification was tapped, until it is over or its page is left. It can come some seconds after
+    /// the first list of a computer whose `kr` has only just started, so it is over once it was `there` and isn't
+    /// any more, or hasn't come 15 seconds after that list.
+    private var tapped: (ask: String, ref: SessionRef, there: Bool)?
+    @ObservationIgnored private var tappedMissing: Task<Void, Never>?
     /// Asks whose turn didn't come before the sheet went. They come up when the app is opened the next time.
     private var unseen: Set<String> = []
     /// What the person has opened over a screen: a file, a page, a picker. The sheet waits.
@@ -94,7 +99,9 @@ final class AppModel {
     /// The session on screen, whose asks show in its conversation already.
     var onScreen: SessionRef?
     /// The session of the screen at the top of the path, also while a web app covers it.
-    @ObservationIgnored var shown: SessionRef?
+    @ObservationIgnored var shown: SessionRef? {
+        didSet { if let tapped, let shown, shown != tapped.ref { self.tapped = nil } }
+    }
     /// The session whose Terminal is in front: its asks don't show there, so the sheet brings them.
     var inTerminal: SessionRef?
 
@@ -271,8 +278,7 @@ final class AppModel {
 
     /// The ask whose notification was tapped, while its page is open. No other one comes over it.
     var openedAsk: String? {
-        guard let tapped, case .session(let last)? = path.last, (shown ?? last) == tapped.ref,
-              card(tapped.ref.machine)?.live == true else { return nil }
+        guard let tapped, card(tapped.ref.machine)?.live == true else { return nil }
         return tapped.ask
     }
 
@@ -298,8 +304,11 @@ final class AppModel {
     /// The notification of an ask was tapped.
     func openAsk(_ ask: String, of ref: SessionRef) {
         bringBack(ask, of: ref)
-        tapped = (ask, ref)
         open(ref)
+        tappedMissing?.cancel()
+        tappedMissing = nil
+        tapped = (ask, ref, there: false)
+        passTapped()
     }
 
     /// The name of a program that is on its way in a session: started from this phone and not yet in
@@ -331,9 +340,17 @@ final class AppModel {
 
     /// Once the tapped ask is over, the others may come.
     private func passTapped() {
-        guard let tapped, card(tapped.ref.machine)?.link.isConnected == true,
-              !openAsks.contains(where: { $0.id == tapped.ask }) else { return }
-        self.tapped = nil
+        guard let tapped, card(tapped.ref.machine)?.link.isConnected == true else { return }
+        if openAsks.contains(where: { $0.id == tapped.ask }) {
+            self.tapped?.there = true
+        } else if tapped.there {
+            self.tapped = nil
+        } else if tappedMissing == nil {
+            tappedMissing = Task { [weak self] in
+                guard (try? await Task.sleep(for: .seconds(15))) != nil, self?.tapped?.there == false else { return }
+                self?.tapped = nil
+            }
+        }
     }
 
     /// When what waits on a machine changes, the notifications that are over go. After a moment:
@@ -425,8 +442,6 @@ final class AppModel {
         // A swipe changes the session shown and leaves the path as it was, so the screen decides.
         // Before the screen is there, as after a restore, the path does.
         if case .session(let last)? = path.last, (shown ?? last) == ref { return }
-        // Until its screen is there, the path says what is shown.
-        shown = nil
         path.append(.session(ref))
     }
 

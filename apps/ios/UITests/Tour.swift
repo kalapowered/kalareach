@@ -807,7 +807,7 @@ class Screens: XCTestCase {
     /// the first is answered, or its page is left.
     func testNothingRisesOverATappedQuestion() {
         for way in ["allow", "back"] {
-            open("two-questions", extra: ["-tapped", "claude"])
+            open("two-questions", extra: ["-tapped"])
             XCTAssertTrue(app.staticTexts["1 of 2"].waitForExistence(timeout: 6), "nothing asks")
             XCTAssertTrue(exists("session-title", timeout: 10), "it didn't open")
             XCTAssertFalse(exists("not-now", timeout: 5), "another session's question is over it")
@@ -817,6 +817,24 @@ class Screens: XCTestCase {
             XCTAssertTrue(exists("not-now", timeout: 10), "the other question is lost: \(way)")
             XCTAssertTrue(app.staticTexts["Which branch should the release be cut from?"].exists)
         }
+    }
+
+    /// The computer's `kr` has only just started, and the question of the tapped notification comes some seconds
+    /// after its page. Until then the other one doesn't come either.
+    func testNothingRisesBeforeATappedQuestionIsThere() {
+        open("two-questions-late", extra: ["-tapped"])
+        XCTAssertTrue(exists("not-now"), "nothing asks")
+        XCTAssertTrue(exists("session-title", timeout: 10), "it didn't open")
+        XCTAssertTrue(app.staticTexts["npm run migrate -- --env staging"].firstMatch.waitForExistence(timeout: 15), "it never came")
+        XCTAssertFalse(exists("not-now", timeout: 5), "another session's question is over it")
+        tap("back")
+        XCTAssertTrue(exists("not-now", timeout: 10), "the other question is lost")
+        // Somebody answered it at the computer before the tap, so it never comes.
+        open("two-questions-over", extra: ["-tapped"])
+        XCTAssertTrue(exists("not-now"), "nothing asks")
+        XCTAssertTrue(exists("session-title", timeout: 10), "it didn't open")
+        XCTAssertFalse(exists("not-now", timeout: 5), "the other question didn't wait")
+        XCTAssertTrue(exists("not-now", timeout: 20), "the other question waits for one that is over")
     }
 
     /// The sheet waits under a file, and comes once that is closed.

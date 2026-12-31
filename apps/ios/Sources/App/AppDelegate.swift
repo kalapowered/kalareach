@@ -47,14 +47,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
             }
             let model = AppModel(core: fake, keeps: keeps)
             launch = .ready(model)
-            // As when the notification of what this session asks is tapped.
-            let arguments = ProcessInfo.processInfo.arguments
-            if let i = arguments.firstIndex(of: "-tapped"), i + 1 < arguments.count {
+            // As when the notification of the command that Claude Code asks for is tapped.
+            if ProcessInfo.processInfo.arguments.contains("-tapped") {
                 Task {
                     while !model.askUp { try? await Task.sleep(for: .seconds(1)) }
                     try? await Task.sleep(for: .seconds(4))
-                    guard let open = model.openAsks.first(where: { $0.ref.session == arguments[i + 1] }) else { return }
-                    model.openAsk(open.id, of: open.ref)
+                    let (machine, ask) = (model.machines[0].machine.id, FakeData.migration)
+                    model.openAsk(OpenAsk.key(machine, ask.id), of: SessionRef(machine: machine, session: ask.session))
                 }
             }
             return

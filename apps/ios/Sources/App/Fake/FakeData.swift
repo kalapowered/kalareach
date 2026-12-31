@@ -514,8 +514,8 @@ enum FakeData {
             // Nothing works, or Stop would have its square.
             cards[0].asks = []
             for i in cards[0].sessions.indices { cards[0].sessions[i].state = .idle }
-        case "question", "two-questions", "two-questions-away", "questions", "four-questions", "one-question",
-             "question-goes", "written-question":
+        case "question", "two-questions", "two-questions-away", "two-questions-late", "two-questions-over", "questions",
+             "four-questions", "one-question", "question-goes", "written-question":
             cards[0].sessions.insert(
                 session("release", "Claude Code", app: "claude", folder: home + "/work/app",
                         state: .needsYou(since: ago(200)), kind: .agent), at: 0)
