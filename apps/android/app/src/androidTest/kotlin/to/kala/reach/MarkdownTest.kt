@@ -8,8 +8,12 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
@@ -31,6 +35,22 @@ class MarkdownTest {
         for (text in listOf("Tests: 12 passed\nLint: clean", "a point\nand more", "said\nand done")) {
             screen.onNodeWithText(text).assertIsDisplayed()
         }
+    }
+
+    @Test
+    fun aListOfTasksHasBoxes() {
+        screen.setContent { Markdown("- [ ] milk\n- [x] bread\n  - [ ] with seeds\n- [ ]\n  butter\n- plain [x] point\n\n1. [ ] eggs") {} }
+        screen.onNode(hasText("milk") and hasContentDescription("To do")).assertIsDisplayed()
+        // One with a list of its own is read piece by piece.
+        screen.onNode(hasText("with seeds") and hasContentDescription("To do")).assertIsDisplayed()
+        screen.onNode(hasContentDescription("Done")).assertIsDisplayed()
+        screen.onNodeWithText("bread").assertIsDisplayed()
+        screen.onNodeWithText("plain [x] point").assertIsDisplayed()
+        screen.onNode(hasText("butter") and hasContentDescription("To do")).assertIsDisplayed()
+        // The number of a list says something, and stays.
+        screen.onNodeWithText("1.").assertIsDisplayed()
+        screen.onNodeWithText("[ ] eggs").assertIsDisplayed()
+        screen.onAllNodesWithText("[", substring = true).assertCountEquals(2)
     }
 
     @Test
