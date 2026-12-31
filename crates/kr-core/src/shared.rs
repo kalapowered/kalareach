@@ -1059,7 +1059,8 @@ async fn saver(shared: Arc<Shared>) {
             () = sleep_until(talks_due), if waiting => {}
         }
         let talks = Instant::now() >= talks_due;
-        if talks && !lock(&shared.changed_talks).is_empty() {
+        // Also where nothing waits yet: something may come before it is written.
+        if talks {
             talks_due = Instant::now() + TALKS_EVERY;
         }
         shared.save(talks);
