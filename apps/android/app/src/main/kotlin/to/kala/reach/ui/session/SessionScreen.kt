@@ -5,6 +5,7 @@
 
 package to.kala.reach.ui.session
 
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.animation.Crossfade
@@ -199,9 +200,10 @@ private fun TopBar(
     val next = stringResource(R.string.next_session)
     val previous = stringResource(R.string.previous_session)
 
-    // With large text the two names of the switch leave the title no room: they get a line of their
-    // own.
-    val stacked = LocalDensity.current.fontScale >= 1.3f
+    // With large text or on a narrow phone the two names of the switch leave the title no room for a
+    // word: they get a line of their own.
+    val large = LocalDensity.current.fontScale
+    val stacked = large >= 1.3f || LocalConfiguration.current.screenWidthDp < 88 + 272 * large
     val switch = @Composable { place: Modifier ->
         Segmented(
             listOf(stringResource(R.string.conversation), stringResource(R.string.terminal)),
