@@ -9,6 +9,7 @@ import android.content.Context
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -149,10 +150,12 @@ internal fun StaysClosed() {
     val up = WindowInsets.isImeVisible
     val here = rememberUpdatedState(LocalWindowInfo.current.isWindowFocused)
     val focus = LocalFocusManager.current
+    val keyboard = LocalContext.current.getSystemService(InputMethodManager::class.java)
     var was by remember { mutableStateOf(up) }
     LaunchedEffect(up) {
-        // One that goes with the app comes back with it.
-        if (was && !up && here.value) focus.clearFocus()
+        // One that goes with the app comes back with it. One that goes because words are being marked
+        // has no field any more, and without the focus the mark would go.
+        if (was && !up && here.value && keyboard.isAcceptingText) focus.clearFocus()
         was = up
     }
 }
