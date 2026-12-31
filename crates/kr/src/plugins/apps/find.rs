@@ -30,6 +30,9 @@ const EXTRA: &[&str] = &[
     // npm's own on Windows. Node's installer puts it in the PATH of the account that ran it only.
     #[cfg(windows)]
     "AppData/Roaming/npm",
+    // Yarn's own there, which nothing puts in the PATH when Yarn came from npm.
+    #[cfg(windows)]
+    "AppData/Local/Yarn/bin",
     ".volta/bin",
     ".local/share/mise/shims",
     ".asdf/shims",
