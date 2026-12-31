@@ -169,6 +169,12 @@ class NoticesTest {
         until { shown("not confirmed") == null }
         assertNull(shown("not confirmed"))
         assertNotNull(shown("refused"))
+        // The same word as a push, which has the name of the notification.
+        val at = System.currentTimeMillis().toULong()
+        val over = Note("studio", "claude", at, "Studio Mac", "", NoteWhat.Over(refused))
+        Notifications.shows(app, OpenedNote(over, "Studio Mac"), sealed = "over-$refused", push = refused, loud = false, handed = 0)
+        Thread.sleep(1_000)
+        assertNotNull(shown("refused"))
         scenario.moveToState(Lifecycle.State.RESUMED)
     }
 

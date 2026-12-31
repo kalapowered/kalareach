@@ -166,7 +166,7 @@ object Notifications {
                 val ask = OpenAsk.key(note.machine, what.ask)
                 done(context, ask)
                 // A turn that ended is no ask, and is taken away by its name alone.
-                if ((memory.getString("ask.$push", null) ?: ask) == ask) cancel(context, push)
+                if (memory.getString("ask.$push", null) == ask || memory.contains("turn.$push")) cancel(context, push)
                 return
             }
             is NoteWhat.Finished -> if (!prefs.notifyFinished || SessionRef(note.machine, note.session) == looked) return
@@ -178,6 +178,7 @@ object Notifications {
         if (ask != null && memory.contains("done.$ask")) return
         memory.edit {
             putString("ask.$push", ask)
+            if (note.what is NoteWhat.Finished) putBoolean("turn.$push", true)
             if (ask != null) putString("of.$ask", push)
             if (note.session.isNotEmpty()) {
                 val key = "session.${note.machine}/${note.session}"
@@ -420,6 +421,7 @@ object Notifications {
                 val id = key.substringAfter('.')
                 remove(key)
                 remove(if (key.startsWith("at.")) "ask.$id" else "of.$id")
+                if (key.startsWith("at.")) remove("turn.$id")
             }
             for ((key, value) in all) {
                 if (key.startsWith("session.") && value is Set<*>) {
@@ -431,7 +433,10 @@ object Notifications {
     }
 
     private fun cancel(context: Context, push: String) {
-        memory(context).edit { remove("ask.$push") }
+        memory(context).edit {
+            remove("ask.$push")
+            remove("turn.$push")
+        }
         hide(context, push)
     }
 
