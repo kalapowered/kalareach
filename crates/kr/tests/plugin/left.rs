@@ -30,10 +30,11 @@ async fn a_question_waits_for_an_instance_that_takes_long() {
     assert_eq!(shell.wrote_count("ran it"), 1);
 }
 
-/// A plugin may read the last lines of its program after the end, and note the conversation again.
-/// The person has left it, so no restart of the computer offers it.
+/// A plugin may read the last lines of its program after the end, and note the conversation only
+/// then. If it is the computer that goes down the next start offers that, and else the person has
+/// left it.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_conversation_that_is_noted_after_the_end_is_not_offered() {
+async fn a_conversation_that_is_noted_after_the_end_is_soon_forgotten() {
     let mut machine = Machine::start();
     start_files(&machine.home);
     small(&machine.home);
@@ -45,11 +46,12 @@ async fn a_conversation_that_is_noted_after_the_end_is_not_offered() {
     shell.say("note late", Vec::new());
     shell.say("leave", Vec::new());
     shell.wrote("noted it late").await;
-    // The list is written a moment after a change.
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let list = std::fs::read(machine.home.join(".kalareach/sessions.json")).unwrap();
-    let list: serde_json::Value = serde_json::from_slice(&list).unwrap();
-    let agents: Vec<_> =
-        list["sessions"].as_array().unwrap().iter().map(|one| &one["agent"]).collect();
-    assert_eq!(agents, [&serde_json::Value::Null]);
+    let noted = || {
+        let list = std::fs::read(machine.home.join(".kalareach/sessions.json")).unwrap();
+        let list: serde_json::Value = serde_json::from_slice(&list).unwrap();
+        list["sessions"].as_array().unwrap().iter().any(|one| one["agent"].is_object())
+    };
+    wait("it is kept", || noted().then_some(())).await;
+    tokio::time::sleep(Duration::from_secs(32)).await;
+    assert!(!noted());
 }

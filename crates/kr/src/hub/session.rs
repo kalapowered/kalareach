@@ -335,9 +335,14 @@ impl Cx {
     /// words follow it. After a restart of the computer a phone offers that. It is forgotten when
     /// the agent leaves.
     ///
-    /// `folder`: where the agent is, if that isn't where the shell is.
-    pub fn goes_on_in(&self, folder: Option<&str>, app: &str, name: &str, opens: &str) {
+    /// `folder`: where the agent is, if that isn't where the shell is. `left`: it has ended already,
+    /// so this is kept only for as long as that may be the computer that goes down.
+    pub fn goes_on_in(&self, folder: Option<&str>, app: &str, name: &str, opens: &str, left: bool) {
         self.hub.update(&self.session, |live| {
+            // Another one is there by now.
+            if left && live.agent.as_ref().is_some_and(|agent| !agent.left) {
+                return;
+            }
             live.untouched = false;
             let typed = live.starts.clone();
             live.agent = Some(Agent {
@@ -367,14 +372,18 @@ impl Cx {
             agent.map(|agent| agent.left = true).is_some()
         });
         if left == Some(true) {
-            let (hub, session) = (self.hub.clone(), self.session.clone());
-            tokio::spawn(async move {
-                tokio::time::sleep(GOES_DOWN).await;
-                hub.update(&session, |live| {
-                    live.agent.take_if(|agent| agent.left);
-                });
-            });
+            self.forget_left(&Handle::current());
         }
+    }
+
+    pub(super) fn forget_left(&self, runtime: &Handle) {
+        let (hub, session) = (self.hub.clone(), self.session.clone());
+        runtime.spawn(async move {
+            tokio::time::sleep(GOES_DOWN).await;
+            hub.update(&session, |live| {
+                live.agent.take_if(|agent| agent.left);
+            });
+        });
     }
 
     /// The agent that a restart of the computer ended here.

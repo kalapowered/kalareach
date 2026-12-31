@@ -106,8 +106,7 @@ pub fn want(follower: &Arc<Follower>, asked: Asked, want: Want, tail: Vec<u8>) {
         Want::PassOn { hook } => follower.pass_on(&hook, asked),
 
         Want::Reopens { with } => {
-            // The person has left one that has ended, and nothing would forget what it notes now.
-            if follower.state().was_front && (with.is_none() || follower.is_there()) {
+            if follower.state().was_front {
                 follower.reopens(with);
             }
             asked.done();
@@ -188,7 +187,11 @@ impl Follower {
         let words: Option<Vec<String>> = with.args.iter().map(word).collect();
         let Some(words) = words else { return self.cx.nothing_to_open() };
         let folder = Some(with.folder.as_str()).filter(|folder| !folder.is_empty());
-        self.cx.goes_on_in(folder, &self.module().id, &with.name, &words.join(" "));
+        let (app, words, left) = (&self.module().id, words.join(" "), !self.is_there());
+        self.cx.goes_on_in(folder, app, &with.name, &words, left);
+        if left {
+            self.cx.forget_left(&self.runtime);
+        }
     }
 
     fn keyboard(self: &Arc<Self>, wait: u32, asked: Asked) {
