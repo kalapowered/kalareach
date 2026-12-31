@@ -2288,6 +2288,43 @@ echo \"$1 got $answer\"
     assert!(done.output.trim_end().ends_with("/three got y"), "{}", done.output);
 }
 
+/// One ring for one question, whatever else the command starts and ends while it stands. The title
+/// that it writes makes each of the first rounds a new look at the screen.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_stays_the_same_while_programs_come_and_go() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let ask = "printf 'Go on? [y/N] '
+until read -t 1 answer; do
+    n=$((n + 1))
+    /bin/date >/dev/null
+    sleep 0.3
+    [ $n -gt 5 ] || printf '\\033]2;round %s\\007' $n
+done < /dev/tty
+echo got $answer
+";
+    std::fs::write(machine.home.join("ask"), ask).unwrap();
+    let busy = "(while [ ! -e ~/over ]; do sleep 0.3; done) &\nbash ~/ask\n";
+    std::fs::write(machine.home.join("outer"), busy).unwrap();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    // By itself, from a child of a script, and behind a pipe whose first program ends meanwhile.
+    for line in ["bash ~/ask", "bash ~/outer", "sleep 6 | bash ~/ask"] {
+        shell.prompt().await;
+        shell.say(line, Vec::new());
+        let card = shell.carded("Go on? [y/N]").await;
+        let until = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < until {
+            let now = shell.card().map(|card| card.ask);
+            assert_eq!(now.as_ref(), Some(&card.ask), "{line}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        shell.tap(&card, "y").await;
+        std::fs::write(machine.home.join("over"), "").unwrap();
+        let done = shell.done(line).await;
+        assert!(done.output.trim_end().ends_with("got y"), "{line}: {}", done.output);
+    }
+}
+
 /// A list that the shell's line opens, as fzf on Ctrl+R, runs in the shell's own group. The phone
 /// shows it as it is, and what is said picks from it.
 #[tokio::test(flavor = "multi_thread")]

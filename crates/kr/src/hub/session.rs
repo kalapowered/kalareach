@@ -891,6 +891,8 @@ pub(super) struct Task {
     desk: Desk,
     /// Who has the terminal: a process group, or zero for the shell.
     group: u32,
+    /// What led the group in front at the last look, the shell too.
+    leader: hold::Program,
     /// Who asked last whether the terminal is dark, and what they heard: from us, or from a window
     /// that is gone. Nothing while that window is there.
     told: Option<(u32, Option<bool>)>,
@@ -1080,6 +1082,7 @@ impl Task {
             size: start.size,
             desk,
             group: 0,
+            leader: hold::Program::default(),
             told,
             shell,
             over: None,
@@ -1866,14 +1869,16 @@ impl Task {
             && !self.shows_another()
             && self.question.open().is_none();
         let shell = self.own_shell();
-        let (program, name) = match &self.program {
-            Some(program) => (program.id(), program.name.as_str()),
-            None => (hold::Program { pid: self.shell_pid, started: 0 }, shell.kind()),
+        let (pid, name) = match &self.program {
+            Some(program) => (program.pid, program.name.as_str()),
+            None => (self.shell_pid, shell.kind()),
         };
         // The plugin of any other agent leaves its questions to this look.
         let lost = |over: &Front| matches!(over, Front::Plugin(plugin) if plugin.unfollowed());
         let back_only = self.over.as_ref().is_some_and(lost);
-        let front = may.then(|| waits::Front { program, name, tty: &self.tty, unrun, back_only });
+        let leader = self.leader;
+        let front =
+            may.then(|| waits::Front { pid, leader, name, tty: &self.tty, unrun, back_only });
         self.waits.look(&self.cx, &self.view, front, answer);
         // A card about a line that hasn't run asks nothing that a line could answer.
         if self.waits.up() && (self.command.is_some() || !self.marked) {
@@ -2329,6 +2334,8 @@ impl Task {
         }
         self.shell_pid = info.shell;
         self.group = group(&info);
+        let started = kr_hold::started(info.front).unwrap_or_default();
+        self.leader = hold::Program { pid: info.front, started };
         self.show_ground();
         let program = match info.front {
             0 => None,

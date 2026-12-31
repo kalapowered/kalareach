@@ -47,7 +47,7 @@ pub struct Left {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Carded {
     pub id: String,
-    /// The program that asks.
+    /// Who asks, as [`crate::hub::waits::Front::leader`].
     pub of: hold::Program,
     /// Its picture, and the stamp that is part of that.
     pub seen: u64,

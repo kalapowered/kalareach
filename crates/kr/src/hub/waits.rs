@@ -25,7 +25,7 @@ const AGAIN: Duration = Duration::from_millis(300);
 
 pub struct Waits {
     card: TerminalCard,
-    /// The program that the card is for.
+    /// Whose question the card is for, as [`Front::leader`].
     of: hold::Program,
     /// When to look at the screen.
     pub look: Option<Instant>,
@@ -59,7 +59,9 @@ impl Default for Waits {
 
 /// Who may be asking.
 pub struct Front<'a> {
-    pub program: hold::Program,
+    pub pid: u32,
+    /// What leads its process group. Others in the group may come and go while a question stands.
+    pub leader: hold::Program,
     pub name: &'a str,
     pub tty: &'a str,
     /// Since when a line typed at the shell's prompt hasn't run, and the shell's words if it has
@@ -147,13 +149,16 @@ impl Waits {
         if front.is_none() && !self.card.up() {
             return;
         }
-        if let Some(front) = &front
-            && front.program != self.of
-        {
-            // It may ask the same in the same place, and what a phone answers the one before is on
-            // its way.
-            self.card.withdraw();
-            self.of = front.program;
+        if let Some(Front { leader, .. }) = front {
+            // The first program of a pipe may end while a later one asks.
+            let same = leader.pid == self.of.pid
+                && (leader.started == self.of.started || leader.started == 0);
+            if !same {
+                // Another one may ask the same in the same place, while a phone's answer to the one
+                // before is on its way.
+                self.card.withdraw();
+                self.of = leader;
+            }
         }
         let rows = view.text_rows();
         let (row, _) = view.cursor();
@@ -173,7 +178,7 @@ impl Waits {
             .filter(|asked| !asked.above || self.typed.is_none_or(|typed| self.printed > typed));
         let lost = front.as_ref().is_some_and(|front| front.back_only);
         let found = found.filter(|asked| !lost || asked.keys.iter().any(|key| key == "esc"));
-        let (pid, name) = front.map_or((0, ""), |front| (front.program.pid, front.name));
+        let (pid, name) = front.map_or((0, ""), |front| (front.pid, front.name));
         // Some programs rename themselves to nothing that reads as a name.
         let name = if name.is_empty() { "Terminal" } else { name };
         let plugin = plugins::for_command(name);
