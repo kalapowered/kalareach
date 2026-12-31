@@ -1302,7 +1302,10 @@ def panel(r):
 
 
 def new_and_back(r):
-    r.run("claude/new")
+    # It asks first, because this conversation has messages.
+    does = r.commands()["claude/new"]["does"]
+    check(does["is"] == "pick" and len(does["choices"]) == 1, does)
+    r.run("claude/new", does["choices"][0]["id"])
     r.wait("the note", lambda: any(i["what"].get("text") == "New conversation." for i in r.items()), 20)
     said = [i["what"]["text"] for i in r.items() if i["what"]["is"] == "said"]
     check("/clear" not in said, f"said: {said[-5:]}")
