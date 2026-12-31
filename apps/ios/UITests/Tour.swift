@@ -1260,11 +1260,11 @@ class Screens: XCTestCase {
 
     /// Within the card, which ends above the bar.
     private func drag(to element: XCUIElement, _ name: String) {
-        for _ in 0..<16 where !element.isHittable {
+        for _ in 0..<16 where !inReach(element) {
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
                 .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)))
         }
-        XCTAssertTrue(element.isHittable, "\(name) is out of reach")
+        XCTAssertTrue(inReach(element), "\(name) is out of reach")
     }
 
     /// What the fade at the end of a row hides takes no tap, and a swipe that begins there still scrolls.
@@ -1374,15 +1374,27 @@ class Screens: XCTestCase {
     private func pull(
         _ element: XCUIElement, _ name: String, down: Bool = false, file: StaticString = #filePath, line: UInt = #line
     ) {
+        _ = element.waitForExistence(timeout: 3)
         for _ in 0..<14 {
             // What only looks out above the bar at the bottom is under it where a tap would land.
-            if element.wait(for: \.isHittable, toEqual: true, timeout: 1),
+            if inReach(element),
                element.frame.midY < app.frame.height * 0.85 || !name.hasPrefix("session-") { break }
             let (low, high) = (CGVector(dx: 0.5, dy: 0.7), CGVector(dx: 0.5, dy: 0.45))
             app.coordinate(withNormalizedOffset: down ? high : low)
                 .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: down ? low : high))
         }
-        XCTAssertTrue(element.isHittable, "\(name) is out of reach", file: file, line: line)
+        XCTAssertTrue(inReach(element), "\(name) is out of reach", file: file, line: line)
+    }
+
+    /// In sight and free to be tapped, in a moment at the latest. For what is off the screen, iOS 27 fails
+    /// the test when it is asked.
+    private func inReach(_ element: XCUIElement) -> Bool {
+        for _ in 0..<4 {
+            let frame = element.exists ? element.frame : .zero
+            if !frame.isEmpty, app.frame.contains(CGPoint(x: frame.midX, y: frame.midY)), element.isHittable { return true }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        return false
     }
 
     /// A change in several files says which lines are of which.
