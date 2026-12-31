@@ -76,6 +76,11 @@ def works(words):
         while not typed.endswith(b"\r"):
             typed += os.read(0, 100)
         write("chose with " + repr(typed))
+    elif words == "choose twice":
+        for asked in ("Which tea?", "Which cup?"):
+            show(asked + "\r\n  black\r\n  green")
+            os.read(0, 100)
+        write("chose twice")
     elif words == "pages":
         # Two to read, side by side.
         pages, at, keys = ["Usage", "Status"], 0, b""

@@ -79,6 +79,11 @@ impl Follower {
             return None;
         };
         let only_back = asks.only_back || terminal_card::buys(&rows, Some(&self.module().manifest));
+        // Another question gets another card, so that a phone hears of it, and by its own words.
+        if asks.page.is_none() && card.is_another(&asks.text) {
+            card.turn_away();
+            card.close();
+        }
         (card.given, card.says, card.types) = (asks.keys, asks.says, asks.types);
         card.page = asks.page;
         (card.typed, card.stands_since) = (typed, stands_since);

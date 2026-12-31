@@ -920,6 +920,35 @@ async fn nothing_is_typed_into_a_dialog_that_nobody_has_seen() {
     }
 }
 
+/// A locked phone rings for each, and names what is asked now.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dialog_that_takes_the_place_of_another_has_a_name_of_its_own() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    small(&machine.home);
+    machine.restart();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.start_program("./small").await;
+    shell.kind(SessionKind::Agent).await;
+    shell.say("choose twice", Vec::new());
+    let mut ids = Vec::new();
+    for asked in ["Which tea?", "Which cup?"] {
+        let dialog = || {
+            shell.questions().into_iter().find_map(|ask| match ask.what {
+                AskWhat::InTerminal { text, seen, .. } if text == asked => Some((ask.id, seen)),
+                _ => None,
+            })
+        };
+        let (id, seen) = wait("the dialog", dialog).await;
+        let key = Answer::Key { key: "1".to_owned(), seen };
+        shell.core.answer(shell.machine.clone(), id.clone(), key).await.unwrap();
+        ids.push(id);
+    }
+    shell.wrote("chose twice").await;
+    assert_ne!(ids[0], ids[1]);
+}
+
 /// The phone has said that nobody knows, and the person has looked or gone on since.
 #[tokio::test(flavor = "multi_thread")]
 async fn no_key_goes_in_after_the_phone_has_given_up() {

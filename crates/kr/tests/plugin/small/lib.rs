@@ -387,11 +387,12 @@ fn dialog(cx: &Cx) {
     spawn(async move {
         loop {
             let screen = Arc::clone(&screens.borrow_and_update());
-            let card = (screen.row(0) == "Which tea?").then(|| Card {
+            let asked = screen.row(0).to_owned();
+            let card = matches!(&*asked, "Which tea?" | "Which cup?").then(|| Card {
                 picture: screen.picture(),
                 rows: vec![0, 1, 2],
-                says: vec!["Which tea?".to_owned(), "1 black".to_owned(), "2 green".to_owned()],
-                text: "Which tea?".to_owned(),
+                says: vec![asked.clone(), "1 black".to_owned(), "2 green".to_owned()],
+                text: asked,
                 keys: ["1", "2", "down"].map(str::to_owned).to_vec(),
                 types: [
                     ("1".to_owned(), vec!["enter".to_owned()]),

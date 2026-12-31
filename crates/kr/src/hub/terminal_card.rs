@@ -227,6 +227,12 @@ impl TerminalCard {
         })
     }
 
+    /// The same for what a plugin says that it is called. Without a name it may just be hard to read.
+    pub fn is_another(&self, headline: &str) -> bool {
+        let named = |up: &&Up| !up.headline.is_empty() && !headline.is_empty();
+        self.up.as_ref().filter(named).is_some_and(|up| up.headline != headline)
+    }
+
     /// Whether this is what waited before the last start.
     pub fn knows(&self, rows: &[String], offer: &Offer) -> bool {
         let known = self.known.as_ref();
