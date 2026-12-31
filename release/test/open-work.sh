@@ -71,6 +71,7 @@ import json, os, sys
 print(next(os.path.dirname(one["manifest_path"]) for one in json.load(sys.stdin)["packages"] if one["name"] == "kr-plugins"))')
 if [ -n '${SIGNED:-}' ]; then
     curl -sS -f '$downloads/$old/kr-linux-x86_64.gz' -o given/old.gz
+    cp '${SIGNED:-}/$new/kr-linux-x86_64.gz' given/new.gz
 else
     openssl genpkey -algorithm ed25519 -out key.pem
     key=\$(openssl pkey -in key.pem -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n')
