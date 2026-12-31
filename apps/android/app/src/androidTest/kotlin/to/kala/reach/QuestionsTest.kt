@@ -86,20 +86,34 @@ class QuestionsTest {
 
     /** There the room above the keyboard is no higher than a few lines. */
     @Test
-    fun whoWritesOnTheCardOfAPhoneHeldSidewaysSeesTheField() = withKeyboard {
-        shown("ask-card", one) {
-            shell("wm user-rotation lock 1")
+    fun whoWritesOnTheCardOfAPhoneHeldSidewaysSeesTheField() =
+        field(one, "wm user-rotation lock 1", "wm user-rotation free")
+
+    /** There the question alone is as high as the room above the keyboard. */
+    @Test
+    fun whoWritesOnTheCardWithTheLargestTextSeesTheField() {
+        val asked = one.what as AskWhat.Question
+        val words = "Should the carts be kept in the database that the shop has already, or in a second service that has to be run and watched beside it?"
+        val long = one.copy(what = asked.copy(questions = asked.questions.map { it.copy(text = words) }))
+        field(long, "settings put system font_scale 2.0", "settings put system font_scale 1.0")
+    }
+
+    /** What is written on a card is in view, with the button, on a phone that has been [set] so. */
+    private fun field(ask: Ask, set: String, back: String) = withKeyboard {
+        shown("ask-card", ask) {
+            shell(set)
             try {
-                val question = (one.what as AskWhat.Question).questions.single()
+                val question = (ask.what as AskWhat.Question).questions.single()
                 val field = inside("ask-card", hasTestTag("free-${question.id}"))
                 screen.waitUntilExactlyOneExists(field, 10_000)
                 finger(field)
                 screen.waitUntil("the keyboard didn't come up", 10_000) { keyboard() }
+                until(field)
                 screen.onNode(field).performTextInput("mine")
                 until(field and hasText("mine"))
                 until(inside("ask-card", hasTestTag("send-answer") and hasText(app.getString(R.string.send_answer))))
             } finally {
-                shell("wm user-rotation free")
+                shell(back)
             }
         }
     }
