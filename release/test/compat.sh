@@ -36,7 +36,7 @@ next=$series.$(($(number_of "$after") + 1))
 [ "$old" != "$new" ] || { echo "kr before and kr after have the same number, $old" >&2; exit 1; }
 
 # A computer adds a phone of its account only when the two digits that the phone shows are typed.
-# The test builds of the apps from before 30 December 2026 06:00 (+02:00) show none, and a kr that
+# The first test builds of the apps, until 1798603200, show none, and a kr that
 # asks for them turns those away. Every later app must be added: a new kr works with the app of the
 # release before.
 may_refuse=

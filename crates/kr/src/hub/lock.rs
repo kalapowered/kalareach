@@ -102,7 +102,7 @@ pub fn elsewhere() -> Option<String> {
     let look = || {
         let here = system::boot_id();
         let text = std::fs::read_to_string(paths::main_lock()).ok()?;
-        // One from before 30 December 2026 has written nothing.
+        // One before 0.1.1511 has written nothing.
         let (boot, name) = text.split_once('\n')?;
         let other = !here.is_empty() && !boot.is_empty() && boot != here;
         // One from before that took over again here has left the text of an earlier start.

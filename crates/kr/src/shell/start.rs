@@ -243,7 +243,7 @@ fn place(file: &StartFile) -> io::Result<Option<(PathBuf, &str)>> {
 }
 
 /// After an update: the lines as this version writes them, where they are already. An installation
-/// from before 31 December 2026 has no note of where they are, and gets it here. Another `KR_HOME`
+/// by 0.1.1968 or before has no note of where they are, and gets it here. Another `KR_HOME`
 /// shares the start files, so only the real one does this. Says what it couldn't do.
 pub fn refresh() -> Vec<String> {
     if std::env::var_os("KR_HOME").is_some() {

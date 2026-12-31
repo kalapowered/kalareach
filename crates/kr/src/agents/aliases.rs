@@ -201,7 +201,7 @@ mod tests {
     }
 
     /// Settings in front of a program that runs the agent, longer than a button shows.
-    const CLC: &str = "noglob env -u ANTHROPIC_API_KEY SOME_TOOL_DEFER=1 SOME_TOOL_KEEPS_LOGS=1 \
+    const WRAPPED: &str = "noglob env -u ANTHROPIC_API_KEY SOME_TOOL_DEFER=1 SOME_TOOL_KEEPS_LOGS=1 \
                        claude-wrapper run --dangerously-skip-permissions";
 
     #[test]
@@ -272,12 +272,12 @@ mod tests {
         ] {
             assert!(!only_starts(app, more), "{more}");
         }
-        let zsh = format!("proj\0cd ~/work/claude-app\0clc\0{CLC}\0");
+        let zsh = format!("proj\0cd ~/work/claude-app\0ai\0{WRAPPED}\0");
         let aliases = read("zsh", &zsh, "");
         let start = aliases
             .iter()
             .filter(|alias| alias.agent && alias.only_starts("claude", &Shell::reading("zsh")));
-        assert_eq!(start.map(|alias| alias.name.as_str()).collect::<Vec<_>>(), ["clc"]);
+        assert_eq!(start.map(|alias| alias.name.as_str()).collect::<Vec<_>>(), ["ai"]);
         // The button has room for its beginning.
         let hint = &buttons(&aliases)[0].hint;
         assert!(hint.ends_with('…') && hint.chars().count() == SHOWN + 1, "{hint}");
@@ -306,10 +306,10 @@ mod tests {
             ("claude", "op run --env-file=.env -- claude"),
             ("claude", "aws-vault exec work -- claude"),
             ("claude", "caffeinate -i claude --dangerously-skip-permissions"),
-            ("claude", CLC),
+            ("claude", WRAPPED),
             ("claude", "source ~/.keys && claude"),
             // Another alias.
-            ("claude", "clc"),
+            ("claude", "ai"),
         ] {
             assert_eq!(past(app, stays, "zsh"), "", "{stays}");
         }

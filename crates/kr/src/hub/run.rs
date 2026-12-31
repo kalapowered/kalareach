@@ -18,7 +18,7 @@ pub fn main() -> ExitCode {
     if given("--watch") {
         return super::watch::watch(false);
     }
-    // Nobody watches a main process that a `kr` from before 30 December 2026 put on its own, and an
+    // Nobody watches a main process that a `kr` before 0.1.1427 put on its own, and an
     // update puts the next version in its place. Remove this once none is left. A test, which has a
     // `KR_HOME`, looks after its own.
     #[cfg(unix)]

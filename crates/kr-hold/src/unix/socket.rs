@@ -70,7 +70,7 @@ pub fn forget_dead(path: &Path) {
     let dead = match &held {
         // Where the lock can't be had, also because the drive has none, the holder may be alive.
         Ok(held) => held.try_lock().is_ok(),
-        // Holders from before 30 December 2026 have no such file.
+        // Holders before 0.1.1511 have no such file.
         Err(error) => error.kind() == io::ErrorKind::NotFound,
     };
     // The lock goes last, so that nobody takes the place in between.

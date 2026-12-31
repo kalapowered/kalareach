@@ -222,7 +222,7 @@ enum PushHooks {
         else { return .noData }
         let machine = opened.note.machine
         // By its identifier too: a notification that couldn't be opened says nothing else about itself.
-        // A `kr` from before 30 December 2026 used the ask's own id; drop that once none is in use.
+        // A `kr` before 0.1.878 used the ask's own id; drop that once none is in use.
         await Delivered.remove {
             let info = $0.request.content.userInfo
             return info["outcome"] == nil
