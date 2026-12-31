@@ -15,6 +15,7 @@ use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 const KR: &str = env!("CARGO_BIN_EXE_kr");
@@ -24,8 +25,11 @@ struct Home(PathBuf);
 
 impl Home {
     fn new(name: &str) -> Home {
-        // Short, because a socket path has about 100 characters at most.
-        let path = PathBuf::from(format!("/tmp/krt-{}-{name}", std::process::id()));
+        // With a number, or two tests that chose the same name would share it. Short, because a socket
+        // path has about 100 characters at most.
+        static HOMES: AtomicU32 = AtomicU32::new(0);
+        let number = HOMES.fetch_add(1, Ordering::Relaxed);
+        let path = PathBuf::from(format!("/tmp/krt-{}-{number}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(path.join("work")).unwrap();
         Home(std::fs::canonicalize(path).unwrap())
