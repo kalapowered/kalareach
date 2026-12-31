@@ -159,6 +159,27 @@ extension Screens {
         shot("late-reads")
     }
 
+    /// They leave again before the place where they had stopped is here. It isn't lost.
+    func testLeavesWhileTheRestComes() {
+        opened("back-60", extra: ["-keeps"])
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 2)
+        app.terminate()
+        app.launchArguments = ["-fake", "since-late-98", "-keeps"]
+        app.launch()
+        XCTAssertTrue(exists("message-field"), "not back in the session")
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertFalse(up.exists, "too late to leave before")
+        tap("pane-terminal")
+        Thread.sleep(forTimeInterval: 1)
+        tap("pane-conversation")
+        XCTAssertTrue(up.waitForExistence(timeout: 30), "no way to where the person stopped")
+        up.tap()
+        XCTAssertTrue(line.waitForExistence(timeout: 5), "no line")
+        let below = row("api has finished").frame.minY - line.frame.maxY
+        XCTAssertTrue((0..<30).contains(below), "not above the first new row: \(below)")
+    }
+
     /// What is new fits on the screen: there is a line and nothing to tap. It stays where it is when more comes.
     func testAFewNewRows() {
         opened("back-4")

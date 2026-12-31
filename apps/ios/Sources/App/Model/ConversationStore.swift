@@ -117,6 +117,8 @@ final class ConversationStore {
 
     /// From here on what comes is new.
     private func stopsHere() {
+        // They haven't got to where they had stopped: it isn't even here yet.
+        guard search == nil else { return }
         // The rest of a text that is still being written is to come. A page that has nothing yet says nothing.
         guard let last = items.last(where: { $0.stands && !$0.isWriting }) else { return }
         let time = items.last { began($0) != nil }.flatMap(began)

@@ -546,7 +546,8 @@ private struct ItemList: View {
         .onDisappear { store.reads(false) }
         // A line that only flew past has not been seen.
         .task(id: looked ? lineInView : nil) {
-            guard looked, lineInView != nil, (try? await Task.sleep(for: .milliseconds(500))) != nil else { return }
+            guard looked, let lineInView, lineInView == store.newSince?.place,
+                  (try? await Task.sleep(for: .milliseconds(500))) != nil else { return }
             store.foundNew()
         }
         .modifier(Settles(following: following) { if !hand.scrolling { toEnd(animated: true) } })
