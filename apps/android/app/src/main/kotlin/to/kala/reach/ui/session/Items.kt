@@ -95,6 +95,7 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
 import uniffi.kr_core.Sending
 import uniffi.kr_core.Trouble
+import uniffi.kr_wire.AskWhat
 import uniffi.kr_wire.FileRef
 import uniffi.kr_wire.Item
 import uniffi.kr_wire.RunState
@@ -198,7 +199,7 @@ fun ItemView(
             is What.Said -> if (what.held || what.queued && shell) {
                 Held(model, store, item.id, what.text, what.files, waits = !what.held)
             } else {
-                Said(model, store.ref, what.text, what.files, if (what.queued) stringResource(R.string.queued) else null)
+                Said(model, store.ref, what.text, what.files, if (what.queued) waitsFor(model, store.ref) else null)
             }
             is What.Wrote -> Column {
                 Markdown(if (what.writing) what.text + " ▍" else what.text, onLink = open)
@@ -312,6 +313,20 @@ private fun Said(model: AppModel, ref: SessionRef, text: String, files: List<Fil
         }
         if (note != null) Text(note, style = Type.caption, color = p.inkThird)
     }
+}
+
+/** What a message to an agent waits for: the person, while the agent asks them something on its card. */
+@Composable
+private fun waitsFor(model: AppModel, ref: SessionRef): String {
+    val asks = model.openAsks.filter { it.ref == ref }
+    val asked = asks.firstOrNull { it.id == model.wantAsk?.id } ?: asks.firstOrNull()
+    return stringResource(
+        when (asked?.ask?.what) {
+            is AskWhat.Question -> R.string.waits_for_answer
+            is AskWhat.Permission -> R.string.waits_for_allow
+            else -> R.string.queued
+        },
+    )
 }
 
 /**

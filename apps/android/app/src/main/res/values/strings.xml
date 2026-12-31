@@ -215,6 +215,8 @@
     <string name="program_on">%1$s on %2$s</string>
     <string name="program_wants">%1$s wants to %2$s</string>
     <string name="queued">Queued</string>
+    <string name="waits_for_answer">Waits until you answer the question</string>
+    <string name="waits_for_allow">Waits until you allow or deny</string>
     <string name="waits_for_command">Waits for the command that runs</string>
     <string name="reconnecting">Reconnecting</string>
     <string name="phone_offline">Your phone is offline</string>
