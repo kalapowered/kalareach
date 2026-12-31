@@ -2,6 +2,7 @@
 
 package to.kala.reach
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
@@ -30,6 +31,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import to.kala.reach.design.KalaTheme
+import to.kala.reach.design.LocalArrival
 import to.kala.reach.fake.FakeCore
 import to.kala.reach.fake.FakeData
 import to.kala.reach.model.AppModel
@@ -48,6 +50,7 @@ class AgentWordsTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private val fake = FakeCore(app, "agents")
+    private lateinit var model: AppModel
     private val report = hasText("Subagent finished: Check the page of orders")
     private val top = hasText("The page of orders is safe, but two of its calls are slow.")
     private val all = hasText("Show all")
@@ -56,9 +59,12 @@ class AgentWordsTest {
     @Before
     fun open() {
         Prefs(app).askedNotifications = true
-        lateinit var model: AppModel
         screen.runOnUiThread { model = AppModel(app, fake, Prefs(app), scope) }
-        screen.setContent { KalaTheme { SessionScreen(model, SessionRef("studio", "claude")) } }
+        screen.setContent {
+            CompositionLocalProvider(LocalArrival provides model.arrival) {
+                KalaTheme { SessionScreen(model, SessionRef("studio", "claude")) }
+            }
+        }
         screen.waitUntilAtLeastOneExists(hasText("Both are done.", substring = true), 10_000)
         screen.waitForIdle()
     }
@@ -132,6 +138,9 @@ class AgentWordsTest {
         screen.waitUntilExactlyOneExists(top and hasAnyAncestor(page), 10_000)
         screen.onNode(page).performScrollToNode(end)
         screen.onNode(end).assertIsDisplayed()
+        // A notification that is tapped now opens the page under it.
+        screen.runOnUiThread { model.makeWay() }
+        screen.waitUntilDoesNotExist(page, 10_000)
     }
 
     /** Such as an old one, of which the computer keeps less. */
