@@ -75,8 +75,12 @@ impl Follower {
         }
         match want {
             Want::Wait { item, message, at } => {
+                let was_sent = self.was_sent(&item);
                 let held = self.wait(&item, message, at);
                 asked.done();
+                if was_sent {
+                    self.is_back();
+                }
                 if held {
                     self.tell(Event::Waits { waits: self.waits() });
                 }
@@ -94,7 +98,7 @@ impl Follower {
                 yes(asked, took);
             }
             Want::Hold { item } => {
-                let was_sent = self.cx.waiting(&item).is_some_and(|message| message.sent);
+                let was_sent = self.was_sent(&item);
                 self.cx.hold(&item);
                 {
                     let mut state = self.state();
@@ -103,8 +107,7 @@ impl Follower {
                 }
                 yes(asked, self.cx.is_held(&item));
                 if was_sent {
-                    let cx = self.cx.clone();
-                    self.runtime.spawn(async move { stash::keep_sent(&cx).await });
+                    self.is_back();
                 }
             }
             Want::Forget { item, text, bad } => {
@@ -117,6 +120,16 @@ impl Follower {
             }
             _ => {}
         }
+    }
+
+    fn was_sent(&self, item: &str) -> bool {
+        self.cx.waiting(item).is_some_and(|message| message.sent)
+    }
+
+    /// One that was on its way isn't any more, and the next main process has to know that too.
+    fn is_back(&self) {
+        let cx = self.cx.clone();
+        self.runtime.spawn(async move { stash::keep_sent(&cx).await });
     }
 
     /// True: a Stop came after the person had said this, so it is held at once.

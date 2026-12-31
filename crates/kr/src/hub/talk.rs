@@ -302,10 +302,11 @@ impl Talk {
 
     /// After another main process, which left the list of those that were on their way. One from before
     /// plugins leaves that list as it was, and marks none of its own as sent. So the list goes first:
-    /// it says nothing of those.
-    pub fn taken_over(&mut self, sent: &[String], front: &Owner) {
+    /// it says nothing of those. True if there were any, and then the list has to be made anew.
+    // Remove this once no version from before plugins is updated any more.
+    pub fn taken_over(&mut self, sent: &[String], front: &Owner) -> bool {
         self.were_sending(sent);
-        self.all_owned(front);
+        self.all_owned(front)
     }
 
     /// These were on their way when the last main process ended, and no others. What was saved with
@@ -322,7 +323,9 @@ impl Talk {
     /// would send it twice.
     fn was_sending(&mut self, id: &str) {
         let held = self.item(id).is_some_and(is_held);
-        let Some(message) = self.queued.get_mut(id) else { return };
+        // What a version from before plugins says of its own is newer than the list.
+        let message = self.queued.get_mut(id).filter(|message| message.of.is_some());
+        let Some(message) = message else { return };
         message.sent = true;
         if held {
             let what = message.row(true, false);
@@ -350,18 +353,20 @@ impl Talk {
 
     /// Those from before plugins are this process's, which was in front then, and it may have them:
     /// that version didn't say so. One that is held may be of one that had ended. The shell's lines
-    /// are its own.
-    // Remove this once no version from before plugins is updated any more.
-    fn all_owned(&mut self, by: &Owner) {
+    /// are its own. True if there were any.
+    fn all_owned(&mut self, by: &Owner) -> bool {
         let held: Vec<String> =
             self.items.iter().filter(|item| is_held(item)).map(|item| item.id.clone()).collect();
+        let mut any = false;
         for (id, one) in &mut self.queued {
             if one.of.is_none() && one.conversation != SHELL_LINES {
+                any = true;
                 one.sent = !held.contains(id);
                 let plugin = if one.sent { by.plugin.clone() } else { String::new() };
                 one.of = Some(Owner { plugin, ..*by });
             }
         }
+        any
     }
 
     /// The messages that are on their way, or were.
@@ -413,7 +418,8 @@ impl Talk {
         waits.cloned().collect()
     }
 
-    /// Those that wait for an agent that has ended, in any conversation.
+    /// Those that wait for an agent that has ended, in any conversation. Which one it was isn't always
+    /// known after a version from before plugins, and then it may only be suspended.
     pub fn left_behind(&self) -> Vec<String> {
         let has_ended = |of: &Owner| of.pid != 0 && !of.is_there();
         let ended = |one: &Queued| one.of.as_ref().is_some_and(has_ended);
@@ -1046,15 +1052,9 @@ mod tests {
         let mut talk = Talk::new("e".into());
         ["before", "later"].iter().for_each(|id| message(&mut talk, id));
         talk.queued.values_mut().for_each(|one| (one.of, one.sent) = (None, false));
-        talk.taken_over(&["before".to_owned()], &owner(1));
+        assert!(talk.taken_over(&["before".to_owned()], &owner(1)), "the list has to be made anew");
         assert_eq!(talk.sent(), ["before", "later"]);
         assert!(!talk.is_held("before") && !talk.is_held("later"));
-    }
-
-    #[test]
-    fn a_held_message_from_before_plugins_goes_to_the_program_that_knows_it() {
-        let mut talk = Talk::new("e".into());
-        ["waits", "held"].iter().for_each(|id| message(&mut talk, id));
         assert!(!talk.taken_over(&talk.sent(), &owner(1)));
         assert!(!talk.is_held("before") && !talk.is_held("later"));
     }
@@ -1077,6 +1077,12 @@ mod tests {
         talk.queued.get_mut("ended").unwrap().of = Some(owner(u32::MAX));
         talk.queued.get_mut("unknown").unwrap().of = Some(Owner::default());
         assert_eq!(talk.left_behind(), ["ended"]);
+    }
+
+    #[test]
+    fn a_held_message_from_before_plugins_goes_to_the_program_that_knows_it() {
+        let mut talk = Talk::new("e".into());
+        ["waits", "held"].iter().for_each(|id| message(&mut talk, id));
         talk.hold("s", "held");
         // Another program was in front, or only the shell.
         for front in [owner(u32::MAX), Owner::default()] {

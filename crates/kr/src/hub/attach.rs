@@ -156,11 +156,12 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         .or_else(|| entry.as_ref().map(|entry| entry.folder.clone()))
         .or_else(|| system::folder_of(info.shell).map(|at| at.to_string_lossy().into_owned()))
         .unwrap_or_else(|| paths::home().to_string_lossy().into_owned());
+    let mut unlisted = false;
     let (view, mut conversation, kept, resumed, lost) = match left {
         Some(mut left) => {
             left.kept.talk.resume();
             let front = was_in_front(&left.resumed).unwrap_or_default();
-            left.kept.talk.taken_over(&sent, &front);
+            unlisted = left.kept.talk.taken_over(&sent, &front);
             hub.plugins.restore(id, &mut left.resumed);
             let lost = info.first > left.offset;
             let mut view = View::restore(left.size, left.offset, &left.snapshot, id);
@@ -267,6 +268,10 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         web_apps: Default::default(),
     });
     let cx = Cx::new(hub.clone(), id.to_owned(), client);
+    if unlisted {
+        // Before the session is kept, which says from then on that these were sent.
+        stash::keep_sent(&cx).await;
+    }
     cx.take_over_web_apps();
     if let Some(note) = pending.note {
         cx.put("restarted", What::Note { text: note, bad: false });
