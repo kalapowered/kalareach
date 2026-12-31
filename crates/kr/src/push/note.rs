@@ -69,6 +69,7 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
         open: None,
         cut_ok,
         whole: None,
+        asks: false,
     };
     // All of it, for the card, where the notification cuts the words.
     let mut long = None;
@@ -503,6 +504,7 @@ pub fn finished(machine: &Machine, session: &Session, reply: &str, at: u64, fail
         open: None,
         cut_ok: false,
         whole: None,
+        asks: asks && !failed,
     }
 }
 
@@ -521,6 +523,7 @@ pub fn word(machine: &Machine, word: &Word, folder: &str) -> Note {
         open: None,
         cut_ok: false,
         whole: None,
+        asks: false,
     }
 }
 
@@ -552,6 +555,7 @@ pub fn paired(machine: &Machine, phone: &str, name: &str, at: u64) -> Note {
         open: None,
         cut_ok: false,
         whole: None,
+        asks: false,
     }
 }
 
@@ -571,6 +575,7 @@ pub fn code_used(machine: &Machine, at: u64) -> Note {
         open: None,
         cut_ok: false,
         whole: None,
+        asks: false,
     }
 }
 
@@ -588,6 +593,7 @@ pub fn removed(machine: &Machine, name: &str, at: u64) -> Note {
         open: None,
         cut_ok: false,
         whole: None,
+        asks: false,
     }
 }
 
@@ -611,6 +617,7 @@ pub fn gone(machine: &Machine, ask: &str, at: u64) -> Note {
         open: None,
         cut_ok: false,
         whole: None,
+        asks: false,
     }
 }
 

@@ -227,6 +227,8 @@ struct Live {
     lookers: Vec<String>,
     /// When a phone last typed into it, in milliseconds since 1970.
     phone_typed: u64,
+    /// When somebody last saw what it says, on a phone or by closing its window.
+    looked: u64,
     /// In no list: `kr open` came in front, so its window shows another session, which has a row
     /// of its own. That is decided once. Who has this session open on a phone then keeps it, and it
     /// is back for good when somebody asks for it or it asks something.
@@ -340,6 +342,14 @@ impl Live {
             self.info.line.clone_from(&self.info.detail);
         }
         bounds::lines(&mut self.info);
+    }
+
+    /// Somebody has it in front of them, so what finished has been looked at now.
+    fn seen(&mut self) {
+        self.looked = now();
+        if matches!(self.state, SessionState::Finished { .. }) {
+            self.state = SessionState::Idle;
+        }
     }
 }
 
@@ -592,10 +602,7 @@ impl Hub {
             live.hidden = false;
             live.unseen = false;
             live.restored = false;
-            // What finished has been looked at now.
-            if matches!(live.state, SessionState::Finished { .. }) {
-                live.state = SessionState::Idle;
-            }
+            live.seen();
             live.wake.notify_one();
             live.arrived.notify_waiters();
         });
@@ -621,6 +628,14 @@ impl Hub {
         let state = self.state();
         let talk = state.sessions.get(session).map(|live| &live.talk);
         talk.and_then(|talk| talk.last_wrote()).unwrap_or_default().to_owned()
+    }
+
+    /// Whether somebody has seen this session since then, typed in it or written to its agent.
+    pub fn met_since(&self, session: &str, at: u64) -> bool {
+        self.state().sessions.get(session).is_some_and(|live| {
+            [live.looked, live.phone_typed, live.desk.typed].iter().any(|when| *when > at)
+                || live.talk.said_since(at)
+        })
     }
 
     /// The phones that look at a session now.
@@ -1335,6 +1350,7 @@ impl Hub {
             soon: false,
             lookers: Vec::new(),
             phone_typed: 0,
+            looked: 0,
             hidden: false,
             unseen: false,
             hold: None,
@@ -1357,6 +1373,12 @@ impl Hub {
             web_apps: Default::default(),
             info,
         });
+    }
+
+    /// For a test of what depends on how a session goes on: its state and its line now.
+    #[cfg(test)]
+    pub fn goes_on(&self, info: Session) {
+        self.update(&info.id, |live| (live.state, live.line) = (info.state, info.line));
     }
 
     fn attaching(&self, session: &str) -> Arc<tokio::sync::Mutex<()>> {

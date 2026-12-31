@@ -63,6 +63,11 @@ pub struct Note {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub whole: Option<String>,
+    /// A finished turn that ended on a question. It waits for the person, so it stands by itself,
+    /// beside what the session says later.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    pub asks: bool,
 }
 
 /// What [`Note::whole`] holds.

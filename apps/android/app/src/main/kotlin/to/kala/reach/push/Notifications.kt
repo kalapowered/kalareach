@@ -165,7 +165,8 @@ object Notifications {
             is NoteWhat.Over -> {
                 val ask = OpenAsk.key(note.machine, what.ask)
                 done(context, ask)
-                if (memory.getString("ask.$push", null) == ask) cancel(context, push)
+                // A turn that ended is no ask, and is taken away by its name alone.
+                if ((memory.getString("ask.$push", null) ?: ask) == ask) cancel(context, push)
                 return
             }
             is NoteWhat.Finished -> if (!prefs.notifyFinished || SessionRef(note.machine, note.session) == looked) return
@@ -504,7 +505,7 @@ object Notifications {
             .setSilent(!loud)
         // What waits for an answer stands by itself: in a group with older ones, its buttons are a
         // second tap away on a locked phone.
-        if (what !is NoteWhat.Finished) b.setGroup(WAITING + push)
+        if (what !is NoteWhat.Finished || note.asks) b.setGroup(WAITING + push)
         val screen = context.resources.configuration
         // The shade is a narrow panel also on a wide screen.
         val fit = NoteFit(minOf(screen.smallestScreenWidthDp, SHADE), screen.fontScale)

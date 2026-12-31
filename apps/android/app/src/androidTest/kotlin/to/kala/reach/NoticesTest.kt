@@ -195,6 +195,26 @@ class NoticesTest {
         assertNull(shown("done before their eyes"))
     }
 
+    /** What a turn asked at its end stays beside the next word of its session, until the computer takes it away. */
+    @Test
+    fun aQuestionAtTheEndOfATurnStandsByItselfUntilItIsOver() = open {
+        val at = System.currentTimeMillis().toULong()
+        fun shows(id: String, note: Note) {
+            val loud = note.what == NoteWhat.Finished
+            Notifications.shows(app, OpenedNote(note, "Studio Mac"), sealed = "$id-$loud", push = id, loud = loud, handed = 0)
+        }
+        val asked = Note("studio", "claude", at, "asked at the end", "May the beta start at noon?", NoteWhat.Finished, asks = true)
+        val id = "asks-${System.nanoTime()}"
+        shows(id, asked)
+        finished("claude", "done after that")
+        assertNotEquals(shown("done after that")!!.group, shown("asked at the end")!!.group)
+
+        shows(id, Note("studio", "", at, "Studio Mac", "", NoteWhat.Over(id)))
+        until { shown("asked at the end") == null }
+        assertNull(shown("asked at the end"))
+        assertNotNull(shown("done after that"))
+    }
+
     /** Opened, a question says what each choice means, and its header which folder it is about. */
     @Test
     fun aQuestionSaysWhatItsChoicesMeanWhereThatFits() = open {

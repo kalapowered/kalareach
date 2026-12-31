@@ -27,7 +27,8 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         content.title = note.title
         content.subtitle = note.folder
         content.body = note.body
-        content.threadIdentifier = note.session
+        // What a turn asked at its end stands by itself, or the next word of the session covers it.
+        content.threadIdentifier = note.asks ? "\(note.session)/asks" : note.session
         // The button reads the note again from the sealed text.
         content.userInfo["kr"] = sealed
         content.userInfo["mark"] = try? NoteChecks.mark(sealed, keep: KeychainStore())

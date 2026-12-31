@@ -8,7 +8,7 @@ use crate::plugins::apps;
 use crate::really::away;
 use crate::term::key_bytes;
 use crate::{paths, plugins, system};
-use kr_wire::{Call, Failure, Got, MachineSettings, SessionKind, SessionState, Why};
+use kr_wire::{Call, Failure, Got, MachineSettings, SessionKind, Why};
 use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -62,9 +62,7 @@ pub(super) async fn call(
         Call::Seen { session } => {
             hub.update(&session, |live| {
                 live.restored = false;
-                if matches!(live.state, SessionState::Finished { .. }) {
-                    live.state = SessionState::Idle;
-                }
+                live.seen();
             });
             Got::Done
         }

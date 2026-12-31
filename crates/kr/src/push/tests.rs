@@ -317,6 +317,69 @@ async fn a_phone_that_wants_no_word_of_a_finished_turn_still_hears_what_asks() {
     assert_eq!(rung, [pass_of("p1").pass, pass_of("p2").pass]);
 }
 
+/// A turn that ends with these words, as the hub tells the watcher.
+async fn turn_ends(test: &Test, line: &str) {
+    let state = |state| Session { line: line.into(), ..session(SessionKind::Agent, state) };
+    test.pusher.hub.goes_on(state(SessionState::Working { since: now() - 1_000 }));
+    tokio::task::yield_now().await;
+    test.pusher.hub.goes_on(state(SessionState::Finished { at: now(), failed: false }));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_question_at_the_end_of_a_turn_stays_until_somebody_has_seen_it() {
+    let mut test = Test::new(&["p1", "p2"]).await;
+    typed_ago(&test, Duration::from_secs(600));
+    let mut ids = async |line, asks| {
+        turn_ends(&test, line).await;
+        let (one, two) = (test.next().await, test.next().await);
+        assert!(one.loud && one.note.asks == asks && one.note.body == line, "{line}");
+        assert_eq!(one.id, two.id);
+        // Until the clock shows another time.
+        std::thread::sleep(Duration::from_millis(5));
+        one.id
+    };
+    let question = ids("May the beta start at noon?", true).await;
+    // The report of a helper in the background ends the next turn.
+    let report = ids("The helper has read all files.", false).await;
+    assert_ne!(question, report, "it would take the place of the question");
+    assert_eq!(ids("Or shall it start at one?", true).await, question);
+    test.quiet().await;
+    // A look on one phone counts for all of them.
+    drop(test.pusher.hub.looking("s1", "p1"));
+    let mut over = Vec::new();
+    for _ in 0..4 {
+        let push = test.next().await;
+        assert!(!push.loud && matches!(push.note.what, NoteWhat::Over { .. }));
+        over.push((push.pass, push.id));
+    }
+    over.sort();
+    let mut all: Vec<_> = ["p1", "p2"]
+        .iter()
+        .flat_map(|phone| [&question, &report].map(|id| (pass_of(phone).pass, id.clone())))
+        .collect();
+    all.sort();
+    assert_eq!(over, all);
+    test.quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_question_from_before_a_restart_stays_until_somebody_has_seen_it() {
+    let record = std::env::temp_dir().join(format!("kr-asked-{}.json", std::process::id()));
+    let at = now() - 60_000;
+    let rang = [[format!("asks-s1@{at}"), "p1".into()], [format!("asks-s9@{at}"), "p1".into()]];
+    std::fs::write(&record, serde_json::to_vec(&rang).unwrap()).unwrap();
+    let mut test = Test::with(&["p1"], Some(record.clone())).await;
+    typed_ago(&test, Duration::from_secs(600));
+    test.quiet().await;
+    drop(test.pusher.hub.looking("s1", "p1"));
+    let push = test.next().await;
+    assert_eq!((push.loud, push.note.what), (false, NoteWhat::Over { ask: "asks-s1".into() }));
+    test.quiet().await;
+    // Nothing is left of it, nor of the session that is gone.
+    assert_eq!(std::fs::read(&record).unwrap(), b"[]");
+    std::fs::remove_file(record).unwrap();
+}
+
 /// An agent in the middle of its turn says this.
 fn says(test: &Test, text: &str) {
     let app_name = "Claude Code".into();
@@ -495,7 +558,7 @@ async fn a_phone_that_had_the_session_open_gets_time_to_come_back_after_a_start(
 async fn a_turn_that_ends_right_after_a_start_rings_only_if_nobody_comes_back_to_it() {
     for back in [true, false] {
         let mut test = Test::with(&["p1"], None).await;
-        let finished = SessionState::Finished { at: 90_000, failed: false };
+        let finished = SessionState::Finished { at: now(), failed: false };
         let ended = session(SessionKind::Agent, finished);
         test.pusher.hub.typed_at_desk(ended.clone(), now() - 600_000);
         let mut seen = Seen::default();
