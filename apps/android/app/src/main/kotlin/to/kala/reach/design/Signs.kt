@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.outlined.Terminal
@@ -51,6 +52,7 @@ fun sign(name: String): ImageVector? = when (name) {
     "model" -> Icons.Outlined.Memory
     "new" -> Icons.Outlined.AddBox
     "paste" -> Icons.Outlined.ContentPaste
+    "permissions" -> Icons.Outlined.Shield
     "plan" -> Icons.Outlined.Map
     "resume" -> Icons.Outlined.History
     "review" -> Icons.Outlined.Checklist
