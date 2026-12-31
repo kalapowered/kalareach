@@ -720,7 +720,9 @@ def plan_back(r):
         r.answer(again, **{"is": "allow"})
         r.finished()
 
+    mark = r.place()
     r.say("Reply with the word HELLO.")
+    r.wait("reply", lambda: "HELLO" in r.said_by_claude(mark))
     r.finished()
     # An earlier plan, out of "accept edits", leaves nothing for a later one.
     pick("acceptEdits", "accepteditson")
@@ -1326,10 +1328,13 @@ def stream(r):
 
 def pickers(r):
     # With a conversation to read again, Claude Code asks before it switches.
+    mark = r.place()
     r.say("Reply with the word HELLO.")
+    r.wait("reply", lambda: "HELLO" in r.said_by_claude(mark))
     r.finished()
     # After `--continue` only the first answer says which model it is, and so which efforts it has.
-    have = r.wait("the effort", lambda: "claude/effort" in r.commands() and r.commands(), 30)
+    # Asked once: between two answers the buttons may become those of another state.
+    have = r.wait("the effort", lambda: (now := r.commands()) and "claude/effort" in now and now, 30)
     for wanted in ("claude/new", "claude/mode", "claude/effort", "claude/compact",
                    "claude/review", "claude/init", "claude/cmd/magic", "claude/skill/notes"):
         check(wanted in have, f"{wanted} in {sorted(have)}")
