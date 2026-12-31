@@ -1122,11 +1122,19 @@ impl Three {
 
     /// The computer shuts down: the sessions end, and the main process is asked to. It ends within
     /// this time, and all three are on the list still.
-    fn shuts_down(&self, mut main: Main, within: Duration) {
+    fn shuts_down(&self, mut main: Main, within: Duration, hangs_no_more: bool) {
         self.shells.iter().for_each(|shell| signal(*shell, libc::SIGKILL));
         std::thread::sleep(Duration::from_millis(300));
         let asked = Instant::now();
-        signal(main.0.id().cast_signed(), libc::SIGTERM);
+        let process = main.0.id().cast_signed();
+        if hangs_no_more {
+            // It hears of both at once.
+            signal(process, libc::SIGSTOP);
+            signal(self.hangs, libc::SIGCONT);
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        signal(process, libc::SIGTERM);
+        signal(process, libc::SIGCONT);
         let ended = loop {
             if let Some(ended) = main.0.try_wait().unwrap() {
                 break ended;
@@ -1154,7 +1162,23 @@ impl Three {
 fn a_shutdown_in_the_middle_of_an_update_loses_no_session() {
     let (three, main) = Three::open("midway");
     three.update(&main);
-    three.shuts_down(main, Duration::from_secs(12));
+    three.shuts_down(main, Duration::from_secs(12), false);
+}
+
+/// The word to end comes just before the new version takes over, and the computer is so busy with
+/// its shutdown that `update.json` can't be written for some seconds.
+#[test]
+fn a_shutdown_at_the_end_of_an_update_loses_no_session() {
+    let (three, main) = Three::open("handover");
+    three.update(&main);
+    let busy = std::fs::File::open(three.home.0.join("state.lock")).unwrap();
+    busy.lock().unwrap();
+    let busy = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(3));
+        drop(busy);
+    });
+    three.shuts_down(main, Duration::from_secs(6), true);
+    busy.join().unwrap();
 }
 
 /// The word to end comes while a main process still looks for its sessions, by a shutdown or by
@@ -1170,7 +1194,7 @@ fn a_shutdown_while_the_main_process_starts_loses_no_session() {
         if off {
             std::fs::write(three.home.0.join("off"), "").unwrap();
         }
-        three.shuts_down(main, Duration::from_secs(5));
+        three.shuts_down(main, Duration::from_secs(5), false);
     }
 }
 

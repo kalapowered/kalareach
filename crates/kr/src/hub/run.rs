@@ -19,8 +19,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
-use tokio::task::JoinHandle;
-use tokio::time::{Instant, sleep, sleep_until, timeout};
+#[cfg(unix)]
+use tokio::time::timeout;
+use tokio::time::{Instant, sleep, sleep_until};
 
 pub fn main() -> ExitCode {
     let given = |wanted: &str| std::env::args().any(|arg| arg == wanted);
@@ -123,6 +124,9 @@ fn prepare() -> anyhow::Result<Option<File>> {
 /// Runs until somebody wants it to end. True if a new version was installed and takes over now.
 async fn serve() -> anyhow::Result<bool> {
     let stop = stop_asked()?;
+    // Hears the same word once more, for the last look before a new version starts.
+    #[cfg(unix)]
+    let stop_after_all = stop_asked()?;
 
     let settings = settings::load();
     let hub = Hub::new(Machine {
@@ -146,6 +150,9 @@ async fn serve() -> anyhow::Result<bool> {
         _ = &mut asked_to_end => false,
         () = until_new_version(&hub, listener, due) => true,
     };
+    if !new_version {
+        update::stopped();
+    }
     hub.save_all().await;
     if new_version {
         // The new version reads it: what changed a moment ago is not to be lost.
@@ -155,7 +162,17 @@ async fn serve() -> anyhow::Result<bool> {
     if let Some(link) = hub.link() {
         link.stopping().await;
     }
-    Ok(new_version && !ends_now(asked_to_end).await)
+    if !new_version {
+        return Ok(false);
+    }
+    let ends = hub.frozen();
+    #[cfg(unix)]
+    let ends = ends || ends_now(stop_after_all).await;
+    if ends {
+        let _ = asked_to_end.await;
+        update::stopped();
+    }
+    Ok(!ends)
 }
 
 /// Waits for the word to end, from the start on. From then on the list of sessions stays as it is,
@@ -169,7 +186,6 @@ async fn leave_the_list(hub: Arc<Hub>, stop: impl Future<Output = ()>) {
         write_list(&hub);
     }
     hub.freeze();
-    update::stopped();
 }
 
 fn write_list(hub: &Hub) {
@@ -181,15 +197,16 @@ fn write_list(hub: &Hub) {
 /// Whether somebody wants it to end after all, asked last: a new version that starts while the
 /// computer shuts down would take the sessions that this ends for closed ones, and never hear of
 /// its own end.
-async fn ends_now(asked: JoinHandle<()>) -> bool {
+#[cfg(unix)]
+async fn ends_now(stop: impl Future<Output = ()>) -> bool {
     // From here on the word ends this process by itself, up to where the new version listens.
-    #[cfg(unix)]
     for signal in [libc::SIGTERM, libc::SIGINT] {
         // SAFETY: only gives the signal back what it does by itself.
         unsafe { libc::signal(signal, libc::SIG_DFL) };
     }
-    // One that came just before is heard within this time.
-    timeout(Duration::from_millis(100), asked).await.is_ok()
+    // One that came before that is heard by the time that a timer is, however busy the computer is
+    // as it shuts down. So this asks for the signal itself, and not whether another task has.
+    timeout(Duration::from_millis(100), stop).await.is_ok()
 }
 
 /// All that a main process does. It returns once a new version is installed and may take over.
