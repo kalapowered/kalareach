@@ -227,7 +227,7 @@ struct Live {
     lookers: Vec<String>,
     /// When a phone last typed into it, in milliseconds since 1970.
     phone_typed: u64,
-    /// When somebody last saw what it says, on a phone or by closing its window.
+    /// When a phone last showed it.
     looked: u64,
     /// In no list: `kr open` came in front, so its window shows another session, which has a row
     /// of its own. That is decided once. Who has this session open on a phone then keeps it, and it
@@ -636,11 +636,10 @@ impl Hub {
         talk.and_then(|talk| talk.last_wrote()).unwrap_or_default().to_owned()
     }
 
-    /// Whether somebody has seen this session since then, typed in it or written to its agent.
+    /// Whether somebody has seen this session on a phone since then, or typed in it.
     pub fn met_since(&self, session: &str, at: u64) -> bool {
         self.state().sessions.get(session).is_some_and(|live| {
             [live.looked, live.phone_typed, live.desk.typed].iter().any(|when| *when > at)
-                || live.talk.said_since(at)
         })
     }
 

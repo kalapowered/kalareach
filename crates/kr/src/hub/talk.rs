@@ -583,12 +583,6 @@ impl Talk {
         }
     }
 
-    /// Whether somebody has written to the agent since then.
-    pub fn said_since(&self, at: u64) -> bool {
-        let said = |item: &Item| matches!(item.what, What::Said { queued: false, held: false, .. });
-        self.items.iter().rev().any(|item| item.at > at && said(item))
-    }
-
     pub fn item(&self, id: &str) -> Option<&Item> {
         self.items.iter().rev().find(|item| item.id == id)
     }
