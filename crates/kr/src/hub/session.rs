@@ -1928,6 +1928,7 @@ impl Task {
         }
         self.fed |= keys;
         if stopped {
+            self.hold_startup();
             self.shell.hold_waiting(&self.cx);
             self.shell.taken_over(true);
             self.waits.overtaken();
@@ -1935,6 +1936,15 @@ impl Task {
         if keys && let Front::Shell(shell) = &mut self.shell {
             shell.typed_beside();
         }
+    }
+
+    /// Only the person sends now what this session was started for, if that still waits for the
+    /// prompt. Says whether it did.
+    fn hold_startup(&mut self) -> bool {
+        let Front::Shell(shell) = &mut self.shell else { return false };
+        let Some(line) = self.startup.take() else { return false };
+        shell.hold_first(&self.cx, &line, Unstarted::TypedFirst);
+        true
     }
 
     /// Something changed that was not in the output: an item, a state, who looks.
@@ -2924,7 +2934,7 @@ impl Task {
                 let read = Some(times.read);
                 self.cx.hub.live(&self.cx.session, |live| live.stopped = live.stopped.max(read));
             }
-            if ctrl_c && waits {
+            if ctrl_c && (self.hold_startup() || waits) {
                 self.shell.hold_waiting(&self.cx);
                 why = "That command had already ended. The lines that still waited are not sent. \
                        Tap Send under one to run it.";

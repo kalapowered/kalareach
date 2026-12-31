@@ -3219,6 +3219,36 @@ async fn a_program_waits_for_what_the_start_file_asks() {
     assert_eq!(answers, ["y", "", "correct horse"]);
 }
 
+/// A start file hangs. Whoever stops it doesn't mean what the phone starts there to run then: neither
+/// while that waits, nor once it is typed and nothing has read it, nor where the Stop is for a
+/// program that has just ended.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_waits_does_not_start_after_a_stop() {
+    for (after, late) in [(0, false), (8, false), (0, true)] {
+        let mut machine = Machine::start();
+        std::fs::create_dir_all(machine.home.join(".config/fish")).unwrap();
+        for file in [".zshrc", ".bashrc", ".bash_profile", ".config/fish/config.fish"] {
+            std::fs::write(machine.home.join(file), "echo begun\nsleep 60\n").unwrap();
+        }
+        let (shell, _talk, _watch) = start_app(&mut machine, Some("python")).await;
+        shell.shows("begun").await;
+        tokio::time::sleep(Duration::from_secs(after)).await;
+        let held = || wait("held", || shell.waits("python3").filter(|row| row.2));
+        if late {
+            let (machine, session) = (shell.machine.clone(), shell.session.clone());
+            let another = shell.now().front + 1;
+            shell.core.press(machine, session, another, vec!["ctrl+c".into()]);
+            held().await;
+        }
+        shell.press("ctrl+c");
+        let (line, ..) = held().await;
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert!(!shell.screen().contains(">>>"), "{}", shell.screen());
+        shell.row("held/send", &line).await;
+        shell.shows(">>>").await;
+    }
+}
+
 /// Prints and reads nothing, as a build does.
 const TICKS: &str = r#"
 import time
