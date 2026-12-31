@@ -3880,7 +3880,7 @@ async fn an_answer_goes_to_what_the_start_file_asks() {
     for (question, answer) in asks {
         for before in [true, false] {
             let mut machine = Machine::start();
-            let told = "printf %s \"$told\" > ~/told; sleep 1";
+            let told = "printf %s \"$told\" > ~/told; sleep 1; printf '' > ~/over";
             let sh = format!("sleep 1.2; printf '{question}'; read -r told; {told}");
             let fish = format!("sleep 1.2; read -P '{question}' told; {told}");
             start_with(&machine.home, &sh, &sh, &fish);
@@ -3895,6 +3895,10 @@ async fn an_answer_goes_to_what_the_start_file_asks() {
             wait("an answer", || std::fs::read_to_string(&told).ok().filter(|t| !t.is_empty()))
                 .await;
             assert_eq!(std::fs::read_to_string(&told).unwrap(), answer, "{question}");
+            // A phone sees no difference between the start file's last program and the prompt, and a
+            // line for that program that arrives behind it is refused.
+            let over = machine.home.join("over");
+            wait("the start file's end", || over.exists().then_some(())).await;
             shell.prompt().await;
             if !before {
                 shell.say("echo fi''rst", Vec::new());
