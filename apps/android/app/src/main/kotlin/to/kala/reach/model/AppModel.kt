@@ -9,6 +9,7 @@ import uniffi.kr_wire.What
 import uniffi.kr_wire.RunState
 import uniffi.kr_wire.Item
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -225,8 +226,8 @@ class AppModel(
     /** Asks that somebody else answered a moment ago. */
     val overtaken = mutableStateMapOf<String, Overtaken>()
 
-    /** Counts the notifications that were tapped: see [makeWay]. */
-    var arrival by mutableIntStateOf(0)
+    /** When a notification was tapped last, in milliseconds: see [makeWay]. */
+    var arrival by mutableLongStateOf(0)
         private set
 
     /**
@@ -234,7 +235,7 @@ class AppModel(
      * not answered: an offer comes again. The numbers of a new device stay until they are answered.
      */
     fun makeWay() {
-        arrival++
+        arrival = System.currentTimeMillis()
         newSession = null
         offerNotifications = false
         join?.takeIf { it.asksFirst }?.let {

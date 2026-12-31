@@ -49,6 +49,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -406,12 +407,13 @@ fun SwitchRow(title: String, note: String?, on: Boolean, change: (Boolean) -> Un
 @Composable
 fun MakesWay(close: () -> Unit) {
     val arrival = LocalArrival.current
-    val first = remember { arrival }
-    LaunchedEffect(arrival) { if (arrival != first) close() }
+    // Saved, as Android can end the app while it is away, and the tap that brings this back comes first.
+    val opened = rememberSaveable { arrival }
+    LaunchedEffect(arrival) { if (arrival > opened) close() }
 }
 
-/** How many notifications were tapped. */
-val LocalArrival = compositionLocalOf { 0 }
+/** When a notification was tapped last, in milliseconds. */
+val LocalArrival = compositionLocalOf { 0L }
 
 /**
  * A sheet from the bottom with a plain handle. The sheet itself takes the focus as it opens, so that

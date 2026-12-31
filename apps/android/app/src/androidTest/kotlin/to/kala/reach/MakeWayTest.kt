@@ -4,14 +4,23 @@ package to.kala.reach
 
 import android.app.ActivityManager
 import android.content.Intent
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextClearance
@@ -28,6 +37,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import to.kala.reach.design.LocalArrival
+import to.kala.reach.design.MakesWay
 import to.kala.reach.fake.FakeCore
 import to.kala.reach.fake.FakeData
 import to.kala.reach.model.Go
@@ -36,6 +47,42 @@ import to.kala.reach.model.OpenAsk
 import to.kala.reach.model.Prefs
 import to.kala.reach.model.SessionRef
 import to.kala.reach.push.Notifications
+
+/** Android ended the app while it was away, and brings back what was open. */
+class MakeWayAgainTest {
+    @get:Rule val screen = createComposeRule()
+
+    /** No state: only what is composed anew reads another one. */
+    private var arrival = 0L
+
+    private fun madeAgain(tapped: Long, stillOpen: Boolean) {
+        val again = StateRestorationTester(screen)
+        again.setContent {
+            CompositionLocalProvider(LocalArrival provides arrival) {
+                var open by rememberSaveable { mutableStateOf(true) }
+                if (open) {
+                    BasicText("over the page")
+                    MakesWay { open = false }
+                }
+            }
+        }
+        // The new process knows of a tap only what comes with it.
+        arrival = tapped
+        again.emulateSavedInstanceStateRestore()
+        screen.waitForIdle()
+        screen.onAllNodes(hasText("over the page")).assertCountEquals(if (stillOpen) 1 else 0)
+    }
+
+    @Test
+    fun aTapThatCameFirstClosesIt() = madeAgain(tapped = 2_000, stillOpen = false)
+
+    @Test
+    fun withoutATapItIsThere() {
+        // One of the process before.
+        arrival = 1_000
+        madeAgain(tapped = 0, stillOpen = true)
+    }
+}
 
 /** Whatever was left open, a tapped notification shows its question, on a made-up computer of the debug build. */
 @OptIn(ExperimentalTestApi::class)
