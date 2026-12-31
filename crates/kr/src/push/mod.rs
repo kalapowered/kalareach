@@ -49,6 +49,9 @@ const RANG: usize = 1000;
 /// each try. Until it has all had this long, a list of what waits may be missing some, and phones
 /// would take those off their screens.
 const BACK: Duration = Duration::from_secs(60);
+/// A phone that had a session open connects again after a start. Until then it seems not to look, and
+/// would ring for what the person has in front of them.
+const PHONES_BACK: Duration = Duration::from_secs(10);
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
 const DAY: u64 = 24 * 60 * 60;
@@ -128,6 +131,8 @@ struct Pusher<O> {
     record: Option<PathBuf>,
     /// From when on pushes say what waits.
     lists_from: Instant,
+    /// From when on a phone that doesn't look rings.
+    rings_from: Instant,
 }
 
 /// What became of a push.
@@ -143,7 +148,9 @@ impl<O: Out> Pusher<O> {
     fn new(hub: Arc<Hub>, out: O, record: Option<PathBuf>) -> Self {
         let bytes = record.as_ref().and_then(|file| std::fs::read(file).ok());
         let rang = bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-        Self { hub, out, rang: Mutex::new(rang), record, lists_from: Instant::now() + BACK }
+        let now = Instant::now();
+        let (lists_from, rings_from) = (now + BACK, now + PHONES_BACK);
+        Self { hub, out, rang: Mutex::new(rang), record, lists_from, rings_from }
     }
 
     fn event(self: &Arc<Self>, seen: &mut Seen, event: Event) {
@@ -277,11 +284,12 @@ impl<O: Out> Pusher<O> {
         let shown = Arc::new(note::ask(&self.hub.machine(), &ask));
         let mut ringing = JoinSet::new();
         loop {
+            let back = Instant::now() >= self.rings_from;
             let looking = self.hub.lookers(&ask.session);
             // One phone that has such a screen in front of it is enough: the person is there.
             let there = screen && !looking.is_empty();
             for phone in self.phones() {
-                if !there && !looking.contains(&phone) && told.insert(phone.clone()) {
+                if back && !there && !looking.contains(&phone) && told.insert(phone.clone()) {
                     let push = self.clone().deliver(phone, shown.clone(), ask.id.clone(), ASK);
                     ringing.spawn(push);
                 }
@@ -333,6 +341,7 @@ impl<O: Out> Pusher<O> {
     }
 
     async fn finished(self: Arc<Self>, session: Session, at: u64, failed: bool) {
+        sleep_until(self.rings_from).await;
         if self.at_desk(&session.id) {
             sleep(DESK_WAIT).await;
         }

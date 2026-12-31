@@ -85,11 +85,14 @@ struct Test {
 }
 
 impl Test {
-    /// A watcher for a machine with these phones.
+    /// A watcher for a machine with these phones, which has run for a while.
     async fn new(phones: &[&str]) -> Test {
-        Test::with(phones, None).await
+        let test = Test::with(phones, None).await;
+        sleep(PHONES_BACK).await;
+        test
     }
 
+    /// The same, just started.
     async fn with(phones: &[&str], record: Option<std::path::PathBuf>) -> Test {
         let machine = Machine {
             id: "a".repeat(64),
@@ -339,6 +342,42 @@ async fn an_ask_does_not_ring_again_after_a_restart_but_is_still_taken_back() {
     assert!(!push.loud);
     assert_eq!(push.note.what, NoteWhat::Over { ask: "a1".into() });
     std::fs::remove_file(record).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_phone_that_had_the_session_open_gets_time_to_come_back_after_a_start() {
+    let mut test = Test::with(&["p1", "p2"], None).await;
+    typed_ago(&test, Duration::from_secs(600));
+    let began = Instant::now();
+    let ticket = test.pusher.hub.ask(ask("a1"));
+    sleep(Duration::from_secs(3)).await;
+    let looking = test.pusher.hub.looking("s1", "p1");
+    // The other one doesn't look, and hears of it then.
+    let push = test.next().await;
+    assert_eq!((push.pass.as_str(), push.loud), ("pass of p2", true));
+    assert!(began.elapsed() >= PHONES_BACK && began.elapsed() <= PHONES_BACK + 2 * LOOK_AGAIN);
+    test.quiet().await;
+    drop((looking, ticket));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_turn_that_ends_right_after_a_start_rings_only_if_nobody_comes_back_to_it() {
+    for back in [true, false] {
+        let mut test = Test::with(&["p1"], None).await;
+        let finished = SessionState::Finished { at: 90_000, failed: false };
+        let ended = session(SessionKind::Agent, finished);
+        test.pusher.hub.typed_at_desk(ended.clone(), now() - 600_000);
+        let mut seen = Seen::default();
+        let working = SessionState::Working { since: 1_000 };
+        test.pusher.changed(&mut seen, session(SessionKind::Agent, working));
+        test.pusher.changed(&mut seen, ended);
+        sleep(Duration::from_secs(3)).await;
+        let _looking = back.then(|| test.pusher.hub.looking("s1", "p1"));
+        if !back {
+            assert_eq!(test.next().await.note.what, NoteWhat::Finished);
+        }
+        test.quiet().await;
+    }
 }
 
 /// As after an update from a version that gave the same question another id.
