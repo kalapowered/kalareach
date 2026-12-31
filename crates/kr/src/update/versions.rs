@@ -50,11 +50,13 @@ pub fn runs_from_main() -> bool {
     exe.is_ok_and(|exe| paths::main_kr().canonicalize().is_ok_and(|main| exe == main))
 }
 
-/// The version that `bin/kr` starts.
+/// The version that `bin/kr` starts. None too where its program is gone, and `bin/kr` starts nothing.
 #[cfg(unix)]
 pub fn installed() -> Option<String> {
-    let target = std::fs::read_link(paths::bin()).ok()?;
-    Some(target.parent()?.file_name()?.to_str()?.to_owned())
+    let bin = paths::bin();
+    let target = std::fs::read_link(&bin).ok()?;
+    let version = target.parent()?.file_name()?.to_str()?.to_owned();
+    bin.exists().then_some(version)
 }
 
 #[cfg(windows)]

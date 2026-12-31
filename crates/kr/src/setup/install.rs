@@ -129,7 +129,7 @@ fn failed(why: &str) -> ExitCode {
 /// which is a newer one if there was one.
 fn place(test: bool, chosen: bool) -> anyhow::Result<String> {
     paths_are_private()?;
-    let before = versions::installed().filter(|installed| versions::program(installed).exists());
+    let before = versions::installed();
     // What was asked for counts also where the version that is there stays.
     let take_channel = |state: &mut state::State| {
         state.test |= test;

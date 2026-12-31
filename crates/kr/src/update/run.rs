@@ -83,7 +83,7 @@ pub fn look() {
 #[cfg(unix)]
 fn look_by_itself() {
     use std::process::Stdio;
-    let mut look = std::process::Command::new(paths::bin());
+    let mut look = std::process::Command::new(paths::this_kr());
     look.args(["update", "--quiet"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -101,7 +101,8 @@ fn look_by_itself() {
     let env: Vec<_> = std::env::vars_os().filter(|(name, _)| name != "KR_SESSION").collect();
     let args = ["update".as_ref(), "--quiet".as_ref()];
     // Without the handles of this process, or whoever reads what `kr` says would wait for it.
-    let _ = detached(&paths::bin(), &args, &env, &paths::root(), Stdio::default(), Console::Hidden);
+    let kr = paths::this_kr();
+    let _ = detached(&kr, &args, &env, &paths::root(), Stdio::default(), Console::Hidden);
 }
 
 /// With this exit code a `kr main` asks whoever watches it for the installed one.

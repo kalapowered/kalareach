@@ -26,10 +26,8 @@ pub fn on_start() {
     // macOS starts a copy that only a running version renews. One that was left behind, by a way
     // back that was cut short for one, would be started for ever if it can't stay up.
     #[cfg(target_os = "macos")]
-    if let Some(installed) = installed.as_deref().filter(|installed| *installed != VERSION)
+    if installed.as_deref().is_some_and(|installed| installed != VERSION)
         && versions::running_installed()
-        // Without that file there is only this program to start, again and again.
-        && versions::program(installed).exists()
     {
         let error = run::restart();
         eprintln!("Couldn't start the installed version: {error}");

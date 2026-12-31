@@ -1023,6 +1023,29 @@ fn a_restart_that_reopens_ten_windows_at_once_loses_no_terminal() {
     assert!(held.iter().all(|number| numbers.contains(&json!(number))), "{now:?}");
 }
 
+/// Somebody deleted the folder of the installed version, which was to take over. The one that runs
+/// goes on, and doesn't start itself again and again.
+#[test]
+fn a_main_process_goes_on_where_the_installed_version_is_gone() {
+    let home = Home::new("gone");
+    let kr = home.0.join("versions").join(env!("CARGO_PKG_VERSION")).join("kr");
+    std::fs::create_dir_all(kr.parent().unwrap()).unwrap();
+    std::fs::copy(KR, &kr).unwrap();
+    std::fs::create_dir(home.0.join("bin")).unwrap();
+    std::os::unix::fs::symlink("../versions/9.9.9/kr", home.0.join("bin/kr")).unwrap();
+    let log = home.0.join("kr.log");
+    let mut command = Command::new(&kr);
+    command.arg("main").envs([("KR_HOME", &home.0), ("HOME", &home.0)]).env("SHELL", "/bin/sh");
+    command.stderr(std::fs::File::create(&log).unwrap());
+    let _main = Main::run(&home, command);
+
+    let session = start(&home, "one");
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(status(&home)[0]["session"]["id"], session.as_str());
+    let said = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(said.matches(" runs\n").count(), 1, "{said}");
+}
+
 /// An update ends one main process and starts the next one. A person sees no difference: not the
 /// name, the folder, the last command or the place in either list.
 #[test]
