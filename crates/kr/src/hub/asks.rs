@@ -44,6 +44,11 @@ fn fit(ask: &mut Ask) {
             (*why, *diff) = (None, None);
             always.clear();
         }
+        // Nobody asks anything there, and it can still be closed.
+        AskWhat::InTerminal { text, rows, page: Some(page), .. } => {
+            [text, page].into_iter().for_each(less);
+            *rows = vec!["This is too long for a phone.".to_owned()];
+        }
         // Half of the choices, or of a screen, would be another question.
         what => {
             *what = AskWhat::in_terminal("This is too long for a phone. Answer it in Terminal.");
@@ -655,6 +660,25 @@ mod tests {
                 what => panic!("{what:?}"),
             }
         }
+    }
+
+    #[test]
+    fn a_page_that_is_too_long_for_a_phone_stays_one_and_can_be_closed() {
+        let what = AskWhat::InTerminal {
+            text: "Usage is open. Esc closes it.".into(),
+            rows: vec!["\u{2502}".repeat(LARGEST / 500); 500],
+            keys: vec!["esc".into()],
+            seen: 7,
+            page: Some("Usage".into()),
+        };
+        let mut ask = Ask { what, ..one() };
+        fit(&mut ask);
+        assert!(size(&ask) < LARGEST && ask.what.is_page(), "{:?}", ask.what);
+        let AskWhat::InTerminal { rows, keys, .. } = ask.what else { panic!("still a page") };
+        assert_eq!(
+            (&rows[..], &keys[..]),
+            (&["This is too long for a phone.".into()][..], &["esc".into()][..])
+        );
     }
 
     fn refused(got: &Got) -> bool {
