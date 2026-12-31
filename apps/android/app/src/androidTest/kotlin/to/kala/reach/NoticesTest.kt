@@ -105,7 +105,8 @@ class NoticesTest {
         val unknown = tapped("not confirmed", End.UNKNOWN)
         tapped("answered elsewhere", End.SETTLED)
         for (title in listOf("refused", "not confirmed")) {
-            assertEquals(0, shown(title)!!.timeoutAfter)
+            // Without one from us, Android sets an end of its own some days later.
+            assertNotEquals(10_000, shown(title)!!.timeoutAfter)
             assertEquals(0, shown(title)!!.flags and Notification.FLAG_ONLY_ALERT_ONCE)
         }
         assertEquals(10_000, shown("answered elsewhere")!!.timeoutAfter)
