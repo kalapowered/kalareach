@@ -1523,6 +1523,9 @@ impl Task {
                     // A program that the first prompt runs, as Git's does, was taken for work: no
                     // mark had said yet that this shell has any.
                     self.at_rest();
+                    // fish drops what it prints when a signal comes at that moment, such as the one for
+                    // another size of the window. That may have been the mark for this prompt.
+                    self.describe();
                     if self.startup.is_some() {
                         // The line editor reads in a moment.
                         self.startup_at = Some(Instant::now() + Duration::from_millis(50));
