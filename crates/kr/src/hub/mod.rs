@@ -229,6 +229,8 @@ struct Live {
     phone_typed: u64,
     /// When a phone last showed it.
     looked: u64,
+    /// When its window was last closed.
+    closed: u64,
     /// In no list: `kr open` came in front, so its window shows another session, which has a row
     /// of its own. That is decided once. Who has this session open on a phone then keeps it, and it
     /// is back for good when somebody asks for it or it asks something.
@@ -351,6 +353,16 @@ impl Live {
     /// Somebody has it in front of them, so what finished has been looked at now.
     fn seen(&mut self) {
         self.looked = now();
+        self.no_news();
+    }
+
+    /// Whoever closes its window has seen that it finished, if perhaps not what it asks.
+    fn closes(&mut self) {
+        self.closed = now();
+        self.no_news();
+    }
+
+    fn no_news(&mut self) {
         if matches!(self.state, SessionState::Finished { .. }) {
             self.state = SessionState::Idle;
         }
@@ -644,6 +656,11 @@ impl Hub {
     /// Whether somebody has seen this session on a phone since then, or typed in it.
     pub fn met_since(&self, session: &str, at: u64) -> bool {
         self.state().sessions.get(session).is_some_and(|live| live.met_since(at))
+    }
+
+    /// Whether the window of this session was closed since then.
+    pub fn closed_since(&self, session: &str, at: u64) -> bool {
+        self.state().sessions.get(session).is_some_and(|live| live.closed > at)
     }
 
     /// The phones that look at a session now.
@@ -1359,6 +1376,7 @@ impl Hub {
             lookers: Vec::new(),
             phone_typed: 0,
             looked: 0,
+            closed: 0,
             hidden: false,
             unseen: false,
             hold: None,
@@ -1381,6 +1399,11 @@ impl Hub {
             web_apps: Default::default(),
             info,
         });
+    }
+
+    #[cfg(test)]
+    pub fn closes(&self, session: &str) {
+        self.update(session, Live::closes);
     }
 
     /// For a test of what depends on how a session goes on: its state and its line now.

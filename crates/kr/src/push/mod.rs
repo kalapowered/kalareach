@@ -179,6 +179,10 @@ impl Turn {
         Turn { name, session: note.session.clone(), at: note.at }
     }
 
+    fn asks(&self) -> bool {
+        self.name.starts_with("asks-")
+    }
+
     /// As the record of what rang has it.
     fn key(&self) -> String {
         format!("{}@{}", self.name, self.at)
@@ -509,7 +513,7 @@ impl<O: Out> Pusher<O> {
         mut told: HashSet<String>,
         mut ringing: JoinSet<(String, Done)>,
     ) {
-        while !self.hub.met_since(&turn.session, turn.at) && !self.hub.has_ended(&turn.session) {
+        while !self.is_met(&turn) && !self.hub.has_ended(&turn.session) {
             if told.is_empty() || !self.is_last(&turn) {
                 return;
             }
@@ -528,6 +532,11 @@ impl<O: Out> Pusher<O> {
         if self.is_last(&turn) {
             self.take_off(&turn, told);
         }
+    }
+
+    fn is_met(&self, turn: &Turn) -> bool {
+        self.hub.met_since(&turn.session, turn.at)
+            || !turn.asks() && self.hub.closed_since(&turn.session, turn.at)
     }
 
     /// A phone that shows the session has done so itself.

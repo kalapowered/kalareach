@@ -1739,11 +1739,8 @@ impl Task {
             live.untouched &= desk.typed == 0;
             // Somebody has a restored session in front of them.
             live.restored &= !desk.window;
-            if closed
-                && !std::mem::take(&mut live.unseen)
-                && matches!(live.state, SessionState::Finished { .. })
-            {
-                live.state = SessionState::Idle;
+            if closed && !std::mem::take(&mut live.unseen) {
+                live.closes();
             }
         });
         if desk.opened == Some(true)

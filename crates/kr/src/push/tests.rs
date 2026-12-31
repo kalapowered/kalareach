@@ -344,10 +344,18 @@ async fn a_question_at_the_end_of_a_turn_stays_until_somebody_has_seen_it() {
     assert_ne!(question, report, "it would take the place of the question");
     assert_eq!(ids("Or shall it start at one?", true).await, question);
     test.quiet().await;
+    // Whoever closes the window has seen the report, but perhaps not the question.
+    test.pusher.hub.closes("s1");
+    let mut over = Vec::new();
+    for _ in 0..2 {
+        let push = test.next().await;
+        assert!(!push.loud && push.id == report);
+        over.push((push.pass, push.id));
+    }
+    test.quiet().await;
     // A look on one phone counts for all of them.
     drop(test.pusher.hub.looking("s1", "p1"));
-    let mut over = Vec::new();
-    for _ in 0..4 {
+    for _ in 0..2 {
         let push = test.next().await;
         assert!(!push.loud && matches!(push.note.what, NoteWhat::Over { .. }));
         over.push((push.pass, push.id));
