@@ -51,7 +51,10 @@ class Screens: XCTestCase {
 
     /// Large text pushes rows off the screen, and a list doesn't have what isn't on it.
     func reach(_ id: String) {
-        for _ in 0..<6 where !exists(id, timeout: 1.5) { app.swipeUp() }
+        for _ in 0..<6 {
+            if exists(id, timeout: 1.5) { return }
+            app.swipeUp()
+        }
     }
 
     func button(_ label: String) {
