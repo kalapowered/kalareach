@@ -1185,8 +1185,9 @@ fn a_shutdown_at_the_end_of_an_update_loses_no_session() {
 /// `kr stop`.
 #[test]
 fn a_shutdown_while_the_main_process_starts_loses_no_session() {
-    for off in [false, true] {
-        let (three, main) = Three::open("early");
+    // Each has a folder of its own, because sessions of the first may still be ending in theirs.
+    for (name, off) in [("early", false), ("early-off", true)] {
+        let (three, main) = Three::open(name);
         drop(main);
         let main = Three::main(&three.home);
         // The others are found at once, and it waits for the one that hangs.
