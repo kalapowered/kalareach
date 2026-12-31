@@ -168,6 +168,9 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
     /** For a test: how many rows of a conversation come at once. Those before them come when they are asked for. */
     var atOnce = Int.MAX_VALUE
 
+    /** How long a page of earlier rows takes, in milliseconds. */
+    var pageTakes = 60L
+
     /** For a test: all of a conversation. */
     fun conversation(machine: String, session: String, rows: List<Item>) {
         items["$machine/$session"] = rows.toMutableList()
@@ -357,7 +360,7 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
                 val end = first
                 first = (end - 60).coerceAtLeast(0)
                 val rows = itemsOf(machine, session).subList(first, end).toList()
-                later(60) { listener.items(rows, false, first > 0) }
+                later(pageTakes) { listener.items(rows, false, first > 0) }
             }
             override suspend fun output(item: String): String {
                 delay(300)

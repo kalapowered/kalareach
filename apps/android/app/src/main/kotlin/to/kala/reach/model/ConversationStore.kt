@@ -289,7 +289,9 @@ class ConversationStore(
     private var reading = false
 
     fun reads(now: Boolean) {
-        if (reading && !now) stopsHere()
+        // While earlier pages are looked through for what is new, the end is not where the person stopped:
+        // they haven't seen yet that there is more.
+        if (reading && !now && search?.isActive != true) stopsHere()
         reading = now
     }
 

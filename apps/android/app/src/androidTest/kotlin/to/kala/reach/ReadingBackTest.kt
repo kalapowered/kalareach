@@ -71,6 +71,7 @@ class ReadingBackTest {
                 it.onActivity {
                     model.go(Go.Home)
                     core.atOnce = Int.MAX_VALUE
+                    core.pageTakes = 60
                 }
                 screen.waitUntilDoesNotExist(list, 10_000)
                 runBlocking(Dispatchers.Main) { core.close(ref.machine, ref.session) }
@@ -294,6 +295,23 @@ class ReadingBackTest {
     @Test
     fun whereThePersonStoppedIsLookedForInEarlierPages() = read(atOnce = 40) { scenario ->
         away(scenario, 100)
+        screen.waitUntilExactlyOneExists(up, 10_000)
+        screen.onNode(up).performClick()
+        screen.waitUntilExactlyOneExists(newSince, 5_000)
+        screen.onNode(hasText("Report 100.", substring = true)).assertExists()
+    }
+
+    @Test
+    fun whoLeavesWhileItIsLookedForFindsThePlaceNextTime() = read(atOnce = 40) { scenario ->
+        core.pageTakes = 800
+        away(scenario, 400)
+        // The end is in front of the person for long enough, and nothing says yet that there is more.
+        screen.mainClock.advanceTimeBy(1_500)
+        screen.waitForIdle()
+        none(up)
+        leave(scenario)
+        core.pageTakes = 60
+        open(scenario)
         screen.waitUntilExactlyOneExists(up, 10_000)
         screen.onNode(up).performClick()
         screen.waitUntilExactlyOneExists(newSince, 5_000)
