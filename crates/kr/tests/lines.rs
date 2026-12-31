@@ -757,6 +757,38 @@ fn a_new_window_joins_or_keeps_its_prompt() {
     }
 }
 
+/// fish says only in its arguments that it was given a script, which runs where it was started.
+#[test]
+fn fish_runs_a_script_in_no_session() {
+    let shell = "/usr/bin/fish";
+    if !Path::new(shell).exists() {
+        return;
+    }
+    let home = Home::new("fish-script");
+    fs::write(home.0.join("job.fish"), "echo \"ran=$KR_SESSION.$argv[1].\"\n").unwrap();
+    for options in [&["-i"][..], &["-f", "no-query-term", "-i"]] {
+        let args = [options, &["job.fish", "one"]].concat();
+        let mut window = Window::with(&home, shell, &args);
+        window.expect("ran=.one.");
+        assert_eq!(window.closed().code(), Some(0), "{args:?}");
+    }
+    // What an option takes is no script, and neither is the rest of a path with a space.
+    let folder = home.0.join("my tools");
+    fs::create_dir(&folder).unwrap();
+    std::os::unix::fs::symlink(shell, folder.join("fish")).unwrap();
+    let spaced = folder.join("fish");
+    for (program, args) in [
+        (shell, &["-f", "no-query-term"][..]),
+        (shell, &["-l", "-i"]),
+        (spaced.to_str().unwrap(), &["-l"]),
+    ] {
+        let mut window = Window::with(&home, program, args);
+        window.line("[ -n \"$KR_SESSION\" ] && echo opt$(math 6 x 7); exit");
+        window.expect("opt42");
+        assert_eq!(window.closed().code(), Some(0), "{program} {args:?}");
+    }
+}
+
 #[test]
 fn fish_gives_no_pushary_and_keeps_its_prompt_without_kr() {
     let shell = "/usr/bin/fish";
