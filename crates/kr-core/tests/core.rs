@@ -880,6 +880,23 @@ async fn what_is_typed_while_the_terminal_opens_is_for_the_program_of_then() {
     assert_eq!(phone.screen.problems.lock().unwrap().len(), 1);
 }
 
+/// The picture is of an editor that may be gone by the time the session answers again.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_typed_while_nobody_knows_the_program_is_typed_into_none() {
+    let fake = Fake::start().await;
+    let phone = paired("unknown", &fake).await;
+    let terminal = phone.terminal(&fake);
+    fake.unknown_program();
+    wait("unknown", || phone.core.machines()[0].sessions[0].front == 0).await;
+    phone.away().await;
+    terminal.type_in(b"make clean\r".to_vec());
+    phone.core.active(true);
+    wait("told", || phone.screen.problems.lock().unwrap().len() == 1).await;
+    fake.another_program();
+    terminal.type_in(b"y".to_vec());
+    wait("the next key", || fake.done(|d| d.typed == b"y")).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn what_is_said_offline_is_listed_until_the_computer_has_it() {
     let fake = Fake::start().await;

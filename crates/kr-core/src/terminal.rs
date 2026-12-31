@@ -459,10 +459,12 @@ impl Terminal {
     }
 
     /// Before what waited goes out on a new connection: it must not be old, and the program that
-    /// it was typed into must still be in front.
+    /// it was typed into must still be in front. Zero is no program: the session didn't answer the
+    /// computer then, so nobody knows what the keys were for.
     fn check_held(&mut self) {
         let front = front(&self.shared, &self.machine, &self.session);
-        let changed = |input: &Input| input.front.is_some() && input.front != front;
+        let changed =
+            |input: &Input| input.front.is_some_and(|typed| typed == 0 || Some(typed) != front);
         if self.unsure.iter().any(|input| too_old(input.at) || changed(input)) {
             self.lapse();
         }

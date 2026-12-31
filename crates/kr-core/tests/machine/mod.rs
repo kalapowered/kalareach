@@ -186,6 +186,12 @@ impl Fake {
         self.say_program();
     }
 
+    /// As of a session that doesn't answer the computer yet.
+    pub fn unknown_program(&self) {
+        self.front.store(0, Ordering::SeqCst);
+        self.say_program();
+    }
+
     /// The phone doesn't hear of it yet.
     pub fn another_program_quietly(&self) {
         self.front.fetch_add(1, Ordering::SeqCst);
