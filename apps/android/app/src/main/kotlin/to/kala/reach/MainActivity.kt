@@ -143,7 +143,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) follow()
+        if (!hasFocus) return
+        follow()
+        // What the open session was notified of meanwhile is seen now, and not when the app resumes: the
+        // lock screen or the shade may still lie over it then, with an answer that is being typed there.
+        // A tapped notification has its page on the way before this.
+        model?.go(Go.Look)
     }
 
     /** The activity has made way for what it asked. */
@@ -170,9 +175,6 @@ class MainActivity : ComponentActivity() {
         // the activity before the camera is up.
         if (madeWay) model?.picking = false
         madeWay = false
-        // What the open session was notified of meanwhile is seen now. A tapped notification has its
-        // page on the way before this, or it waits for the lock screen to go: then nothing is seen yet.
-        if (behindLock == null) model?.go(Go.Look)
     }
 
     override fun onNewIntent(intent: Intent) {
