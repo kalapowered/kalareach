@@ -37,10 +37,28 @@ final class FakeWorld {
         // The computer that is offered turns out to have this phone already.
         if scenario == "added-late" {
             account = FakeData.account
-            after(12_000) { self.account.devices[0].here = true }
+            after(30_000) { self.account.devices[0].here = true }
+        }
+        // A question comes while the person is somewhere else.
+        if scenario == "asks-over" {
+            after(20_000) {
+                self.cards[0].asks = [FakeData.migration]
+                self.publish()
+            }
         }
         if scenario == "took-off" { account = FakeData.tookOff }
         if scenario == "told" { account = FakeData.told }
+        // The computer of the question on the sheet goes away and comes back.
+        if scenario == "two-questions-away" {
+            after(8_000) {
+                self.cards[0].link = .away(since: FakeData.ago(0))
+                self.publish()
+            }
+            after(16_000) {
+                self.cards[0].link = .connected
+                self.publish()
+            }
+        }
         // Somebody else answers while an answer is written here: a while after its first letter, however long it
         // took to get there.
         if scenario == "question-goes" {

@@ -34,6 +34,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         #if DEBUG
         if let fake = FakeCore.fromArguments() {
             let keeps = ProcessInfo.processInfo.arguments.contains("-keeps")
+            // What an earlier test put off, and where it was.
+            if ProcessInfo.processInfo.arguments.contains("-forgets") {
+                Kept.discard()
+                UserDefaults.standard.removeObject(forKey: AppModel.putOffKey)
+            }
             launch = .ready(AppModel(core: fake, keeps: keeps))
             return
         }
@@ -164,9 +169,10 @@ extension AppDelegate: @preconcurrency UNUserNotificationCenterDelegate {
             return
         }
         guard case .ready(let model) = launch, let machine = info["machine"] as? String else { return }
-        if let ask = info["ask"] as? String { model.bringBack(OpenAsk.key(machine, ask)) }
         if let session = info["session"] as? String, !session.isEmpty {
-            model.open(SessionRef(machine: machine, session: session))
+            let ref = SessionRef(machine: machine, session: session)
+            if let ask = info["ask"] as? String { model.bringBack(OpenAsk.key(machine, ask), of: ref) }
+            model.open(ref)
         } else {
             // A new phone: the machine's page lists them.
             model.path = [.machine(machine)]

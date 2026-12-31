@@ -104,7 +104,11 @@ final class StreamedReply: XCTestCase {
         app.launch()
         let any = app.descendants(matching: .any)
         let later = any.matching(identifier: "not-now").firstMatch
-        if later.waitForExistence(timeout: 3) { later.tap() }
+        if later.waitForExistence(timeout: 3) {
+            // The sheet takes no taps for a moment after it appears.
+            Thread.sleep(forTimeInterval: 1.4)
+            later.tap()
+        }
         any.matching(identifier: "session-claude").firstMatch.tap()
         any.matching(identifier: "message-field").firstMatch.tap()
         app.typeText("Keep the totals in one place")

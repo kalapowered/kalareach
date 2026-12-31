@@ -206,7 +206,7 @@ final class Real: XCTestCase {
         let element = element(id)
         XCTAssertTrue(element.waitForExistence(timeout: 20), "no \(id)", file: file, line: line)
         // A card takes no touches until it has stood still.
-        if ["allow", "send-answer"].contains(id) { Thread.sleep(forTimeInterval: 1.4) }
+        if ["allow", "send-answer", "not-now"].contains(id) { Thread.sleep(forTimeInterval: 1.4) }
         element.tap()
     }
 

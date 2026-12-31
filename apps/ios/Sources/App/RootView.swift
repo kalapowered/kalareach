@@ -118,7 +118,7 @@ struct RootView: View {
             }
             .onChange(of: phase) { old, phase in
                 // Opening the app brings up what waits, like a bank asking to confirm a payment.
-                if old == .background { model.bringBackAll() }
+                if old == .background { model.bringBackUnseen() }
                 if phase == .active {
                     // The system turns the scheme over and back while it pictures the app for its switcher.
                     model.core.appearance(dark: scheme == .dark)

@@ -63,12 +63,14 @@ final class AppModel {
     /// A line that tells what went wrong with the last action.
     var problem: String?
 
-    /// Asks the person put aside; they stay on their session's row and in its conversation.
-    private(set) var putAside: Set<String> = []
-    /// The marks of what was answered with "Not now". It comes after the rest, also after the app
-    /// was closed.
-    private(set) var later = UserDefaults.standard.stringArray(forKey: AppModel.laterKey) ?? []
-    private static let laterKey = "asks.later"
+    /// Asks that the person put off, the last one at the end. They never come up by themselves again, also once
+    /// the app was ended, and stay on their session's row and in its conversation.
+    private var putOff: [String] = [] {
+        didSet { if keeps { UserDefaults.standard.set(putOff, forKey: Self.putOffKey) } }
+    }
+    static let putOffKey = "asks.put-off"
+    /// Asks whose turn didn't come before the sheet went. They come up when the app is opened the next time.
+    private var unseen: Set<String> = []
     /// What the person has opened over a screen: a file, a page, a picker. The sheet waits.
     var covers: Set<UUID> = []
     /// Asks that are answered or void, until the machine takes them off its list.
@@ -161,6 +163,7 @@ final class AppModel {
         if keeps {
             restore(Kept.read())
             away = Set(UserDefaults.standard.stringArray(forKey: "away") ?? [])
+            putOff = UserDefaults.standard.stringArray(forKey: Self.putOffKey) ?? []
         }
         noteAway()
         noteResuming()
@@ -222,18 +225,16 @@ final class AppModel {
     /// Every ask that waits.
     var openAsks: [OpenAsk] { askCards.filter { $0.ask.page == nil } }
 
-    /// Everything that has a card in its session: what waits, the one that has waited longest first and those
-    /// answered "Not now" last, and after all of them a page that somebody opened.
+    /// Everything that has a card in its session: what waits, the one that has waited longest first, and after
+    /// all of them a page that somebody opened.
     var askCards: [OpenAsk] {
-        let later = Set(later)
-        return machines.filter { !$0.gone }.flatMap { card in
+        machines.filter { !$0.gone }.flatMap { card in
             card.asks.filter { !withdrawn.contains(OpenAsk.key(card.machine.id, $0.id)) }.map { ask in
                 OpenAsk(machine: card.machine, session: card.sessions.first { $0.id == ask.session }, ask: ask)
             }
         }
         .sorted {
-            ($0.ask.page != nil ? 2 : later.contains($0.mark) ? 1 : 0, $0.ask.since, $0.id)
-                < ($1.ask.page != nil ? 2 : later.contains($1.mark) ? 1 : 0, $1.ask.since, $1.id)
+            ($0.ask.page == nil ? 0 : 1, $0.ask.since, $0.id) < ($1.ask.page == nil ? 0 : 1, $1.ask.since, $1.id)
         }
     }
 
@@ -251,19 +252,27 @@ final class AppModel {
 
     /// The asks that should come up by themselves.
     var asksToShow: [OpenAsk] {
-        waitingAsks.filter { !putAside.contains($0.id) }
+        waitingAsks.filter { !putOff.contains($0.id) && !unseen.contains($0.id) }
     }
 
-    func putAside(_ ask: String) { putAside.insert(ask) }
-    func notNow(_ open: OpenAsk) {
-        putAside(open.id)
-        guard !later.contains(open.mark) else { return }
-        later = Array((later + [open.mark]).suffix(100))
-        UserDefaults.standard.set(later, forKey: Self.laterKey)
+    func putOff(_ ask: String) {
+        // Its answer is on the way. Should that fail, it comes up when the app is opened the next time.
+        if answering[ask]?.state == .sending { return leaveUnseen([ask]) }
+        // Only by number, and not once it has left its computer's list: when `kr` has started again an ask isn't
+        // in the list for a moment, and then comes back under the same id.
+        putOff = putOff.filter { $0 != ask }.suffix(199) + [ask]
     }
-    func bringBack(_ ask: String) { putAside.remove(ask) }
-    /// Coming back to the app shows again what was put aside.
-    func bringBackAll() { putAside = [] }
+    func leaveUnseen(_ asks: [String]) { unseen.formUnion(asks) }
+    /// Its notification was tapped. Its session shows it, unless the Terminal is in front there, or about to be.
+    /// A dialog of the screen shows in the Terminal too.
+    func bringBack(_ ask: String, of ref: SessionRef) {
+        guard ref == (inTerminal ?? terminalWanted) else { return }
+        if case .inTerminal = openAsks.first(where: { $0.id == ask })?.ask.what { return }
+        putOff.removeAll { $0 == ask }
+        unseen.remove(ask)
+    }
+    /// The app was opened again.
+    func bringBackUnseen() { unseen = [] }
 
     /// The name of a program that is on its way in a session: started from this phone and not yet in
     /// front, or an agent in front that hasn't said what it can do. One can be so until its question

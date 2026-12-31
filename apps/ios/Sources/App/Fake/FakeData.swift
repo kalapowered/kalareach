@@ -537,7 +537,7 @@ enum FakeData {
         case "aliases":
             cards[0].apps.append(InstalledApp(
                 id: "alias/work", name: "work", new: false, agent: true, hint: "codex --profile work"))
-        case "long-talk", "long-way", "new-phone", "added-late":
+        case "long-talk", "long-way", "new-phone", "added-late", "asks-over":
             cards[0].asks = []
         case "asks-later":
             cards[0].asks = []
@@ -635,13 +635,13 @@ enum FakeData {
             // Nothing works, or Stop would have its square.
             cards[0].asks = []
             for i in cards[0].sessions.indices { cards[0].sessions[i].state = .idle }
-        case "question", "two-questions", "questions", "four-questions", "one-question", "question-goes",
-             "written-question":
+        case "question", "two-questions", "two-questions-away", "questions", "four-questions", "one-question",
+             "question-goes", "written-question":
             cards[0].sessions.insert(
                 session("release", "Claude Code", app: "claude", folder: home + "/work/app",
                         state: .needsYou(since: ago(200)), kind: .agent), at: 0)
             cards[0].asks = switch name {
-            case "two-questions": [release, migration]
+            case "two-questions", "two-questions-away": [release, migration]
             case "questions": [twice]
             case "four-questions": [four]
             case "one-question", "question-goes": [one]

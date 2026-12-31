@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 // The sheet that rises by itself when something waits, like a bank asking to confirm a payment: what,
-// where, the exact command, Allow and Deny. Several come one after another. "Not now" puts one aside.
+// where, the exact command, Allow and Deny. Several come one after another. One that was answered "Not now"
+// never comes up by itself again.
 
 import SwiftUI
 
 /// Presents the sheet over whatever is on screen, also over another sheet. The offer of notifications,
 /// where somebody got past it, comes the same way once nothing else is up.
 @MainActor
-final class NeedsYouPresenter {
+final class NeedsYouPresenter: NSObject, UISheetPresentationControllerDelegate {
     private weak var sheet: UIViewController?
+    private weak var model: AppModel?
+    /// The ask on the sheet.
+    private var shown: String?
+    /// The one that was on it when somebody began to pull it down. The next one may take its place before the
+    /// sheet has gone, and nobody has read that.
+    private var pulled: String?
     private var height: CGFloat = 420
     private var looking: Task<Void, Never>?
 
@@ -33,7 +40,10 @@ final class NeedsYouPresenter {
         if asks {
             // With nothing presented there is nothing left to cover.
             guard model.covers.isEmpty || free else { return }
-            rise(over: top, model: model) { close, measured in NeedsYouView(close: close, measured: measured) }
+            self.model = model
+            rise(over: top, model: model) { close, measured in
+                NeedsYouView(close: close, measured: measured, showing: { [weak self] in self?.shown = $0 })
+            }
         } else if free, !model.accountShown {
             rise(over: top, model: model) { close, measured in
                 ScrollView {
@@ -53,6 +63,7 @@ final class NeedsYouPresenter {
         over top: UIViewController, model: AppModel,
         content: (_ close: @escaping () -> Void, _ measured: @escaping (CGFloat) -> Void) -> some View
     ) {
+        shown = nil
         let host = UIHostingController(rootView: AnyView(EmptyView()))
         host.rootView = AnyView(
             content(
@@ -81,6 +92,7 @@ final class NeedsYouPresenter {
             ]
             presentation.prefersGrabberVisible = true
             presentation.preferredCornerRadius = Radius.sheet
+            presentation.delegate = self
         }
         top.present(host, animated: true)
         lookAgain(model)
@@ -88,6 +100,17 @@ final class NeedsYouPresenter {
         guard host.presentingViewController != nil else { return }
         sheet = host
         model.askUp = true
+    }
+
+    func presentationControllerWillDismiss(_: UIPresentationController) { pulled = shown }
+
+    /// Swiped away, or tapped away above it: the same as "Not now". What the app closes itself doesn't come here.
+    /// The others wait for the next time, also those of a computer that isn't connected yet.
+    func presentationControllerDidDismiss(_: UIPresentationController) {
+        guard let model, let pulled else { return }
+        model.putOff(pulled)
+        model.leaveUnseen(model.standingAsks.filter { !model.hasCard($0) }.map(\.id))
+        self.pulled = nil
     }
 
     /// The system says nothing when it doesn't bring a sheet up, or takes it down with a screen that was
@@ -116,12 +139,11 @@ final class NeedsYouPresenter {
 private struct NeedsYouView: View {
     let close: () -> Void
     let measured: (CGFloat) -> Void
+    let showing: (String?) -> Void
 
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var type
     @State private var shown: OpenAsk?
-    /// The sheet goes because the person went somewhere from it, which isn't "Not now".
-    @State private var leaving = false
     /// Somebody else answered what was on screen.
     @State private var faster: String?
     /// Not at an edge: it would be held there, away from the field that somebody writes in.
@@ -142,18 +164,21 @@ private struct NeedsYouView: View {
                     } else {
                         // As it stands now: a dialog's screen changes under its card.
                         let now = model.openAsks.first { $0.id == shown.id } ?? shown
-                        AskCard(
-                            open: now, roomy: true, openTerminal: { openSession(now, terminal: true) },
-                            toStart: { position.scrollTo(y: 0) }
-                        )
+                        VStack(alignment: .leading, spacing: Space.m) {
+                            AskCard(
+                                open: now, roomy: true, openTerminal: { openSession(now, terminal: true) },
+                                toStart: { position.scrollTo(y: 0) })
+                            // It counts for good, so a second tap must not reach the next one.
+                            Button("Not now") {
+                                model.putOff(shown.id)
+                                advance()
+                            }
+                            .buttonStyle(.plainLink)
+                            .accessibilityIdentifier("not-now")
+                            .settled()
+                        }
                         // As in the session: what was written for one must not stand on the next.
                         .id(now.mark)
-                        Button("Not now") {
-                            model.notNow(shown)
-                            advance()
-                        }
-                        .buttonStyle(.plainLink)
-                        .accessibilityIdentifier("not-now")
                     }
                 }
             }
@@ -172,12 +197,7 @@ private struct NeedsYouView: View {
         .onAppear { advance() }
         .onChange(of: model.standingAsks.map(\.id)) { _, _ in check() }
         .onChange(of: model.answering) { _, _ in check() }
-        // Swiped away: the same as "Not now" for all of them.
-        .onDisappear {
-            // The one on screen too, which isn't in the queue while its computer is on the way back.
-            let kept = model.standingAsks.filter { open in open.id == shown?.id && !queue.contains { $0.id == open.id } }
-            for open in queue + kept { if leaving { model.putAside(open.id) } else { model.notNow(open) } }
-        }
+        .onChange(of: shown?.id) { _, id in showing(id) }
     }
 
     private func header(_ open: OpenAsk) -> some View {
@@ -238,8 +258,9 @@ private struct NeedsYouView: View {
     }
 
     private func openSession(_ open: OpenAsk, terminal: Bool = false) {
-        model.putAside(open.id)
-        leaving = true
+        model.putOff(open.id)
+        // The others don't come up over the session.
+        model.leaveUnseen(queue.map(\.id))
         close()
         if terminal { model.openTerminal(open.ref) } else { model.open(open.ref) }
     }

@@ -41,6 +41,8 @@ final class Starts: XCTestCase {
     private func tap(_ id: String) {
         let element = app.descendants(matching: .any).matching(identifier: id).firstMatch
         XCTAssertTrue(element.waitForExistence(timeout: 20), "no \(id)")
+        // The sheet takes no taps for a moment after it appears.
+        if id == "not-now" { Thread.sleep(forTimeInterval: 1.4) }
         element.tap()
     }
 }

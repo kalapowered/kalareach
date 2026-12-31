@@ -42,7 +42,7 @@ class Screens: XCTestCase {
             return false
         }
         // A card takes no taps for a moment after it appears.
-        if ["allow", "deny", "more-answers", "show-whole"].contains(id) || id.hasPrefix("key-") {
+        if ["allow", "deny", "more-answers", "show-whole", "not-now"].contains(id) || id.hasPrefix("key-") {
             Thread.sleep(forTimeInterval: 1.4)
         }
         element.tap()
@@ -261,8 +261,8 @@ class Screens: XCTestCase {
     /// The offer of a computer goes away once the computer turns out to have this phone.
     func testOfferOfAnAddedComputerGoes() {
         open("added-late")
-        XCTAssertTrue(exists("offer-add", timeout: 10))
-        XCTAssertTrue(app.buttons["offer-add"].waitForNonExistence(timeout: 20))
+        XCTAssertTrue(exists("offer-add", timeout: 20))
+        XCTAssertTrue(app.buttons["offer-add"].waitForNonExistence(timeout: 40))
     }
 
     /// An account with no room left, then saying on the new phone that somebody else let it in.
@@ -745,34 +745,74 @@ class Screens: XCTestCase {
         XCTAssertTrue(exists("file-tides.html"))
     }
 
-    /// The sheet waits under a file, and one answered "Not now" comes after one that wasn't.
-    func testSheetWaitsAndOrders() {
-        open("two-questions")
+    /// "Not now" counts for good, and so does going to the session. The question stays on its row and in its
+    /// conversation.
+    func testNotNowCountsForGood() {
+        open("two-questions", extra: ["-keeps", "-forgets"])
         let question = app.staticTexts["Which branch should the release be cut from?"]
         XCTAssertTrue(question.waitForExistence(timeout: 6), "the longest wait isn't first")
+        XCTAssertTrue(app.staticTexts["1 of 2"].exists)
         // Only the command has an Allow. The list behind the sheet shows both questions.
         XCTAssertFalse(exists("allow", timeout: 1), "the longest wait isn't first")
-        tap("not-now")
-        // Going to the session from the sheet is not "Not now".
-        XCTAssertTrue(exists("ask-card"))
+        // The second tap of a double one is for nothing, and not for the next question.
+        Thread.sleep(forTimeInterval: 1.4)
+        app.buttons["not-now"].firstMatch.doubleTap()
+        XCTAssertTrue(exists("allow"), "the other one didn't come")
+        XCTAssertFalse(app.staticTexts["1 of 2"].exists, "it counts the one that was put off")
         app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "shop")).firstMatch.tap()
         XCTAssertTrue(exists("back"))
         tap("back")
         XCUIDevice.shared.press(.home)
         app.activate()
-        // Coming back brings both again, and the newer one is now first.
+        XCTAssertFalse(exists("not-now", timeout: 5), "one came again with the app")
+        shot("16-put-off")
+        open("two-questions", extra: ["-keeps"])
+        XCTAssertFalse(exists("not-now", timeout: 5), "one came again once the app was ended")
+        XCTAssertTrue(question.exists, "its row doesn't say it")
+        tap("session-release")
+        XCTAssertTrue(exists("ask-card"), "its conversation doesn't have it")
+        XCTAssertFalse(exists("not-now", timeout: 1), "it came as a sheet")
+        shot("16-still-there")
+    }
+
+    /// A swipe puts off what was seen. What waited behind it comes when the app is opened the next time.
+    func testSwipedAwayBringsTheRestLater() {
+        open("two-questions", extra: ["-keeps", "-forgets"])
         XCTAssertTrue(app.staticTexts["1 of 2"].waitForExistence(timeout: 6))
-        XCTAssertTrue(exists("allow"), "the one put aside came first")
-        shot("16-order")
-        notNow()
-        notNow()
-        tap("session-claude")
-        tap("file-discount-flow.png")
-        Thread.sleep(forTimeInterval: 3)
+        app.staticTexts["1 of 2"].coordinate(withNormalizedOffset: .zero)
+            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.99)))
+        XCTAssertFalse(exists("not-now", timeout: 4), "the sheet is still there")
         XCUIDevice.shared.press(.home)
         app.activate()
-        XCTAssertFalse(exists("not-now", timeout: 4), "the sheet rose over a file")
+        XCTAssertTrue(exists("allow"), "nobody was shown the other one")
+        XCTAssertFalse(app.staticTexts["1 of 2"].exists, "the one that was swiped away came again")
+        shot("17-the-other-one")
+        open("two-questions", extra: ["-keeps"])
+        XCTAssertTrue(exists("allow"), "nobody was shown the other one once the app was ended")
+        XCTAssertFalse(app.staticTexts["1 of 2"].exists, "the one that was swiped away came again once the app was ended")
+    }
+
+    /// The sheet goes with the computer that asks, and comes again with it.
+    func testSheetComesBackWithItsComputer() {
+        open("two-questions-away")
+        let sheet = app.buttons["not-now"].firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 6))
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 12), "it asks for a computer that is away")
+        XCTAssertTrue(sheet.waitForExistence(timeout: 14), "nothing asks any more")
+        XCTAssertTrue(app.staticTexts["Which branch should the release be cut from?"].exists, "the first one is lost")
+        XCTAssertTrue(app.staticTexts["1 of 2"].exists)
+    }
+
+    /// The sheet waits under a file, and comes once that is closed.
+    func testSheetWaitsUnderAFile() {
+        open("asks-over")
+        tap("session-codex")
+        tap("file-errors.log")
+        // The question comes 20 seconds after the start.
+        XCTAssertFalse(exists("not-now", timeout: 25), "the sheet rose over a file")
         shot("17-under-a-file")
+        button("Close")
+        XCTAssertTrue(exists("not-now"), "the question was lost behind the file")
     }
 
     /// Puts the cursor into the message field. Where it already is, one more tap brings up iOS's own menu,
@@ -885,12 +925,12 @@ class Screens: XCTestCase {
         shot("19-after-the-app-ended")
     }
 
-    /// Claude Code's session, opened from the question sheet over the one that is there.
+    /// Claude Code's session, opened from the question sheet over the terminal's.
     private func openOverIt() {
-        XCUIDevice.shared.press(.home)
-        app.activate()
+        open("asks-over")
+        tap("session-shell")
         let link = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "shop")).firstMatch
-        XCTAssertTrue(link.waitForExistence(timeout: 6), "no sheet")
+        XCTAssertTrue(link.waitForExistence(timeout: 30), "no sheet")
         link.tap()
         XCTAssertTrue(exists("session-title"))
     }
@@ -950,9 +990,6 @@ class Screens: XCTestCase {
 
     /// A screen that moved to the session under it, and went back: that session is still followed.
     func testBackFromAMoveStaysFollowed() {
-        open("demo")
-        notNow()
-        tap("session-shell")
         openOverIt()
         tap("session-title")
         app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Terminal · shop")).firstMatch.tap()
@@ -1004,9 +1041,6 @@ class Screens: XCTestCase {
 
     /// "End session" on a session opened over another goes back one screen, not two.
     func testEndingGoesBackOneScreen() {
-        open("demo")
-        notNow()
-        tap("session-shell")
         openOverIt()
         tap("session-title")
         button("End session")
@@ -1195,7 +1229,7 @@ class Screens: XCTestCase {
     /// What a computer that was away last had isn't listed while it is looked for again: its rows would
     /// go once more, perhaps under a finger.
     func testAwayWhileItIsLookedFor() {
-        open("demo", extra: ["-keeps"])
+        open("demo", extra: ["-keeps", "-forgets"])
         XCTAssertTrue(exists("not-now"))
         open("connecting", extra: ["-keeps"])
         notNow()
@@ -1372,7 +1406,10 @@ class Screens: XCTestCase {
         tap("start")
         let title = app.descendants(matching: .any).matching(identifier: "session-title").firstMatch
         XCTAssertTrue(title.waitForExistence(timeout: 10), "the mended path didn't start anything")
-        XCTAssertTrue(title.label.contains("docs"), "it started elsewhere: \(title.label)")
+        // The folder comes with the session, a moment after its screen.
+        let there = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label CONTAINS %@", "docs"), object: title)
+        XCTAssertEqual(XCTWaiter.wait(for: [there], timeout: 10), .completed, "it started elsewhere: \(title.label)")
     }
 
     /// Where no command has a picture, their names stand at the edge like everything else.
