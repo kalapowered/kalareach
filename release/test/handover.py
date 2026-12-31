@@ -241,6 +241,10 @@ def round_(number, version):
     wrong, not_run = [], []
     for each in Handover.every:
         ran, told = each.ran(number), each.told(number)
+        if not ran and not told:
+            # While the row says that it waits, a phone says no more until it has the word back.
+            each.said = phone(each.phone, "items", each.of.id)
+            told = each.told(number)
         if not ran and told:
             not_run.append(f"{each.name} not, {told}")
         if ran > 1:
