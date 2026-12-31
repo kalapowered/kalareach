@@ -1056,11 +1056,12 @@ class Screens: XCTestCase {
         let back = app.buttons["back"].firstMatch
         XCTAssertTrue(back.wait(for: \.isHittable, toEqual: false, timeout: 20), "the file didn't open")
         shot("75-file-largest")
-        // iOS shows the file, and a test can't see into that. Its X is in the corner, and where it has
-        // gone a tap brings it back.
+        // iOS shows the file, and a test can't see into that. Its X is in the corner, since iOS 27 the left
+        // one, and where it has gone a tap brings it back.
+        let cross = if #available(iOS 27, *) { 36.0 } else { app.frame.width - 36 }
         for _ in 0..<4 where !back.isHittable {
             app.coordinate(withNormalizedOffset: .zero)
-                .withOffset(CGVector(dx: app.frame.width - 36, dy: back.frame.midY)).tap()
+                .withOffset(CGVector(dx: cross, dy: back.frame.midY)).tap()
             _ = back.wait(for: \.isHittable, toEqual: true, timeout: 4)
         }
         XCTAssertTrue(back.isHittable, "no way back from the file")
