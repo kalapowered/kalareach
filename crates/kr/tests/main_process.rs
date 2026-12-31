@@ -327,11 +327,16 @@ fn start_with_window(home: &Home) -> Value {
 
 /// The window that the main process opens for a phone only shows the session. The main process
 /// starts it, so that macOS takes what runs in it for `kr`, and it has what that window's terminal
-/// says about itself. It ends like any session whose window was closed.
+/// says about itself. Its shell is the account's, which the window's SHELL needn't be. It ends like
+/// any session whose window was closed.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_main_process_starts_the_session_of_a_window_that_it_opens() {
     let home = Home::new("opened");
+    // Without a start file zsh asks a new person what to put in one.
+    std::fs::write(home.0.join(".zshrc"), "").unwrap();
+    let shell = kr_hold::user().unwrap().shell;
+    let other = if shell.ends_with("sh") { "/bin/bash" } else { "/bin/sh" };
     let (_main, asked) = main_with_windows(&home);
     let (id, mut window) = std::thread::scope(|threads| {
         let started = threads.spawn(|| start_with_window(&home));
@@ -339,7 +344,7 @@ fn the_main_process_starts_the_session_of_a_window_that_it_opens() {
         let window = Command::new("script")
             .args(["-qfc", &format!("exec '{KR}' window {id}"), "/dev/null"])
             .envs([("KR_HOME", &home.0), ("HOME", &home.0)])
-            .envs([("SHELL", "/bin/sh"), ("ENV", "/dev/null"), ("OF_WINDOW", "1")])
+            .envs([("SHELL", other), ("ENV", "/dev/null"), ("OF_WINDOW", "1")])
             .env_remove("KR_SESSION")
             .env_remove("KR_TTY")
             .stdin(Stdio::piped())
@@ -358,14 +363,15 @@ fn the_main_process_starts_the_session_of_a_window_that_it_opens() {
     // Plain sh that was typed into stays unless it says where its prompt is, which this one does.
     let line = format!(
         "PS1=\"$(printf '\\033]133;A;aid={id}\\007')$ \"; \
-         {{ echo \"$OF_WINDOW,$OF_MAIN\"; tr '\\0' '\\n' </proc/$PPID/environ | grep ^OF_; \
+         {{ echo \"$0,$SHELL\"; echo \"$OF_WINDOW,$OF_MAIN\"; tr '\\0' '\\n' </proc/$PPID/environ | grep ^OF_; \
          echo end; }} > '{}'\r",
         report.display()
     );
     typed.write_all(line.as_bytes()).unwrap();
     let read = || std::fs::read_to_string(&report).unwrap_or_default();
     until("the shell answers", || read().ends_with("end\n"));
-    assert_eq!(read(), "1,\nOF_MAIN=1\nend\n");
+    let (name, shell) = (shell.file_name().unwrap().display(), shell.display());
+    assert_eq!(read(), format!("-{name},{shell}\n1,\nOF_MAIN=1\nend\n"));
 
     // Longer than the holder waits for a window that is on its way: this one is there.
     std::thread::sleep(Duration::from_secs(6));

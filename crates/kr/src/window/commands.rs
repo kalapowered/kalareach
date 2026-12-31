@@ -137,9 +137,21 @@ pub fn run(args: &[String]) -> ExitCode {
         crate::system::forget_window(&session);
         // A session that a phone asked for starts now, and the main process starts it.
         !paths::session_socket(&session).exists() && {
-            let wanted =
-                Wanted { session: session.clone(), shell: None, login: true, from_lines: false };
-            crate::hub::client::start_for_window(record(&wanted))
+            // It gets the account's shell, as it does without a window. SHELL is as old here as the
+            // desktop's own start.
+            let shell = crate::system::login_shell();
+            let wanted = Wanted {
+                session: session.clone(),
+                shell: Some(shell.clone()),
+                login: true,
+                from_lines: false,
+            };
+            let mut start = record(&wanted);
+            if cfg!(unix) {
+                start.env.retain(|(name, _)| name != "SHELL");
+                start.env.push(("SHELL".into(), shell.into()));
+            }
+            crate::hub::client::start_for_window(start)
         }
     };
     // A window that the lines in a start file opened, whose shell hasn't shown its first prompt.
