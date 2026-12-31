@@ -101,12 +101,14 @@ async fn names_as_people_have_them() {
     shell.say("typed ", Vec::new());
     shell.shows("typed first note").await;
     shell.button("nano/save", None).await;
-    let saved = |file: &Path, says: &str| {
-        let file = file.to_owned();
-        let says = says.to_owned();
-        async move {
-            wait(&says, || std::fs::read_to_string(&file).ok().filter(|text| *text == says)).await
-        }
+    // The file is there a moment before the editor calls it saved, and with changes a Mac's leaves it
+    // only after a question.
+    let screen = &shell.phone.screen;
+    let wrote = || screen.lock().unwrap().as_ref()?.status.contains("Wrote").then_some(());
+    let saved = async |file: &Path, says: &str| {
+        wait(says, || std::fs::read_to_string(file).ok().filter(|text| text == says)).await;
+        wait("the editor to say so", wrote).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
     };
     saved(&folder.join(note(1)), "typed first note\n").await;
     let file = shell.upload(&folder.join(note(2)), &note(2)).await;
