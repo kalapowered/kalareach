@@ -153,7 +153,10 @@ async fn the_next_agent_asks_nothing_that_the_one_before_did() {
     shell.prompt().await;
     shell.start_program("./small").await;
     shell.kind(SessionKind::Agent).await;
-    let book = machine.home.join(".small/book.jsonl");
+    // On a slow computer the program makes its folder only after it counts as an agent.
+    let folder = machine.home.join(".small");
+    wait("its folder", || folder.exists().then_some(())).await;
+    let book = folder.join("book.jsonl");
     let line = "{\"id\":\"asks\",\"text\":\"It is ready.\\n\\nShall I push?\",\"by\":\"small\"}\n";
     std::fs::write(&book, line).unwrap();
     wait("its question", || (shell.now().detail == "Shall I push?").then_some(())).await;
