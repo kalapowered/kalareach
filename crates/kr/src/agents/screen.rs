@@ -39,6 +39,8 @@ pub struct Screen {
     shell: bool,
     /// An agent runs behind it, which nothing follows.
     hides_agent: bool,
+    /// Its key for Stop does something now.
+    stops: bool,
     /// What a phone shows under the screen, whatever the program says there.
     pub under: Option<String>,
 }
@@ -54,6 +56,7 @@ impl Screen {
             paste: false,
             shell: false,
             hides_agent: false,
+            stops: true,
             under: None,
         }
     }
@@ -93,6 +96,19 @@ impl Screen {
             screen.status.clone_from(under);
         }
         cx.show_screen(self.pid, screen);
+        let stops = self.can_stop(view);
+        if std::mem::replace(&mut self.stops, stops) != stops {
+            cx.commands(self.palette());
+        }
+    }
+
+    /// `less` listens to Ctrl+C only while it waits for more, and says so.
+    fn can_stop(&self, view: &View) -> bool {
+        self.plugin().is_none_or(|plugin| {
+            let says = &plugin.screen.stop_while;
+            let row = || view.text_rows().into_iter().nth(usize::from(view.cursor().0));
+            says.is_empty() || row().is_some_and(|row| says.iter().any(|one| row.contains(one)))
+        })
     }
 
     pub fn is_agent(&self) -> bool {
@@ -148,6 +164,7 @@ impl Screen {
             plugin.iter().flat_map(|plugin| own(&plugin.id, &plugin.buttons)).collect();
         let manifest = plugin.as_ref().map(|plugin| &plugin.manifest);
         all.extend(keys_palette(manifest));
+        all.retain(|key| self.stops || key.id != "screen/stop");
         if let Some(plugin) = &plugin {
             leave_first(plugin, &mut all);
         }

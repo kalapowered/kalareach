@@ -788,6 +788,17 @@ async fn a_phone_follows_a_real_shell() {
     // Leaving it is the first button.
     shell.offers("screen/quit").await;
     assert_eq!(shell.now().commands[0].id, "screen/quit", "{:?}", shell.now().commands);
+    // It does nothing with Ctrl-C there.
+    let stops = || shell.now().commands.iter().any(|command| command.id == "screen/stop");
+    wait("no Stop", || (!stops()).then_some(())).await;
+    shell.button("screen/quit", None).await;
+    shell.back().await;
+    // But only that ends its wait for more lines.
+    std::fs::write(work.join("grows"), "one\ntwo\n").unwrap();
+    shell.start_program("less +F grows").await;
+    shell.offers("screen/stop").await;
+    shell.button("screen/stop", None).await;
+    wait("no Stop", || (!stops()).then_some(())).await;
     shell.button("screen/quit", None).await;
     shell.back().await;
 
