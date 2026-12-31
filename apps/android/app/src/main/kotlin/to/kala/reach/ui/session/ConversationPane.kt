@@ -6,6 +6,7 @@
 package to.kala.reach.ui.session
 
 import android.os.SystemClock
+import androidx.compose.ui.focus.onFocusChanged
 import uniffi.kr_wire.AskWhat
 import uniffi.kr_wire.Does
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -230,6 +231,10 @@ fun ConversationPane(
     val empty = store.loaded && rows.isEmpty() && cards.isEmpty() && store.sending.isEmpty() &&
         starting == null && since == null
 
+    // Who writes in a card has the room of what stands below it.
+    var inField by remember(cards.firstOrNull()?.id) { mutableStateOf(false) }
+    val writes = inField && WindowInsets.isImeVisible
+
     Column(modifier) {
         Column(Modifier.weight(1f).fillMaxWidth()) {
             // What runs on under a card fades out above it. The button to the end does not.
@@ -296,16 +301,23 @@ fun ConversationPane(
                 withFrameNanos {}
                 if (reduced) down.scrollTo(down.maxValue) else down.animateScrollTo(down.maxValue)
             }
-            Column(Modifier.verticalScroll(down)) {
-                cards.firstOrNull()?.let { AskCard(model, it, cards.size, Modifier.padding(bottom = Space.xs)) }
-                past?.let { SendingView(store, it) }
+            // Questions scroll inside, above their button, and leave a message that failed its place.
+            val questions = cards.firstOrNull()?.ask?.what is AskWhat.Question
+            Column((if (questions) Modifier else Modifier.verticalScroll(down)).onFocusChanged { inField = it.hasFocus }) {
+                cards.firstOrNull()?.let {
+                    val room = if (questions) Modifier.weight(1f, fill = false) else Modifier
+                    AskCard(model, it, cards.size, room.padding(bottom = Space.xs))
+                }
+                past?.let {
+                    Column(if (questions) Modifier.heightIn(max = 160.dp).verticalScroll(down) else Modifier) { SendingView(store, it) }
+                }
             }
         }
         ProblemLine(model)
         // The row folds away while reading back, and comes back at the end.
         AnimatedVisibility(
             // Nor before what is starting is there to take a command.
-            !held && (following || tapped?.commands == true || WindowInsets.isImeVisible) && !cramped(),
+            !held && !writes && (following || tapped?.commands == true || WindowInsets.isImeVisible) && !cramped(),
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
@@ -318,7 +330,7 @@ fun ConversationPane(
             val question = session.password
             if (question != null) {
                 PasswordBar(model, store.ref, question)
-            } else {
+            } else if (!writes) {
                 Composer(
                     store,
                     placeholder = when {

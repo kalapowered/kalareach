@@ -6,10 +6,17 @@
 package to.kala.reach.ui.asks
 
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalFocusManager
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import to.kala.reach.design.fadeBottom
@@ -158,18 +165,18 @@ fun Overtaken(model: AppModel, open: OpenAsk): String? {
     else stringResource(R.string.already_answered_there, over.reply)
 }
 
-/** The command or the question, and the buttons. */
+/** The command or the question, and the buttons. What questions stand under, [head], scrolls with them. */
 @Composable
-fun AskBody(model: AppModel, open: OpenAsk, compact: Boolean) {
+fun ColumnScope.AskBody(model: AppModel, open: OpenAsk, compact: Boolean, head: @Composable () -> Unit = {}) {
     // Another ask in the same place starts fresh: nothing scrolled, typed or half tapped is its.
-    key(open.id) { Asked(model, open, compact) }
+    key(open.id) { Asked(model, open, compact, head) }
 }
 
 @Composable
-private fun Asked(model: AppModel, open: OpenAsk, compact: Boolean) {
+private fun ColumnScope.Asked(model: AppModel, open: OpenAsk, compact: Boolean, head: @Composable () -> Unit) {
     when (val what = open.ask.what) {
         is AskWhat.Permission -> Permission(model, open, what, compact)
-        is AskWhat.Question -> Questions(model, open, what.questions, compact)
+        is AskWhat.Question -> Questions(model, open, what.questions, compact, head)
         is AskWhat.InTerminal -> if (what.isOnScreen) ScreenPiece(model, open, what, compact) else {
             if (what.text.isNotBlank()) {
                 Text(what.text, style = Type.secondary, modifier = Modifier.padding(top = Space.xs))
@@ -431,9 +438,15 @@ private fun Failure(answering: Answering?) {
     )
 }
 
-/** One or more questions: choices, a field for something else, and Send. */
+/**
+ * One or more questions: choices, a field for something else, and Send. The questions give way to the
+ * keyboard, so that Send stays in reach of who writes.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Questions(model: AppModel, open: OpenAsk, questions: List<Question>, compact: Boolean) {
+private fun ColumnScope.Questions(
+    model: AppModel, open: OpenAsk, questions: List<Question>, compact: Boolean, head: @Composable () -> Unit,
+) {
     val work = remember(open.id) { model.work(open) }
     work.secrets.addAll(questions.filter { it.secret }.map { it.id })
     val picked = work.picked
@@ -447,13 +460,19 @@ private fun Questions(model: AppModel, open: OpenAsk, questions: List<Question>,
     val down = rememberScrollState()
     // Where each question begins.
     val starts = remember { mutableStateMapOf<String, Int>() }
+    val fields = remember(questions) { questions.associate { it.id to FocusRequester() } }
+    val focus = LocalFocusManager.current
+    val typing = WindowInsets.isImeVisible
     val scope = rememberCoroutineScope()
     Column(
-        Modifier.padding(top = if (bare) Space.s else 0.dp)
-            .heightIn(max = if (compact) 280.dp else 420.dp)
-            .fadeBottom(down.canScrollForward)
+        Modifier.weight(1f, fill = false)
+            .heightIn(max = if (compact) 280.dp else 520.dp)
+            // The line that is being written is the last in view, and has to be clear.
+            .fadeBottom(down.canScrollForward && !typing)
             .verticalScroll(down),
     ) {
+        head()
+        if (bare) Spacer(Modifier.height(Space.s))
         for (q in questions) {
             // A single question is already the headline of the sheet, and of the card if it is short.
             if (questions.size > 1 || compact && !headline(q.text)) {
@@ -492,7 +511,8 @@ private fun Questions(model: AppModel, open: OpenAsk, questions: List<Question>,
                         typed[q.id] = it
                         if (!q.many && it.isNotEmpty()) picked.remove(q.id)
                     },
-                    Modifier.fillMaxWidth().padding(top = Space.s, bottom = Space.xs).testTag("free-${q.id}"),
+                    Modifier.fillMaxWidth().padding(top = Space.s, bottom = Space.xs)
+                        .focusRequester(fields.getValue(q.id)).testTag("free-${q.id}"),
                     placeholder = { Text(stringResource(if (q.choices.isEmpty()) R.string.type_answer else R.string.something_else)) },
                     visualTransformation = if (q.secret) PasswordVisualTransformation() else VisualTransformation.None,
                     // The keyboard neither shows nor learns a secret.
@@ -524,8 +544,14 @@ private fun Questions(model: AppModel, open: OpenAsk, questions: List<Question>,
             }),
         {
             val counts = still.counts()
-            if (next != null) scope.launch { down.animateScrollTo(starts[next.id] ?: down.maxValue) }
-            else if (counts) afterTyping {
+            if (next != null) {
+                // What is typed from now on is no longer for the question before.
+                if (typing && next.choices.isNotEmpty()) focus.clearFocus()
+                scope.launch {
+                    down.animateScrollTo(starts[next.id] ?: down.maxValue)
+                    if (next.choices.isEmpty()) fields.getValue(next.id).requestFocus()
+                }
+            } else if (counts) afterTyping {
                 val replies = questions.map { q ->
                     QuestionReply(q.id, q.choices.map { it.id }.filter { it in picked[q.id].orEmpty() }, typed[q.id]?.trim()?.ifEmpty { null })
                 }

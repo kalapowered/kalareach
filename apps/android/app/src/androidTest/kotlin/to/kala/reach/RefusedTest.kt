@@ -3,7 +3,6 @@
 package to.kala.reach
 
 import android.content.Intent
-import android.os.ParcelFileDescriptor
 import android.view.View
 import android.view.WindowInsets
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -18,7 +17,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
-import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -38,19 +36,12 @@ class RefusedTest {
 
     private val app = ApplicationProvider.getApplicationContext<ReachApp>()
 
-    private fun shell(command: String): String {
-        val out = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
-        return ParcelFileDescriptor.AutoCloseInputStream(out).bufferedReader().use { it.readText().trim() }
-    }
-
     private val card = hasContentDescription("Allow: ", substring = true)
     private val why = hasText("Nothing was sent", substring = true)
 
     /** Opens a conversation with the keyboard up. */
-    private fun typing(asks: List<Ask>, block: (ActivityScenario<MainActivity>, FakeCore) -> Unit) {
+    private fun typing(asks: List<Ask>, block: (ActivityScenario<MainActivity>, FakeCore) -> Unit) = withKeyboard {
         Prefs(app).askedNotifications = true
-        val keyboard = shell("settings get secure show_ime_with_hard_keyboard")
-        shell("settings put secure show_ime_with_hard_keyboard 1")
         ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java).putExtra("fake", "held")).use {
             lateinit var core: FakeCore
             lateinit var view: View
@@ -73,7 +64,6 @@ class RefusedTest {
                     core.asks(emptyList())
                     app.model(null).go(Go.Home)
                 }
-                shell("settings put secure show_ime_with_hard_keyboard $keyboard")
             }
         }
     }
@@ -102,6 +92,13 @@ class RefusedTest {
         screen.waitForIdle()
         fun top(node: SemanticsMatcher) = screen.onNode(node).fetchSemanticsNode().positionInRoot.y
         assertTrue("the message is above the card", top(why) > top(card))
+
+        // Questions scroll inside their card, and both have a place.
+        it.onActivity { core.asks(listOf(FakeData.four())) }
+        screen.waitUntilAtLeastOneExists(hasTestTag("send-answer"), 10_000)
+        refusalIsInView()
+        screen.onNode(hasTestTag("send-answer")).assertIsDisplayed()
+        screen.onNode(hasText("Postgres")).assertIsDisplayed()
     }
 
     @Test

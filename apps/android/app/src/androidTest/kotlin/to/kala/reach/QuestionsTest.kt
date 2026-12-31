@@ -13,7 +13,10 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Rule
@@ -24,6 +27,7 @@ import to.kala.reach.model.Go
 import to.kala.reach.model.Prefs
 import to.kala.reach.model.SessionRef
 import uniffi.kr_wire.AskWhat
+import uniffi.kr_wire.Question
 
 /** Several questions at once, answered from the top with taps on what is in view. */
 @OptIn(ExperimentalTestApi::class)
@@ -32,42 +36,75 @@ class QuestionsTest {
 
     private val app = ApplicationProvider.getApplicationContext<ReachApp>()
 
-    @Test
-    fun oneAfterTheOtherInTheSheet() = answered("needs-you") {}
+    /** Whether the keyboard is up. */
+    private var keyboard = { false }
 
     @Test
-    fun oneAfterTheOtherOnTheCardOfTheSession() = answered("ask-card") {
-        app.model(null).go(Go.Open(SessionRef("studio", "claude")))
+    fun oneAfterTheOtherInTheSheet() = answered("needs-you")
+
+    @Test
+    fun oneAfterTheOtherOnTheCardOfTheSession() = answered("ask-card")
+
+    @Test
+    fun whoWritesInTheSheetReachesTheButton() = withKeyboard { written("needs-you") }
+
+    @Test
+    fun whoWritesOnTheCardOfTheSessionReachesTheButton() = withKeyboard { written("ask-card") }
+
+    private fun answered(place: String) = asked(place) { questions ->
+        val button = inside(place, hasTestTag("send-answer"))
+        for (question in questions) {
+            val choice = inside(place, hasText(question.choices.first().name))
+            // Either it is in view, or the button leads to it.
+            val next = button and hasText(app.getString(R.string.next_question))
+            screen.waitUntil("${question.text} neither in view nor offered", 10_000) { inView(choice) || inView(next) }
+            if (!inView(choice)) screen.onNode(next).performTouchInput { click() }
+            until(inside(place, hasText(question.text)))
+            until(choice)
+            screen.onNode(choice).performTouchInput { click() }
+        }
+        until(button and hasText(app.getString(R.string.send_answer)))
+        // It takes no tap just after it has moved, and a made-up finger has another clock.
+        SystemClock.sleep(1000)
+        screen.onNode(button).performSemanticsAction(SemanticsActions.OnClick)
+        screen.waitUntil(10_000) { app.model(null).cards(SessionRef("studio", "claude")).isEmpty() }
     }
 
-    private fun answered(place: String, open: () -> Unit) {
+    /** With the keyboard up, and an answer that is longer than the room above it. */
+    private fun written(place: String) = asked(place) { questions ->
+        val field = inside(place, hasTestTag("free-${questions.first().id}"))
+        until(field)
+        screen.onNode(field).performTouchInput { click() }
+        screen.waitUntil("the keyboard didn't come up", 10_000) { keyboard() }
+        screen.onNode(field).performTextInput(List(8) { "line $it" }.joinToString("\n"))
+        val next = inside(place, hasTestTag("send-answer") and hasText(app.getString(R.string.next_question)))
+        until(next)
+        finger(next)
+        until(inside(place, hasText(questions[1].text)))
+        until(inside(place, hasText(questions[1].choices.first().name)))
+        // What is typed now would go into the first answer.
+        screen.waitUntil("the keyboard is still up", 10_000) { !keyboard() }
+    }
+
+    private fun asked(place: String, block: (List<Question>) -> Unit) {
         Prefs(app).askedNotifications = true
         // What has been answered doesn't come up again.
-        val ask = FakeData.four().copy(id = place)
+        val ask = FakeData.four().copy(id = "$place-${System.nanoTime()}")
         ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java).putExtra("fake", "held")).use {
             lateinit var core: FakeCore
+            keyboard = {
+                var up = false
+                it.onActivity { open ->
+                    up = ViewCompat.getRootWindowInsets(open.window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+                }
+                up
+            }
             it.onActivity {
-                open()
+                if (place == "ask-card") app.model(null).go(Go.Open(SessionRef("studio", "claude")))
                 core = (app.model(null).core as FakeCore).apply { asks(listOf(ask)) }
             }
             try {
-                val button = inside(place, hasTestTag("send-answer"))
-                val questions = (ask.what as AskWhat.Question).questions
-                for (question in questions) {
-                    val choice = inside(place, hasText(question.choices.first().name))
-                    // Either it is in view, or the button leads to it.
-                    val next = button and hasText(app.getString(R.string.next_question))
-                    screen.waitUntil("${question.text} neither in view nor offered", 10_000) { inView(choice) || inView(next) }
-                    if (!inView(choice)) screen.onNode(next).performTouchInput { click() }
-                    until(inside(place, hasText(question.text)))
-                    until(choice)
-                    screen.onNode(choice).performTouchInput { click() }
-                }
-                until(button and hasText(app.getString(R.string.send_answer)))
-                // It takes no tap just after it has moved, and a made-up finger has another clock.
-                SystemClock.sleep(1000)
-                screen.onNode(button).performSemanticsAction(SemanticsActions.OnClick)
-                screen.waitUntil(10_000) { app.model(null).cards(SessionRef("studio", "claude")).isEmpty() }
+                block((ask.what as AskWhat.Question).questions)
             } finally {
                 it.onActivity {
                     core.asks(emptyList())
@@ -75,6 +112,12 @@ class QuestionsTest {
                 }
             }
         }
+    }
+
+    /** After a made-up tap Android still moves the focus as for a keyboard, and the list with it. */
+    private fun finger(what: SemanticsMatcher) {
+        val at = screen.onNode(what).fetchSemanticsNode().boundsInWindow.center
+        shell("input tap ${at.x.toInt()} ${at.y.toInt()}")
     }
 
     private fun inside(place: String, what: SemanticsMatcher) = hasAnyAncestor(hasTestTag(place)) and what

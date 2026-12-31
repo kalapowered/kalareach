@@ -94,6 +94,7 @@ import to.kala.reach.ui.cramped
 import to.kala.reach.ui.ProblemLine
 import to.kala.reach.ui.asks.AskCard
 import uniffi.kr_core.MachineLink
+import uniffi.kr_wire.AskWhat
 import uniffi.kr_wire.ScreenText
 import uniffi.kr_wire.Session
 import androidx.compose.runtime.rememberCoroutineScope
@@ -169,7 +170,10 @@ fun ScreenPane(
             // A card taller than the room scrolls, so that the field below keeps its place.
             val cards = model.cards(store.ref).filterNot { it.ask.what.isOnScreen }
             cards.firstOrNull()?.let {
-                AskCard(model, it, cards.size, Modifier.verticalScroll(key(it.id) { rememberScrollState() }).padding(bottom = Space.xs))
+                // Questions scroll inside, above their button.
+                val room = if (it.ask.what is AskWhat.Question) Modifier.weight(4f, fill = false)
+                else Modifier.verticalScroll(key(it.id) { rememberScrollState() })
+                AskCard(model, it, cards.size, room.padding(bottom = Space.xs))
             }
         }
         ProblemLine(model)

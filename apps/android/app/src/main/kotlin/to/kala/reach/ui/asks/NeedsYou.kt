@@ -87,7 +87,7 @@ private fun NeedsYouSheet(model: AppModel, open: OpenAsk, others: Int) {
         Column(Modifier.navigationBarsPadding().padding(horizontal = Space.page).testTag("needs-you")) {
             // Another question of a screen starts at its top again. A moved cursor keeps the place.
             val asked = (open.ask.what as? AskWhat.InTerminal)?.let { it.text to it.keys }
-            Column(Modifier.weight(1f, fill = false).verticalScroll(key(open.id, asked) { rememberScrollState() })) {
+            val head = @Composable {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
                     Leaf()
                     val span = Words.span(res, now - open.ask.since.toLong())
@@ -105,11 +105,16 @@ private fun NeedsYouSheet(model: AppModel, open: OpenAsk, others: Int) {
                     if (asked == null) askPlace(open) else stringResource(
                         R.string.asked_in, open.ask.appName, Words.folder(open.ask.folder, open.machine.home), open.machine.name),
                     style = Type.secondary, color = p.inkSecond)
-                val over = Overtaken(model, open)
+            }
+            val over = Overtaken(model, open)
+            val what = open.ask.what
+            if (what is AskWhat.Question && over == null) {
+                Column(Modifier.weight(1f, fill = false)) { AskBody(model, open, compact = false, head) }
+            } else Column(Modifier.weight(1f, fill = false).verticalScroll(key(open.id, asked) { rememberScrollState() })) {
+                head()
                 if (over != null) {
                     Text(over, Modifier.padding(vertical = Space.l), style = Type.bodyStrong)
                 } else {
-                    val what = open.ask.what
                     if (what is AskWhat.Permission) {
                         Text(what.title, Modifier.padding(top = Space.m), style = Type.bodyStrong)
                     }
