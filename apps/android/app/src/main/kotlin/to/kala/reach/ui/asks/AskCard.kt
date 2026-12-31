@@ -113,6 +113,8 @@ private fun headline(text: String) = text.length <= 140 && text.count { it == '\
 /** The card at the bottom of a conversation: as small as it can be. [waiting] counts it too. */
 @Composable
 fun AskCard(model: AppModel, open: OpenAsk, waiting: Int, modifier: Modifier = Modifier) {
+    val page = open.ask.what as? AskWhat.InTerminal
+    page?.page?.let { return key(open.id) { PageCard(model, open, page, it, modifier) } }
     val p = kala
     val shape = RoundedCornerShape(Radius.block)
     Column(

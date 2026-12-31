@@ -79,6 +79,7 @@ import to.kala.reach.model.JoinKind
 import to.kala.reach.model.JoinRequest
 import to.kala.reach.model.needsYou
 import to.kala.reach.model.newComputers
+import to.kala.reach.model.page
 import to.kala.reach.model.shownMachines
 import to.kala.reach.model.tookThisPhoneOff
 import to.kala.reach.model.NewSession
@@ -142,7 +143,7 @@ fun MachinesList(model: AppModel, modifier: Modifier) {
                     },
                 ) {
                     SessionRow(
-                        session, card.asks.firstOrNull { it.session == session.id }, card.machine.home, now,
+                        session, card.asks.firstOrNull { it.session == session.id && it.page == null }, card.machine.home, now,
                         { model.go(Go.Open(ref)) }, selected = model.onScreen == ref,
                     )
                 }

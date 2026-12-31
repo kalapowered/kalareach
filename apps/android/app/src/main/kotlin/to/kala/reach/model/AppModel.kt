@@ -41,6 +41,7 @@ import uniffi.kr_wire.Machine
 import uniffi.kr_wire.Session
 import uniffi.kr_wire.SessionKind
 import uniffi.kr_wire.SessionState
+import uniffi.kr_wire.Why
 
 data class SessionRef(val machine: String, val session: String)
 
@@ -101,7 +102,10 @@ data class Answering(val open: OpenAsk, val allows: Boolean, val word: Int, val 
 }
 
 /** Whether the ask is a piece of the screen with keys, which the session's terminal view shows whole. */
-val AskWhat.isOnScreen get() = this is AskWhat.InTerminal && rows.isNotEmpty()
+val AskWhat.isOnScreen get() = this is AskWhat.InTerminal && (rows.isNotEmpty() || page != null)
+
+/** The name of a page that somebody opened to read. It stands in its session and waits for nothing. */
+val Ask.page get() = (what as? AskWhat.InTerminal)?.page
 
 /** A key on its way to what an ask shows, or why the last one wasn't typed. */
 data class KeyPress(val refused: String? = null)
@@ -363,11 +367,12 @@ class AppModel(
      * that has waited longest.
      */
     val openAsks: List<OpenAsk>
-        get() = machines.flatMap { card ->
-            card.asks.filter { OpenAsk.key(card.machine.id, it.id) !in withdrawn }.map { ask ->
-                OpenAsk(card.machine, card.sessions.firstOrNull { it.id == ask.session }, ask)
-            }
-        }.sortedWith(compareBy({ mark(it) in later }, { it.ask.since }, { it.id }))
+        get() = machines.flatMap { card -> open(card) { it.page == null } }
+            .sortedWith(compareBy({ mark(it) in later }, { it.ask.since }, { it.id }))
+
+    private fun open(card: MachineCard, which: (Ask) -> Boolean) = card.asks
+        .filter { which(it) && OpenAsk.key(card.machine.id, it.id) !in withdrawn }
+        .map { ask -> OpenAsk(card.machine, card.sessions.firstOrNull { it.id == ask.session }, ask) }
 
     /** The session whose terminal is on screen. */
     var inTerminal by mutableStateOf<SessionRef?>(null)
@@ -419,7 +424,10 @@ class AppModel(
         putAside = emptySet()
     }
 
-    /** The cards to draw in a conversation: what waits, and what is being answered and is about to go. */
+    /**
+     * The cards to draw in a conversation: what waits, and what is being answered and is about to go,
+     * and after them a page that somebody opened there.
+     */
     fun cards(ref: SessionRef): List<OpenAsk> {
         val cards = openAsks.filter { it.ref == ref }.toMutableList()
         val held = answering.values.filter { it.state != Answering.State.Failed }.map { it.open } +
@@ -427,7 +435,8 @@ class AppModel(
         for (open in held) {
             if (open.ref == ref && cards.none { it.id == open.id }) cards.add(0, open)
         }
-        return cards.sortedByDescending { it.id == wantAsk?.id }
+        val page = card(ref.machine)?.let { card -> open(card) { it.session == ref.session && it.page != null } }
+        return cards.sortedByDescending { it.id == wantAsk?.id } + page.orEmpty()
     }
 
     // Answers.
@@ -443,7 +452,9 @@ class AppModel(
                 core.answer(open.machine.id, open.ask.id, Answer.Key(key, seen))
                 keys.remove(open.id)
             } catch (e: Trouble) {
-                keys[open.id] = KeyPress(words(e))
+                // A page that is closing, or that no longer has the key, shows so itself.
+                if (e is Trouble.Refused && e.why == Why.NOT_NOW && open.ask.page != null) keys.remove(open.id)
+                else keys[open.id] = KeyPress(words(e))
             }
         }
     }

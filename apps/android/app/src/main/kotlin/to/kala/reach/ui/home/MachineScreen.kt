@@ -56,6 +56,7 @@ import to.kala.reach.model.Go
 import to.kala.reach.model.NewSession
 import to.kala.reach.model.SessionRef
 import to.kala.reach.model.Words
+import to.kala.reach.model.page
 import to.kala.reach.ui.Confirm
 import to.kala.reach.ui.ProblemLine
 import to.kala.reach.ui.rememberNow
@@ -131,7 +132,7 @@ fun MachineScreen(model: AppModel, id: String) {
                 item { SectionLabel(stringResource(if (connected) R.string.running else R.string.last_had)) }
                 items(card.sessions, key = { it.id }) { session ->
                     SessionRow(
-                        session, card.asks.firstOrNull { it.session == session.id }, card.machine.home, now,
+                        session, card.asks.firstOrNull { it.session == session.id && it.page == null }, card.machine.home, now,
                         { model.go(Go.Open(SessionRef(id, session.id))) }, faded = !connected,
                     )
                     HorizontalDivider(Modifier.padding(start = Space.rowText + 8.dp), color = p.lineSoft)

@@ -73,6 +73,7 @@ import to.kala.reach.design.Type
 import to.kala.reach.design.fadeBottom
 import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
+import to.kala.reach.model.page
 import to.kala.reach.model.ConversationStore
 import to.kala.reach.model.Words
 import to.kala.reach.model.isAgent
@@ -139,7 +140,8 @@ fun ConversationPane(
     val held = coming != null && !waited
     val announced = starting?.takeIf { cards.isEmpty() }
     // An agent says it works, unless something waits or a card still says "Allowed": never both.
-    val since = (session.state as? SessionState.Working)?.since?.takeIf { session.isAgent && cards.isEmpty() }
+    val waiting = cards.count { it.ask.page == null }
+    val since = (session.state as? SessionState.Working)?.since?.takeIf { session.isAgent && waiting == 0 }
     // Newest first, so that the end stays put when the keyboard or a card takes room.
     val entries = remember(rows, store.sending, past) { withSending(rows, store.sending - setOfNotNull(past)).asReversed() }
     val folders = remember(store.items) {
@@ -302,15 +304,15 @@ fun ConversationPane(
                 withFrameNanos {}
                 if (reduced) down.scrollTo(down.maxValue) else down.animateScrollTo(down.maxValue)
             }
-            // Questions scroll inside, above their button, and leave a message that failed its place.
-            val questions = cards.firstOrNull()?.ask?.what is AskWhat.Question
-            Column((if (questions) Modifier else Modifier.verticalScroll(down)).onFocusChanged { inField = it.hasFocus }) {
+            // Questions and a page scroll inside, above their buttons, and leave a message that failed its place.
+            val inside = cards.firstOrNull()?.ask?.let { it.page != null || it.what is AskWhat.Question } == true
+            Column((if (inside) Modifier else Modifier.verticalScroll(down)).onFocusChanged { inField = it.hasFocus }) {
                 cards.firstOrNull()?.let {
-                    val room = if (questions) Modifier.weight(1f, fill = false) else Modifier
-                    AskCard(model, it, cards.size, room.padding(bottom = Space.xs))
+                    val room = if (inside) Modifier.weight(1f, fill = false) else Modifier
+                    AskCard(model, it, waiting, room.padding(bottom = Space.xs))
                 }
                 past?.let {
-                    Column(if (questions) Modifier.heightIn(max = 160.dp).verticalScroll(down) else Modifier) { SendingView(store, it) }
+                    Column(if (inside) Modifier.heightIn(max = 160.dp).verticalScroll(down) else Modifier) { SendingView(store, it) }
                 }
             }
         }
@@ -322,7 +324,7 @@ fun ConversationPane(
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
-            CommandRow(commands, session.working && cards.isEmpty(), shell && empty, openPalette)
+            CommandRow(commands, session.working && waiting == 0, shell && empty, openPalette)
         }
         // Nothing typed here would reach a computer that has removed this phone.
         if (model.card(store.ref.machine)?.link == MachineLink.Removed) {

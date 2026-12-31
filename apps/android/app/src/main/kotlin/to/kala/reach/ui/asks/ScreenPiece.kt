@@ -135,7 +135,7 @@ private const val CURSORS = "❯›▶"
  * A scroll through the question that reaches an end stops there: it must not pull the card away. A
  * drag on rows that don't move is the card's.
  */
-private class Stays : NestedScrollConnection {
+internal class Stays : NestedScrollConnection {
     private var moved = false
 
     override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {

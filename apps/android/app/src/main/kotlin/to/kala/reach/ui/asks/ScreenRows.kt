@@ -38,6 +38,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
@@ -96,6 +97,21 @@ internal fun ScreenRows(
     }
 }
 
+private val UNDERLINED = TextLinkStyles(SpanStyle(textDecoration = TextDecoration.Underline))
+
+/** A row of the screen, with the addresses in it to tap. */
+internal fun AnnotatedString.Builder.appendRow(row: String, onLink: (String) -> Unit) {
+    var from = 0
+    for ((where, url) in addresses(row)) {
+        append(row.substring(from, where.first))
+        withLink(LinkAnnotation.Clickable(url, UNDERLINED) { onLink(url) }) {
+            append(row.substring(where.first, where.last + 1))
+        }
+        from = where.last + 1
+    }
+    append(row.substring(from))
+}
+
 @Composable
 private fun Lines(
     rows: List<String>,
@@ -106,19 +122,10 @@ private fun Lines(
     modifier: Modifier,
 ) {
     if (rows.isEmpty()) return
-    val underlined = TextLinkStyles(SpanStyle(textDecoration = TextDecoration.Underline))
     val text = buildAnnotatedString {
         rows.forEachIndexed { at, row ->
             if (at > 0) append('\n')
-            var from = 0
-            for ((where, url) in addresses(row)) {
-                append(row.substring(from, where.first))
-                withLink(LinkAnnotation.Clickable(url, underlined) { onLink(url) }) {
-                    append(row.substring(where.first, where.last + 1))
-                }
-                from = where.last + 1
-            }
-            append(row.substring(from))
+            appendRow(row, onLink)
         }
     }
     Text(text, modifier, style = style, color = color, softWrap = softWrap)
