@@ -51,8 +51,9 @@ from person import (
 )
 
 FIRST, LAST, STEP = (int(word) for word in [*sys.argv[1:3], *(sys.argv[3:4] or ["1"])])
-# How long a phone stays with what it has sent, in seconds.
-STAYS = "10"
+# How long a phone stays with what it has sent, in seconds: longer than the ten after which it gives up
+# what was typed into a terminal and says so, also where the computer is slow.
+STAYS = "20"
 STILL = "the phone still sends it"
 # What a phone says of something that may have been done.
 UNSURE = ("may not have", "Check before you try again")
@@ -168,7 +169,7 @@ def begin(number):
         one = Open.every[f"{agent}-held"]
         type_line(one.name, "do run sh ~/until-go.sh")
         working = wait(lambda one=one: one.now()["state"]["is"] == "working", 40)
-        phone(PHONES[0], "say", one.id, f"do run echo {number} >> ~/ran-{agent}-held", "1")
+        phone(PHONES[0], "say", one.id, f"do run echo {number} >> ~/ran-{agent}-held", "4")
         phone(PHONES[0], "run", one.id, f"{agent}/stop")
         held = wait(lambda one=one: [row["id"] for row in one.rows() if row.get("held")], 40)
         if not working or not held:
