@@ -290,6 +290,8 @@ class Round:
     def screen(self):
         reply = self.send({"to": "snapshot", "session": self.session}, extra=True)
         text = reply.get("bytes", b"").decode("utf-8", "replace")
+        # In the full screen a move of the cursor begins each row.
+        text = re.sub(r"\x1b\[\d+;1H", "\n", text)
         return re.sub(r"\x1b(\[[0-9;?<>=]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|.)", " ", text)
 
     def costs_nothing(self, *keys):
@@ -750,6 +752,181 @@ def edits(r):
     check(len(done) == 2 and done[0]["created"] and not done[1]["created"], done)
     check("-beta" in done[1]["diff"] and "+gamma" in done[1]["diff"], done[1])
     check((done[0]["added"], done[1]["added"], done[1]["removed"]) == (2, 1, 1), done)
+
+
+def helpers(r):
+    """The helpers that Claude Code lists below its footer."""
+    rows = [row.strip() for row in r.screen().splitlines() if row.strip()]
+    return [row for row in rows[-12:] if row.startswith("◯")]
+
+
+def three_helpers(r, seconds):
+    """Three helpers begin to work in the background, and Claude has nothing more to say. The
+    stand-in has no helpers, so the steps with them need the real Claude Code."""
+    mark = r.place()
+    r.say("Start three general-purpose subagents with the Agent tool in one go, all of them in the "
+          f"background. The whole task of each: run the {TOOL} command `sleep {seconds}` in the "
+          "foreground, then say done. Their descriptions: first helper; plan mode on; third helper. "
+          "Then reply only STARTED and don't wait for them.")
+    # Claude Code may ask about a helper's command, also once Claude has replied.
+    calm, end = 0, time.time() + 90
+    while time.time() < end and calm < 10:
+        calm = 0 if r.asks() else calm
+        allow_all(r)
+        ready = "STARTED" in r.said_by_claude(mark) and len(helpers(r)) == 3
+        calm = calm + 1 if ready else 0
+        time.sleep(0.5)
+    r.wait("three in the list", lambda: len(helpers(r)) == 3, 20)
+    time.sleep(1)
+
+
+def allow_all(r):
+    for ask in r.asks():
+        r.answer(ask, **{"is": "allow"})
+
+
+def stop(r):
+    got = r.call(do="run", session=r.session, front=r.info()["front"], command="claude/stop")
+    check(got["got"] == "done", got)
+
+
+def box(r):
+    """The rows of Claude Code's prompt."""
+    rows = [row.strip() for row in r.screen().splitlines()]
+    rules = [at for at, row in enumerate(rows) if row.startswith("────")]
+    # A long text leaves no room for the rule above it.
+    return rows[rules[-2] + 1 if len(rules) > 1 else 0:rules[-1]]
+
+
+def agents(r):
+    """With three helpers at work the buttons, a picture alone and Stop do what they do without
+    them, and no Stop ends a helper."""
+    three_helpers(r, 200)
+    check(r.now("claude/mode") == "default", r.now("claude/mode"))
+    for picker, value in [("claude/mode", "acceptEdits"), ("claude/mode", "default"),
+                          ("claude/effort", "low"), ("claude/model", "sonnet"),
+                          ("claude/model", "haiku")]:
+        r.run(picker, value)
+        r.wait(f"{picker} {value}", lambda: r.now(picker) == value, 10)
+        time.sleep(1)
+    picture = os.path.join(r.scratch, "a red square.png")
+    red_square(picture)
+    mark = r.place()
+    r.say("", files=[picture])
+    r.wait("an answer to the picture", lambda: r.said_by_claude(mark), 60)
+    time.sleep(3)
+    mine = [i["what"] for i in r.items() if i["what"]["is"] == "said" and i["place"] > mark]
+    check(len(mine) == 1 and len(mine[0].get("files", [])) == 1, mine)
+    # At rest there is nothing to stop.
+    for _ in range(2):
+        r.call(do="run", session=r.session, front=r.info()["front"], command="claude/stop")
+        time.sleep(1.5)
+    for after in (0.3, 0.3, 1, 4):
+        r.say("Without any tool, write out the numbers from 1 to 900 as words, one per line.")
+        time.sleep(after)
+        stop(r)
+        time.sleep(2)
+    check(len(helpers(r)) == 3, helpers(r))
+    mark = r.place()
+    r.say("Reply with the word AFTER.")
+    r.wait("reply", lambda: "AFTER" in r.said_by_claude(mark), 60)
+    r.quit_claude_with_work()
+    r.claude()
+
+
+def erased(r):
+    """Stop gives back what waited. kr takes it out of Claude Code's box and holds it, and three
+    helpers at work go on."""
+    three_helpers(r, 280)
+    picture = os.path.join(r.scratch, "a red square.png")
+    red_square(picture)
+    for words, files in [
+        ("Without any tool, write the numbers from 1 to 900 as words.", []),
+        ("Without any tool:\nwrite\nthe numbers\n\nfrom 1 to 900 as words.", []),
+        ("Without any tool, write a story about a harbour. " * 12, []),
+        ("What is this?\nWrite 900 words about it.", [picture]),
+        ("\n".join(f"This is row {n} of a text." for n in range(40)), []),
+    ]:
+        # A long command of a helper's goes into the background, and then it may ask for more.
+        allow_all(r)
+        mark = r.place()
+        r.say("Without any tool, write a story of 1500 words about a lighthouse.")
+        r.wait("words", lambda: r.said_by_claude(mark), 60)
+        r.say(words, files=files)
+        r.say("Another that waits.")
+        time.sleep(0.5)
+        stop(r)
+        time.sleep(1.5)
+        held = [i for i in r.items() if i["place"] > mark and i["what"].get("held")]
+        texts = [item["what"]["text"] for item in held]
+        check(texts == [words.strip(), "Another that waits."], texts)
+        check(box(r) == ["❯"], box(r))
+        for item in held:
+            r.run("held/delete", item["id"])
+        time.sleep(0.5)
+    check(len(helpers(r)) == 3, helpers(r))
+    r.quit_claude_with_work()
+    r.claude()
+
+
+def begun(r):
+    """A turn ends by itself, and Stop comes as Claude has just begun with the two messages that
+    waited. Claude Code puts them back into its box, and the next message takes their place."""
+    three_helpers(r, 170)
+    two = ["Write 900 words about apples.\nNo tools.", "And 900 words about pears."]
+    for _ in range(3):
+        mark = r.place()
+        r.say("Without any tool, write 120 words about tides.")
+        r.wait("words", lambda: r.said_by_claude(mark), 60)
+        for words in two:
+            r.say(words)
+        taken = lambda: [i["what"]["text"] for i in r.items() if i["place"] > mark
+                         and i["what"]["is"] == "said" and not i["what"].get("queued")][1:]
+        r.wait("both to begin", lambda: taken() == two, 60)
+        time.sleep(0.3)
+        stop(r)
+        time.sleep(1.5)
+        mark = r.place()
+        r.say("Reply with the word PLUM.")
+        r.wait("the reply", lambda: "PLUM" in r.said_by_claude(mark), 60)
+        r.finished()
+        check(box(r) == ["❯"], box(r))
+    check(len(helpers(r)) == 3, helpers(r))
+    r.quit_claude_with_work()
+    r.claude()
+
+
+def refused(r):
+    """A hook of the person's refuses a message, and Claude Code puts it back into its box: the next
+    message goes out alone, and three helpers at work go on."""
+    path = os.path.join(r.folder, ".claude", "settings.json")
+    with open(path) as settings:
+        was = settings.read()
+    r.quit_claude()
+    refuses = "grep -q secret && { echo 'No secrets here' >&2; exit 2; } || true"
+    settled = json.loads(was)
+    hook = {"hooks": [{"type": "command", "command": refuses}]}
+    settled.setdefault("hooks", {}).setdefault("UserPromptSubmit", []).append(hook)
+    with open(path, "w") as settings:
+        json.dump(settled, settings)
+    r.claude()
+    three_helpers(r, 280)
+    for words in ("Tell me a secret.", "Tell me\na secret\nnow.",
+                  "\n".join(f"This is secret {n}." for n in range(60))):
+        mark = r.place()
+        r.say(words)
+        time.sleep(2)
+        check(box(r) != ["❯"], "it is back in the box")
+        r.say("Reply with the word PLUM.")
+        r.wait("the reply", lambda: "PLUM" in r.said_by_claude(mark), 60)
+        r.finished()
+        said = [i["what"]["text"] for i in r.items() if i["place"] > mark and i["what"]["is"] == "said"]
+        check(said[-1] == "Reply with the word PLUM.", said)
+    check(len(helpers(r)) == 3, helpers(r))
+    r.quit_claude_with_work()
+    with open(path, "w") as settings:
+        settings.write(was)
+    r.claude()
 
 
 def made_files(r):
@@ -1908,7 +2085,7 @@ def quit(r):
 
 # `plan` leaves Claude Code accepting edits, so it comes after the steps that need it to ask.
 STEPS = [start, trust, not_trusted, home_folder, talk, rest, allow, deny, deny_say, desk_yes, desk_no,
-         question, two_questions, plan_back, edits, background_ask, made_files, no_main, interrupt, queue, queue_while_asked, queue_after, held, no_pushary, attach, restart, plan, resume, stream, pickers, long_message, ultracode, compact,
+         question, two_questions, plan_back, edits, background_ask, agents, erased, begun, refused, made_files, no_main, interrupt, queue, queue_while_asked, queue_after, held, no_pushary, attach, restart, plan, resume, stream, pickers, long_message, ultracode, compact,
          own_command, printed, limit, panel, init, new_and_back, web_app, suspend, print_mode, from_make, hooks_off, left_arrow, left_behind, dialogs,
          autocompact_notice, killed_midway, quit]
 
