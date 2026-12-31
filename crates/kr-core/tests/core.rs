@@ -436,6 +436,7 @@ async fn the_next_start_and_the_notifications() {
         at: 1,
         // A machine can write what it likes here.
         title: "Claude Code on Work Laptop".into(),
+        folder: String::new(),
         body: "Run: npm install".into(),
         what: NoteWhat::Permission { ask: "a2".into() },
         sent: 0,
@@ -1741,6 +1742,7 @@ async fn an_answer_from_a_notification_gets_through_while_the_app_starts_up() {
         session: SESSION.into(),
         at: 1,
         title: "Claude Code".into(),
+        folder: String::new(),
         body: "Run: npm install".into(),
         what: NoteWhat::Permission { ask: "a3".into() },
         sent: 0,
@@ -1775,6 +1777,7 @@ async fn an_answer_does_not_wait_for_another_that_cannot_get_through() {
         session: SESSION.into(),
         at: 1,
         title: "Claude Code".into(),
+        folder: String::new(),
         body: "Run: npm install".into(),
         what: NoteWhat::Permission { ask: "a4".into() },
         sent: 0,

@@ -25,6 +25,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         let content = Self.unopened(request.content)
         let note = opened.note
         content.title = note.title
+        content.subtitle = note.folder
         content.body = note.body
         content.threadIdentifier = note.session
         // The button reads the note again from the sealed text.

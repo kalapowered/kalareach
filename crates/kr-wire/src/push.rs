@@ -36,6 +36,11 @@ pub struct Note {
     pub title: String,
     pub body: String,
     pub what: NoteWhat,
+    /// The last name of the folder that the session is in, "website": what tells two sessions of one
+    /// agent apart. Empty in the home folder, and from a `kr` that doesn't say.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = ""))]
+    pub folder: String,
     /// When this push went out, by the machine's clock. Each try to send is stamped anew, and a phone
     /// takes no note that is much older. Zero from a `kr` that doesn't say.
     #[serde(default)]

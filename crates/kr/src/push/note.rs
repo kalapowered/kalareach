@@ -22,6 +22,8 @@ const BODY: usize = 600;
 /// Of what an agent says by itself. All of it stands in the conversation.
 const WORDS: usize = 300;
 const CHOICE: usize = 40;
+/// A phone cuts a longer one without a word.
+const FOLDER: usize = 40;
 const CUT: &str = "Only the start is shown";
 /// Where all of it is in the notification, and a phone with little room may still cut it.
 const MAY_BE_CUT: &str = "The end may be cut off here";
@@ -54,6 +56,7 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
         session: ask.session.clone(),
         at: ask.since,
         title: clip(&format!("{} on {}", ask.app_name, machine.name), TITLE),
+        folder: folder_name(&ask.folder, &machine.home),
         body,
         what,
         sent: 0,
@@ -205,6 +208,15 @@ fn unsaid(lines: &[Line], detail: &str) -> bool {
     });
     let (first, more) = (files.next(), files.next().is_some());
     more || first.is_some_and(|file| !detail.lines().any(|line| line.contains(file)))
+}
+
+/// The folder's own name, and nothing for the home folder.
+fn folder_name(folder: &str, home: &str) -> String {
+    let parts = |path: &str| path.trim_end_matches(['/', '\\']).to_owned();
+    if parts(folder) == parts(home) {
+        return String::new();
+    }
+    clip(&plain(parts(folder).rsplit(['/', '\\']).next().unwrap_or_default()), FOLDER)
 }
 
 /// The folder as its owner writes it.
@@ -458,6 +470,7 @@ pub fn finished(machine: &Machine, session: &Session, at: u64, failed: bool) -> 
         session: session.id.clone(),
         at,
         title: format!("{} {how} on {}", clip(&session.title, SUBJECT), machine.name),
+        folder: folder_name(&session.folder, &machine.home),
         body,
         what: NoteWhat::Finished,
         sent: 0,
@@ -468,12 +481,13 @@ pub fn finished(machine: &Machine, session: &Session, at: u64, failed: bool) -> 
 }
 
 /// Words that an agent has for the person.
-pub fn word(machine: &Machine, word: &Word) -> Note {
+pub fn word(machine: &Machine, word: &Word, folder: &str) -> Note {
     Note {
         machine: machine.id.clone(),
         session: word.session.clone(),
         at: word.at,
         title: clip(&format!("{} on {}", word.app_name, machine.name), TITLE),
+        folder: folder_name(folder, &machine.home),
         body: clip(&each_line(&word.text), WORDS),
         // Every app shows it, with no button and nothing to answer.
         what: NoteWhat::Finished,
@@ -491,6 +505,7 @@ pub fn paired(machine: &Machine, phone: &str, name: &str, at: u64) -> Note {
         session: String::new(),
         at,
         title: machine.name.clone(),
+        folder: String::new(),
         body: format!("{name} was just paired. Not your phone? Remove it."),
         what: NoteWhat::Paired { phone: phone.to_owned(), name: name.to_owned() },
         sent: 0,
@@ -507,6 +522,7 @@ pub fn code_used(machine: &Machine, at: u64) -> Note {
         session: String::new(),
         at,
         title: machine.name.clone(),
+        folder: String::new(),
         body: "Somebody tried a pairing code that was used already. Check who can get \
             in."
         .to_owned(),
@@ -525,6 +541,7 @@ pub fn removed(machine: &Machine, name: &str, at: u64) -> Note {
         session: String::new(),
         at,
         title: machine.name.clone(),
+        folder: String::new(),
         body: format!("{name} was removed from your account, so it can't get in any more."),
         what: NoteWhat::Removed { name: name.to_owned() },
         sent: 0,
@@ -547,6 +564,7 @@ pub fn gone(machine: &Machine, ask: &str, at: u64) -> Note {
         session: String::new(),
         at,
         title: machine.name.clone(),
+        folder: String::new(),
         body: String::new(),
         what: NoteWhat::Over { ask: ask.to_owned() },
         sent: 0,
@@ -743,6 +761,25 @@ mod tests {
         ] {
             assert_eq!(asks(questions), NoteWhat::NeedsYou { ask: "ask-1".into() });
         }
+    }
+
+    #[test]
+    fn a_notification_names_the_folder_unless_it_is_home() {
+        let named = |folder: &str, home: &str| folder_name(folder, home);
+        for (folder, name) in [
+            ("/Users/riley/website", "website"),
+            ("/Users/riley/work/the shop/", "the shop"),
+            ("/Users/riley", ""),
+            ("/Users/riley/", ""),
+            ("/", ""),
+            ("/Users/riley/a\u{202e}b", "ab"),
+        ] {
+            assert_eq!(named(folder, "/Users/riley"), name, "{folder}");
+        }
+        assert_eq!(named(r"C:\Users\riley\website", r"C:\Users\riley"), "website");
+        assert_eq!(named(&format!("/{}", "a".repeat(80)), "/root").chars().count(), FOLDER);
+        let asked = Ask { folder: "/Users/riley/website".into(), ..waiting(run("make")) };
+        assert_eq!(ask(&machine(), &asked).folder, "website");
     }
 
     #[test]

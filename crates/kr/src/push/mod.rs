@@ -433,7 +433,8 @@ impl<O: Out> Pusher<O> {
         if let Some(before) = before {
             before.abort();
         }
-        let shown = Arc::new(note::word(&self.hub.machine(), &word));
+        let folder = self.hub.session(session).map(|session| session.folder).unwrap_or_default();
+        let shown = Arc::new(note::word(&self.hub.machine(), &word, &folder));
         // Dropped with this task.
         let mut out = JoinSet::new();
         for phone in self.phones().into_iter().filter(|phone| !read.contains(phone)) {
