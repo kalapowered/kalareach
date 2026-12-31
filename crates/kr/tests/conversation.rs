@@ -24,7 +24,7 @@ use scripts::script;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Default)]
 struct Keychain(Mutex<HashMap<String, Vec<u8>>>);
@@ -49,6 +49,8 @@ struct Phone {
     items: Mutex<BTreeMap<u64, Item>>,
     session: Mutex<Option<Session>>,
     screen: Mutex<Option<ScreenText>>,
+    /// What stood under that screen, one after the other.
+    under: Mutex<Vec<String>>,
     /// What its terminal was given to draw.
     drawn: Mutex<Vec<u8>>,
     /// What wasn't sent, by its id and why, while a test expects that.
@@ -96,6 +98,7 @@ impl ConversationListener for Phone {
         *self.session.lock().unwrap() = Some(session);
     }
     fn screen(&self, screen: Option<ScreenText>) {
+        self.under.lock().unwrap().extend(screen.iter().map(|screen| screen.status.clone()));
         *self.screen.lock().unwrap() = screen;
     }
     fn link(&self, _link: MachineLink) {}
@@ -627,9 +630,11 @@ async fn a_shell_without_marks_shows_its_screen() {
     std::fs::write(machine.home.join("note"), "x\n").unwrap();
     let file = shell.upload(&machine.home.join("note"), "note.txt").await;
     shell.say("what is this", vec![file]);
+    // What the shell says goes there again when the screen is drawn next, which may be at once.
     wait("the reason on the screen", || {
-        let screen = shell.phone.screen.lock().unwrap().clone()?;
-        screen.status.starts_with("Put the file's name in [brackets]").then_some(())
+        let under = shell.phone.under.lock().unwrap();
+        let says = under.iter().any(|said| said.starts_with("Put the file's name in [brackets]"));
+        says.then_some(())
     })
     .await;
 }
@@ -2819,8 +2824,7 @@ async fn a_line_is_not_typed_behind_what_stands_at_the_prompt() {
     // As it should be: what stands there makes way, and comes back. Before its first prompt, no
     // shell can tell.
     shell.run("echo zero").await;
-    terminal.type_in(b"echo half-a".to_vec());
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    shell.half_typed(&terminal, "echo half-a").await;
     // The second one is on its way before the first one runs, and waits for the next prompt.
     shell.say("echo between", Vec::new());
     shell.say("echo behind", Vec::new());
@@ -2865,23 +2869,20 @@ async fn a_line_is_not_typed_behind_what_stands_at_the_prompt() {
 
     if shell.name == "zsh" {
         // What comes behind a loop that the shell runs itself isn't added to the desk's line.
-        terminal.type_in(b"echo desk-".to_vec());
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        shell.half_typed(&terminal, "echo desk-").await;
         shell.say("t=$((SECONDS+3)); while [ $SECONDS -lt $t ]; do :; done", Vec::new());
         let works = || matches!(shell.now().state, SessionState::Working { .. }).then_some(());
         wait("the loop runs", works).await;
         shell.say("echo phone", Vec::new());
         assert_eq!(shell.done("echo phone").await.output.trim(), "phone");
-        shell.back().await;
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        shell.stands_again("desk-", "phone").await;
         terminal.type_in(b"line\r".to_vec());
         assert_eq!(shell.done("echo desk-line").await.output.trim(), "desk-line");
         shell.back().await;
     }
 
     // Nor does it come back in the middle of a line that goes on.
-    terminal.type_in(b"echo half-a".to_vec());
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    shell.half_typed(&terminal, "echo half-a").await;
     shell.say("echo in''side &&", Vec::new());
     tokio::time::sleep(Duration::from_millis(300)).await;
     shell.say("true", Vec::new());
@@ -2893,21 +2894,18 @@ async fn a_line_is_not_typed_behind_what_stands_at_the_prompt() {
         shell.items().into_iter().find_map(inside)
     })
     .await;
-    shell.back().await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    shell.stands_again("half-a", "inside").await;
     terminal.type_in(b"-word\r".to_vec());
     assert_eq!(shell.done("echo half-a-word").await.output.trim(), "half-a-word");
     shell.back().await;
 
     if shell.name != "zsh" {
         // What the desk types on while the phone's command runs comes behind what it had typed before.
-        terminal.type_in("echo dé".into());
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        shell.half_typed(&terminal, "echo dé").await;
         shell.begin("sleep 2").await;
         terminal.type_in(b"sk".to_vec());
         shell.done("sleep 2").await;
-        shell.back().await;
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        shell.stands_again("dé", "sleep").await;
         terminal.type_in(b" end\r".to_vec());
         assert_eq!(shell.done("echo désk end").await.output.trim(), "désk end");
         shell.back().await;
@@ -2915,14 +2913,12 @@ async fn a_line_is_not_typed_behind_what_stands_at_the_prompt() {
     if shell.name == "zsh" {
         // A value that the phone has the shell edit isn't the desk's line.
         shell.run("x=value").await;
-        terminal.type_in(b"echo half-".to_vec());
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        shell.half_typed(&terminal, "echo half-").await;
         shell.say("vared x", Vec::new());
         tokio::time::sleep(Duration::from_secs(2)).await;
         terminal.type_in(b"2\r".to_vec());
         shell.done("vared x").await;
-        shell.back().await;
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        shell.stands_again("half-", "vared").await;
         terminal.type_in(b"desk\r".to_vec());
         assert_eq!(shell.done("echo half-desk").await.output.trim(), "half-desk");
         shell.back().await;
@@ -3362,10 +3358,21 @@ impl Shell {
         }
     }
 
-    /// Says a line and waits until its command runs.
+    /// Says a line and waits until its command runs, or already asks something: a busy phone hears
+    /// only the last of two states.
     async fn begin(&self, line: &str) {
         self.say(line, Vec::new());
-        wait(&format!("{line} runs"), || self.works(line)).await;
+        wait(&format!("{line} runs"), || self.works(line).or_else(|| self.open_already(line)))
+            .await;
+    }
+
+    fn open_already(&self, line: &str) -> Option<()> {
+        let asks = matches!(self.now().state, SessionState::NeedsYou { .. });
+        let open = self.items().into_iter().rev().find_map(|item| match item.what {
+            What::Ran { title, state, .. } if title == line => Some(state == RunState::Open),
+            _ => None,
+        });
+        (asks && open == Some(true)).then_some(())
     }
 
     fn works(&self, line: &str) -> Option<()> {
@@ -3379,6 +3386,19 @@ impl Shell {
         let size = TermSize { cols: 80, rows: 24 };
         let (machine, session) = (self.machine.clone(), self.session.clone());
         self.core.terminal(machine, session, size, self.phone.clone())
+    }
+
+    /// Types the start of a line at the desk and waits until its last word stands there.
+    async fn half_typed(&self, terminal: &RemoteTerminal, half: &str) {
+        self.phone.drawn.lock().unwrap().clear();
+        terminal.type_in(half.as_bytes().to_vec());
+        let word = half.split_whitespace().next_back().unwrap();
+        wait(half, || {
+            let drawn = String::from_utf8_lossy(&self.phone.drawn.lock().unwrap()).into_owned();
+            drawn.contains(word).then_some(())
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
     }
 }
 
@@ -3442,8 +3462,7 @@ async fn a_line_is_not_joined_to_half_a_line_of_the_desk() {
         _ => "t=$((SECONDS+4)); while [ $SECONDS -lt $t ]; do :; done",
     };
     shell.begin(own).await;
-    terminal.type_in(b"echo rm -rf ".to_vec());
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    shell.half_typed(&terminal, "echo rm -rf ").await;
     shell.say("echo bu''ild", Vec::new());
     assert_eq!(shell.done("echo bu''ild").await.output.trim(), "build");
     shell.over("echo bu''ild").await;
@@ -3658,8 +3677,7 @@ async fn a_stop_leaves_the_half_line_of_the_desk() {
     shell.prompt().await;
     shell.run("echo first").await;
     let terminal = shell.terminal();
-    terminal.type_in(b"echo desk-half".to_vec());
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    shell.half_typed(&terminal, "echo desk-half").await;
     let line = match shell.name.as_str() {
         "fish" => "while true; end",
         // bash can miss a Ctrl-C between two commands of its own that take no time.
@@ -3876,9 +3894,12 @@ async fn an_answer_goes_to_what_the_start_file_asks() {
             wait("an answer", || std::fs::read_to_string(&told).ok().filter(|t| !t.is_empty()))
                 .await;
             assert_eq!(std::fs::read_to_string(&told).unwrap(), answer, "{question}");
+            shell.prompt().await;
             if !before {
-                shell.prompt().await;
                 shell.say("echo fi''rst", Vec::new());
+            } else if let Some((id, _, true)) = shell.waits("echo fi''rst") {
+                // The shell took so long to its prompt on a busy computer that a person has to look.
+                shell.row("held/send", &id).await;
             }
             assert_eq!(shell.done("echo fi''rst").await.output.trim(), "first", "{question}");
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -4058,13 +4079,13 @@ async fn lines_wait_for_a_shell_without_marks_too() {
     shell.say("sh -c 'touch asks; read -r said; echo $said > said'", Vec::new());
     there("one").await;
     there("asks").await;
-    // Until the phones have it in front.
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // Until the phones have it in front. An answer from before that is for the shell, and refused.
+    wait("it in front", || (shell.now().title == "sh").then_some(())).await;
     shell.say("yes", Vec::new());
     // The shell makes the file before `echo` writes into it.
     let said = || std::fs::read_to_string(work.join("said")).ok().filter(|said| !said.is_empty());
     assert_eq!(wait("what it was told", said).await, "yes\n");
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    shell.back().await;
     shell.say("touch two", Vec::new());
     there("two").await;
 }
@@ -4315,8 +4336,9 @@ async fn a_line_for_a_program_that_is_busy_for_a_moment_is_no_command() {
     shell.prompt().await;
     shell.run("echo zero").await;
     let work = machine.home.join("work");
-    std::fs::write(work.join("talks"), "printf '>> '; read a; sleep 2; printf '>> '; read b\n")
-        .unwrap();
+    // Between its two questions it is busy until it is told to go on.
+    let talks = "printf '>> '; read a; until [ -e on ]; do sleep 0.1; done; printf '>> '; read b\n";
+    std::fs::write(work.join("talks"), talks).unwrap();
     let printed = |command: &str, text: &str| {
         let output = shell.items().into_iter().rev().find_map(|item| match item.what {
             What::Ran { title, output, .. } if title == command => Some(plain(&output)),
@@ -4338,10 +4360,12 @@ async fn a_line_for_a_program_that_is_busy_for_a_moment_is_no_command() {
         shell.say("touch two", Vec::new());
         shell.say("touch three", Vec::new());
         let (two, three) = (held("touch two").await, held("touch three").await);
+        std::fs::write(work.join("on"), "").unwrap();
         wait("the second question", || (printed("sh ./talks", ">>") == 2).then_some(())).await;
         shell.say("touch four", Vec::new());
         shell.done("sh ./talks").await;
         shell.back().await;
+        std::fs::remove_file(work.join("on")).unwrap();
         tokio::time::sleep(Duration::from_secs(2)).await;
         for name in ["one", "two", "three", "four"] {
             assert!(!work.join(name).exists(), "{name}");
@@ -4366,16 +4390,42 @@ async fn a_line_for_a_program_that_is_busy_for_a_moment_is_no_command() {
     shell.back().await;
 
     // Of two that come at once, as from two phones, it reads one and ends, at once or a moment later.
-    // The other was an answer too.
+    // The other was an answer too. If a busy computer gets to that one only later, it is the next
+    // command, and the two are sent once more.
+    let ran = || {
+        shell.items().into_iter().rev().find_map(|item| match item.what {
+            What::Ran { title, .. } if title == "touch both" => Some(item.id),
+            _ => None,
+        })
+    };
     for more in ["0.2", "0.8"] {
-        let asks = format!(r#"bash -c 'read -p "Name: " x; sleep {more}; echo "hello $x"'"#);
-        shell.begin(&asks).await;
-        wait("its question", || (printed(&asks, "Name:") == 1).then_some(())).await;
-        shell.say("Riley", Vec::new());
-        shell.say("touch both", Vec::new());
-        let done = shell.done(&asks).await;
-        assert!(done.output.contains("hello Riley"), "{}", done.output);
-        let both = held("touch both").await;
+        let mut again = 0;
+        let both = loop {
+            let asks =
+                format!(r#"bash -c 'read -p "Name: " x; sleep {more}; echo "hello {again} $x"'"#);
+            let last = ran();
+            shell.begin(&asks).await;
+            wait("its question", || (printed(&asks, "Name:") == 1).then_some(())).await;
+            let said = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
+            shell.say("Riley", Vec::new());
+            shell.say("touch both", Vec::new());
+            let done = shell.done(&asks).await;
+            assert!(done.output.contains(&format!("hello {again} Riley")), "{}", done.output);
+            let what = || {
+                let held = shell.waits("touch both").filter(|row| row.2).map(|row| (row.0, true));
+                held.or_else(|| Some((ran().filter(|id| last.as_ref() != Some(id))?, false)))
+            };
+            let (id, held) = wait("what became of the other", what).await;
+            if held {
+                break id;
+            }
+            // Its name says when it was looked at.
+            let at = id.split('-').nth(1).and_then(|at| at.parse::<u128>().ok()).unwrap();
+            assert!(at > said + 150 && again < 9, "{more}: {id} was said at {said}, and it ran");
+            shell.back().await;
+            std::fs::remove_file(work.join("both")).unwrap();
+            again += 1;
+        };
         shell.back().await;
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(!work.join("both").exists(), "{more}");
@@ -4853,7 +4903,15 @@ async fn a_message_runs_behind_those_that_wait() {
             |item| matches!(&item.what, What::Said { text: t, queued: true, .. } if t == text),
         )
     };
-    let program = format!("sh -c 'until [ -e {gone} ]; do sleep 0.1; done'");
+    // Once it prints, it has started for sure. Until then nobody can say for what a message is.
+    let program = format!("sh -c 'echo started; until [ -e {gone} ]; do sleep 0.1; done'");
+    let started = || {
+        let output = shell.items().into_iter().rev().find_map(|item| match item.what {
+            What::Ran { output, state: RunState::Running, .. } => Some(plain(&output)),
+            _ => None,
+        });
+        output.filter(|output| output.contains("started")).map(drop)
+    };
     // A loop of the shell's own.
     let own = |file: &str| match shell.name.as_str() {
         "fish" => format!("while [ ! -e {file} ]; end"),
@@ -4873,6 +4931,7 @@ async fn a_message_runs_behind_those_that_wait() {
     // Its program comes once the command is known, so that the phone is one program behind.
     wait("it runs", working).await;
     std::fs::write(&seen, "").unwrap();
+    wait("its program", started).await;
     say(&first);
     wait("it waits", || waits(&first)).await;
     std::fs::write(&gone, "").unwrap();
@@ -4892,7 +4951,7 @@ async fn a_message_runs_behind_those_that_wait() {
     std::fs::remove_file(&ran).unwrap();
     shell.over(&second).await;
     shell.say(&format!("{program}; {question}; echo $x >> {ran}"), Vec::new());
-    wait("it runs", working).await;
+    wait("its program", started).await;
     shell.say(&first, Vec::new());
     wait("it waits", || waits(&first)).await;
     std::fs::write(&gone, "").unwrap();
