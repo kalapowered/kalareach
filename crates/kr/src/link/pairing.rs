@@ -7,8 +7,8 @@
 use super::{Link, Tell};
 use crate::hub::now;
 use crate::{paths, system};
-use kr_net::iroh::Endpoint;
 use kr_net::iroh::endpoint::Connection;
+use kr_net::iroh::{Endpoint, EndpointId};
 use kr_net::{Intro, IntroError, LIVES, NewPhone, Offer, Tried};
 use kr_wire::closed;
 use serde::{Deserialize, Serialize};
@@ -21,6 +21,8 @@ use tokio::time::{sleep, timeout};
 
 /// Connections that may be open at once without having said which code they are for.
 const UNNAMED: usize = 8;
+/// How many codes are thrown away because another computer shows one that starts the same way.
+const ALIKE: usize = 5;
 /// Between a code that was used up with wrong tries and the next one.
 const PAUSE: Duration = Duration::from_secs(10);
 /// How many codes one `kr pair` lets be used up that way. Each is three guesses.
@@ -261,7 +263,13 @@ async fn codes(link: &Link, news: mpsc::Sender<PairNews>) {
             () = news.closed() => return,
         };
         let Some(intro) = intro else { return };
-        let offer = Arc::new(Offer::new(link.inner.key.public()));
+        let (me, intro) = (link.inner.key.public(), &intro);
+        let offer = apart(me, |label| async move {
+            let others = timeout(Duration::from_secs(2), intro.lookup(&label)).await;
+            // Where our server doesn't say, the code is shown all the same.
+            matches!(others, Ok(Ok(others)) if others.iter().any(|other| *other != me))
+        });
+        let offer = Arc::new(offer.await);
         let label = offer.code().label().to_owned();
         let turn = pairing.announcing.lock().await;
         if newer() {
@@ -361,6 +369,19 @@ async fn codes(link: &Link, news: mpsc::Sender<PairNews>) {
     }
 }
 
+/// A code that starts like no other that shows now. Of the computers whose codes start the same way
+/// a phone tries only the oldest, so at a later one each try would end with "That code doesn't
+/// match."
+async fn apart<F: Future<Output = bool>>(me: EndpointId, taken: impl Fn(String) -> F) -> Offer {
+    for _ in 0..ALIKE {
+        let offer = Offer::new(me);
+        if !taken(offer.code().label().to_owned()).await {
+            return offer;
+        }
+    }
+    Offer::new(me)
+}
+
 /// The endpoint, once it has the relay. One that gave way to a new one while this waited never
 /// gets it, so the current one is looked up again every second.
 async fn online(link: &Link) -> Option<Endpoint> {
@@ -409,5 +430,30 @@ async fn watch(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kr_net::iroh::SecretKey;
+    use std::cell::RefCell;
+    use std::future::ready;
+
+    #[tokio::test]
+    async fn a_code_that_starts_like_another_computers_is_thrown_away() {
+        let me = SecretKey::from_bytes(&[7; 32]).public();
+        let labels = RefCell::new(Vec::new());
+        // The first two are taken.
+        let offer = apart(me, |label| {
+            labels.borrow_mut().push(label);
+            ready(labels.borrow().len() < 3)
+        });
+        let offer = offer.await;
+        assert_eq!(labels.borrow().len(), 3);
+        assert_eq!(offer.code().label(), labels.borrow()[2]);
+
+        // Somebody who takes every label keeps nobody from getting a code.
+        apart(me, |_| ready(true)).await;
     }
 }
