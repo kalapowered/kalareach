@@ -27,6 +27,9 @@ const EXTRA: &[&str] = &[
     ".bun/bin",
     ".deno/bin",
     ".npm-global/bin",
+    // npm's own on Windows. Node's installer puts it in the PATH of the account that ran it only.
+    #[cfg(windows)]
+    "AppData/Roaming/npm",
     ".volta/bin",
     ".local/share/mise/shims",
     ".asdf/shims",
