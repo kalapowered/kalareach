@@ -15,6 +15,9 @@ async fn a_card_is_answered_also_after_the_clock_went_back() {
     shell.prompt().await;
     shell.start_program("./small").await;
     shell.kind(SessionKind::Agent).await;
+    // It reads by then. What is typed as it takes the terminal is lost.
+    shell.say("hello", Vec::new());
+    shell.wrote("you said hello").await;
     let holder = between::socket(&machine.home, &shell.session);
     let mut desk = kr_hold::Conn::connect(&holder, "desk", true).unwrap();
     desk.attach(kr_hold::From::Now).unwrap();
