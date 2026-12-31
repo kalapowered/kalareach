@@ -88,8 +88,7 @@ pub fn ensure_main() -> anyhow::Result<()> {
     let service = std::env::var_os("KR_HOME").is_none();
     let started = service
         && if cfg!(target_os = "macos") {
-            plist().exists()
-                && quiet(Command::new("/bin/launchctl").args(["kickstart", &launchd_target()]))
+            launchd_starts()
         } else if cfg!(target_os = "linux") {
             unit().exists() && quiet(Command::new("systemctl").args(["--user", "start", UNIT]))
         } else {
@@ -110,6 +109,23 @@ pub fn ensure_main() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Has launchd start the main process. A window that macOS opens again at a login can be ahead of
+/// launchd, which reads its jobs some seconds later, so the job is loaded here then. What the window
+/// started itself would belong to the app of the window, and macOS would ask about the person's
+/// folders in the name of that app.
+fn launchd_starts() -> bool {
+    let kick = || quiet(Command::new("/bin/launchctl").args(["kickstart", &launchd_target()]));
+    // Of two windows only one loads it. The other one is refused, and finds it loaded.
+    plist().exists() && (kick() || load_agent() || kick())
+}
+
+/// Gives launchd the job, which starts at once. It fails where the job is loaded or switched off,
+/// and without a login at the screen.
+fn load_agent() -> bool {
+    let domain = format!("gui/{}", user());
+    quiet(Command::new("/bin/launchctl").args(["bootstrap", &domain]).arg(plist()))
 }
 
 /// Only one computer with this home folder can run it.
@@ -287,13 +303,11 @@ fn install_launchd() -> anyhow::Result<()> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    let domain = format!("gui/{}", user());
-    let start = || quiet(Command::new("/bin/launchctl").args(["bootstrap", &domain]).arg(&file));
-    if !start() {
+    if !load_agent() {
         // Somebody may have switched it off. Without a login at the screen there is no such
         // domain, over SSH for example, and it starts at the next login then.
         let _ = quiet(Command::new("/bin/launchctl").args(["enable", &target]));
-        if !start() {
+        if !load_agent() {
             ensure_main()?;
         }
     }
