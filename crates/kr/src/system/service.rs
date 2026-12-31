@@ -255,16 +255,18 @@ fn agent(kr: &Path) -> String {
 /// Remove it once no version up to 0.1.1968 is left to update from.
 #[cfg(target_os = "macos")]
 pub fn refresh_service() {
+    use crate::update::versions;
     // What launchd reads isn't for the home of a test.
     if std::env::var_os("KR_HOME").is_some() {
         return;
     }
     let file = plist();
     let Ok(now) = std::fs::read_to_string(&file) else { return };
-    if now == agent(&paths::main_kr()) && paths::main_kr().exists() {
+    // One that runs from another place may do so because launchd's copy doesn't.
+    if now == agent(&paths::main_kr()) && versions::runs_from_main() {
         return;
     }
-    let placed = crate::update::versions::place_main().map_err(anyhow::Error::from);
+    let placed = versions::place_main().map_err(anyhow::Error::from);
     if let Err(error) = placed.and_then(|main| write(&file, &agent(&main))) {
         tracing::warn!("macOS will ask about folders again after an update: {error:#}");
     }

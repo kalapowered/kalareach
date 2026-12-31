@@ -35,12 +35,19 @@ pub fn running_installed() -> bool {
     let inside =
         |folder: PathBuf| folder.canonicalize().is_ok_and(|folder| exe.starts_with(folder));
     #[cfg(target_os = "macos")]
-    if paths::main_kr().canonicalize().is_ok_and(|main| exe == main) {
+    if runs_from_main() {
         return true;
     }
     // Windows says the name that the program was started by, which may be the one in `bin`.
     inside(paths::versions())
         || cfg!(windows) && paths::bin().parent().is_some_and(|bin| inside(bin.into()))
+}
+
+/// This process was started from [`paths::main_kr`].
+#[cfg(target_os = "macos")]
+pub fn runs_from_main() -> bool {
+    let exe = std::env::current_exe().and_then(|exe| exe.canonicalize());
+    exe.is_ok_and(|exe| paths::main_kr().canonicalize().is_ok_and(|main| exe == main))
 }
 
 /// The version that `bin/kr` starts.
