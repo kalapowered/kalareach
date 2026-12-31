@@ -23,10 +23,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import java.time.LocalDate
 import to.kala.reach.R
 import to.kala.reach.design.ButtonKind
 import to.kala.reach.design.KalaButton
@@ -77,6 +79,18 @@ fun WorkingLine(name: String, since: ULong) {
     Turning(
         stringResource(R.string.program_working, name, Words.span(res, now - since.toLong())),
         Modifier.padding(horizontal = Space.page),
+    )
+}
+
+/** "08:13" above the first row of another ten minutes, or, in colour, "New since 08:07" above what is [new]. */
+@Composable
+fun MomentLine(at: Long, today: LocalDate, new: Boolean, modifier: Modifier = Modifier) {
+    Text(
+        Words.moment(LocalContext.current, at, today, new),
+        // It belongs to what stands below it.
+        modifier.fillMaxWidth().padding(start = Space.page, end = Space.page, top = Space.m, bottom = Space.xs)
+            .testTag(if (new) "new-since" else "time").semantics { if (new) heading() },
+        style = Type.footnote, color = if (new) kala.sageText else kala.inkThird, textAlign = TextAlign.Center,
     )
 }
 

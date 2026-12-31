@@ -70,6 +70,7 @@ import to.kala.reach.design.Space
 import to.kala.reach.design.Type
 import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
+import to.kala.reach.model.ConversationStore
 import to.kala.reach.model.Ending
 import to.kala.reach.model.Go
 import to.kala.reach.model.SessionRef
@@ -86,7 +87,9 @@ import uniffi.kr_wire.What
 import to.kala.reach.design.MakesWay
 import androidx.compose.ui.platform.LocalFocusManager
 
-private class OpenSession(val commands: Commands) : ViewModel()
+private class OpenSession(val commands: Commands, private val store: ConversationStore) : ViewModel() {
+    override fun onCleared() = store.closed()
+}
 
 @Composable
 fun SessionScreen(model: AppModel, ref: SessionRef) {
@@ -130,7 +133,10 @@ fun SessionScreen(model: AppModel, ref: SessionRef) {
 
     Column(Modifier.fillMaxSize().background(p.ground).statusBarsPadding().navigationBarsPadding().imePadding()) {
         if (!cramped()) {
-            TopBar(model, ref, session, card?.machine?.name.orEmpty(), terminal) { terminal = it }
+            TopBar(model, ref, session, card?.machine?.name.orEmpty(), terminal) {
+                if (terminal && !it) store.isBack()
+                terminal = it
+            }
             LinkLine(card?.link ?: store.link)
         }
         // A session that was opened from a push may not be in the list yet.
@@ -154,7 +160,7 @@ fun SessionScreen(model: AppModel, ref: SessionRef) {
         }
         // Kept while the session is on the back stack: a file or a page that was opened from it and
         // closed again doesn't open the session anew, so the buttons keep their places.
-        val commands = viewModel { OpenSession(Commands(model, ref)) }.commands
+        val commands = viewModel { OpenSession(Commands(model, ref), store) }.commands
         LaunchedEffect(session.commands, session.front) { commands.reload() }
         Crossfade(terminal, Modifier.weight(1f), animationSpec = tween(Motion.SWAP_MS), label = "view") { shown ->
             val fill = Modifier.fillMaxSize()

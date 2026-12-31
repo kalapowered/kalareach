@@ -107,6 +107,7 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
     private fun itemsOf(machine: String, session: String) = items.getOrPut("$machine/$session") {
         when {
             scenario == "agents" && session == "claude" -> FakeData.agents()
+            scenario.startsWith("lead") && session == "claude" -> FakeData.lead()
             scenario == "held" && session == "codex" -> FakeData.items(session) + FakeData.held()
             else -> FakeData.items(session)
         }.toMutableList()
@@ -155,7 +156,31 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
         private set
 
     override fun active(active: Boolean) {
+        // Leading other agents goes on without the phone: "lead-60" makes 60 rows each time that it is away.
+        val rows = scenario.substringAfter("lead-", "").toIntOrNull()
+        if (this.active && !active && rows != null) {
+            val last = itemsOf("studio", "claude").maxOfOrNull { it.place.toInt() } ?: 0
+            comes("studio", "claude", FakeData.since(last + 1, rows), quietly = true)
+        }
         this.active = active
+    }
+
+    /** For a test: how many rows of a conversation come at once. Those before them come when they are asked for. */
+    var atOnce = Int.MAX_VALUE
+
+    /** For a test: all of a conversation. */
+    fun conversation(machine: String, session: String, rows: List<Item>) {
+        items["$machine/$session"] = rows.toMutableList()
+    }
+
+    /** For a test: these rows are new there, or changed. [quietly]: nobody looks at the time. */
+    fun comes(machine: String, session: String, rows: List<Item>, quietly: Boolean = false) {
+        val ids = rows.mapTo(HashSet()) { it.id }
+        val list = itemsOf(machine, session)
+        list.removeAll { it.id in ids }
+        list += rows
+        list.sortBy { it.place }
+        if (!quietly) later { for (listener in conversations["$machine/$session"].orEmpty()) listener.items(rows, false, false) }
     }
 
     /** A computer that nothing reaches: an answer waits for [givesUp] and then hasn't arrived, a
@@ -311,6 +336,7 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
     override fun watchConversation(machine: String, session: String, listener: ConversationListener): Conversation {
         val key = "$machine/$session"
         conversations.getOrPut(key) { mutableListOf() }.add(listener)
+        var first = 0
         later(60) {
             val card = cards.firstOrNull { it.machine.id == machine } ?: return@later
             listener.link(card.link)
@@ -320,12 +346,19 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
                 return@later
             }
             listener.session(now)
-            listener.items(itemsOf(machine, session), true, false)
+            val all = itemsOf(machine, session)
+            first = (all.size - atOnce.coerceAtMost(all.size))
+            listener.items(all.drop(first), true, first > 0)
             if (now.kind == SessionKind.SCREEN) listener.screen(screen)
         }
         return object : Conversation(NoHandle) {
             override fun cancel(sending: String) = listener.sending(emptyList())
-            override suspend fun older() {}
+            override suspend fun older() {
+                val end = first
+                first = (end - 60).coerceAtLeast(0)
+                val rows = itemsOf(machine, session).subList(first, end).toList()
+                later(60) { listener.items(rows, false, first > 0) }
+            }
             override suspend fun output(item: String): String {
                 delay(300)
                 outputs.await()

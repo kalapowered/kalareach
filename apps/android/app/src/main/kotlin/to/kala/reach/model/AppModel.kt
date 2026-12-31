@@ -689,7 +689,7 @@ class AppModel(
     // Conversations: one per session, so that coming back shows what was there at once.
 
     fun conversation(ref: SessionRef): ConversationStore = stores.getOrPut(ref) {
-        val store = ConversationStore(core, ref, session(ref), scope)
+        val store = ConversationStore(core, ref, session(ref), scope, stopped[ref]) { stops(ref, it) }
         kept.remove(ref)?.let { store.restore(it, context.getString(R.string.file_attach_again)) }
         store
     }
@@ -697,6 +697,15 @@ class AppModel(
     fun forget(ref: SessionRef) {
         stores.remove(ref)?.stop()
         kept.remove(ref)
+    }
+
+    /** Where the person stopped reading each session. */
+    private var stopped = Stopped.read(prefs.stopped)
+
+    private fun stops(ref: SessionRef, at: Stopped) {
+        // Not once the session is missing: a computer that has just started doesn't name them all yet.
+        stopped = stopped.filter { (old, was) -> card(old.machine) != null && at.at - was.at < THIRTY_DAYS } + (ref to at)
+        prefs.stopped = Stopped.write(stopped)
     }
 
     /** Drafts from before the app was ended, of sessions that haven't been opened since. */

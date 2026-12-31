@@ -6,9 +6,14 @@
 package to.kala.reach.ui.session
 
 import android.os.SystemClock
+import android.view.accessibility.AccessibilityManager
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import uniffi.kr_wire.AskWhat
 import uniffi.kr_wire.Does
+import uniffi.kr_wire.Item
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.Icons
 import androidx.compose.animation.AnimatedVisibility
@@ -16,6 +21,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -35,6 +41,8 @@ import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -42,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -50,16 +59,20 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -79,6 +92,10 @@ import to.kala.reach.model.Words
 import to.kala.reach.model.isAgent
 import to.kala.reach.model.working
 import to.kala.reach.ui.cramped
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import to.kala.reach.ui.rememberToday
 import to.kala.reach.ui.ProblemLine
 import to.kala.reach.ui.asks.AskCard
 import uniffi.kr_core.MachineLink
@@ -100,12 +117,14 @@ fun ConversationPane(
     toEnd: Int,
     modifier: Modifier = Modifier,
 ) {
-    val res = LocalContext.current.resources
+    val context = LocalContext.current
+    val res = context.resources
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val reduced = LocalReducedMotion.current
     val shell = session.kind == SessionKind.SHELL
-    var following by remember { mutableStateOf(true) }
+    // Kept with the list's own place, or a page that was opened from further up would come back at the end.
+    var following by rememberSaveable { mutableStateOf(true) }
     // The row that was opened or closed last, until the person scrolls or the end is followed again.
     var tapped by remember { mutableStateOf<Tapped?>(null) }
     // Something arrived while the person was reading further up.
@@ -142,6 +161,8 @@ fun ConversationPane(
     // An agent says it works, unless something waits or a card still says "Allowed": never both.
     val waiting = cards.count { it.ask.page == null }
     val since = (session.state as? SessionState.Working)?.since?.takeIf { session.isAgent && waiting == 0 }
+    // What runs in a shell, since then.
+    val runs = (session.state as? SessionState.Working)?.since?.toLong()?.takeIf { shell }
     // Newest first, so that the end stays put when the keyboard or a card takes room.
     val entries = remember(rows, store.sending, past) { withSending(rows, store.sending - setOfNotNull(past)).asReversed() }
     val folders = remember(store.items) {
@@ -157,19 +178,68 @@ fun ConversationPane(
         following = true
         tapped = null
     }
+    // Where the new rows start, and whether that is further up than the screen. A row that isn't drawn,
+    // such as one that a card shows, leaves it to the next.
+    val newSince = store.newSince
+    val firstNew = remember(rows, newSince) {
+        newSince?.let { rows.getOrNull(rows.at(it.place)) }?.id
+    }
+    var newAbove by remember(newSince) { mutableStateOf(false) }
+    // The commands fold away with the scrolling, and are gone at once with a jump.
+    var folds by remember { mutableStateOf(true) }
+    var foldable by remember { mutableIntStateOf(0) }
+    // From there on the button leads to the end, also where that is near.
+    var jumped by remember { mutableStateOf(false) }
+    // A screen reader goes along with it, or it would stay on the button and not say where the page is now.
+    val newLine = remember(newSince) { FocusRequester() }
+    var spoken by remember(newSince) { mutableStateOf(false) }
+    val typing = WindowInsets.isImeVisible
+    val window = LocalWindowInfo.current
+    LaunchedEffect(newSince, firstNew) {
+        if (newSince == null || firstNew == null || newSince.seen) return@LaunchedEffect
+        // Once it is laid out.
+        repeat(2) { withFrameNanos {} }
+        snapshotFlow { list.shows(firstNew) to window.isWindowFocused }.collectLatest { (shown, inFront) ->
+            newAbove = !shown
+            // What flies past isn't seen, nor what is behind something else.
+            if (shown && inFront) {
+                delay(500)
+                newSince.seen = true
+            }
+        }
+    }
+    val today = rememberToday()
     fun atEnd() = list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset <= (tapped?.end ?: 79)
     LaunchedEffect(list) {
         snapshotFlow { list.isScrollInProgress to atEnd() }.collect { (scrolling, atEnd) ->
             if (scrolling) {
                 following = atEnd
                 tapped = null
-            } else if (atEnd && tapped == null) following = true
+            } else if (atEnd && tapped == null && !jumped) following = true
         }
     }
     // A finger that moves the conversation puts the keyboard away. What was typed stays in the field.
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(list) {
         list.interactionSource.interactions.collect { if (it is DragInteraction.Start) keyboard?.hide() }
+    }
+    fun goToNew() {
+        val row = entries.indexOfFirst { it.key == firstNew }
+        if (firstNew == null || row < 0) return
+        scope.launch {
+            jumped = true
+            // All of it in one frame: the page grows by the commands, and the line is at its new upper end.
+            list.scrollToTopOf(row + listOfNotNull(announced, since).size, firstNew, grows = if (typing) 0 else foldable)
+            newSince?.seen = true
+            store.readsOn()
+            folds = false
+            following = false
+            tapped = null
+            spoken = context.getSystemService(AccessibilityManager::class.java).isTouchExplorationEnabled
+            repeat(2) { withFrameNanos {} }
+            folds = true
+            if (spoken && list.shows(firstNew)) newLine.requestFocus()
+        }
     }
     // What was tapped opens below itself, so the end may go out of view.
     fun unfolds(row: String, goesOn: Boolean) {
@@ -190,7 +260,12 @@ fun ConversationPane(
         if (!following && store.changes != seenChange) unread = true
         seenChange = store.changes
     }
-    LaunchedEffect(following) { if (following) unread = false }
+    LaunchedEffect(following) {
+        if (following) {
+            unread = false
+            jumped = false
+        }
+    }
     // What the person just sent is always brought into view.
     LaunchedEffect(saying) {
         if (saying > sent) {
@@ -228,6 +303,21 @@ fun ConversationPane(
         }
     }
     LaunchedEffect(store.changes) { store.seen() }
+    // Who only passes by, or has something else over the page, doesn't read it.
+    val lifecycle = LocalLifecycleOwner.current
+    LaunchedEffect(store, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            try {
+                snapshotFlow { following && window.isWindowFocused }.collectLatest { reads ->
+                    if (reads) delay(1_000)
+                    store.reads(reads)
+                }
+            } finally {
+                store.reads(false)
+            }
+        }
+    }
+    SideEffect { store.atEnd = following }
 
     // Nothing yet: the Start buttons take the conversation's place.
     val empty = store.loaded && rows.isEmpty() && cards.isEmpty() && store.sending.isEmpty() &&
@@ -271,9 +361,20 @@ fun ConversationPane(
                                             list, item.id, following, written, newest = entry === entries.first(),
                                             goesOn = { tapped?.goesOn == true },
                                         ) { tapped?.row }
-                                        Box(steady) {
-                                            CompositionLocalProvider(LocalUnfolds provides remember(item.id) { { goesOn -> unfolds(item.id, goesOn) } }) {
-                                                ItemView(model, store, item, shell, home, folders[item.id], asks[item.id])
+                                        val time = store.times.above(rows, rows.at(item.place), store.older, runs)
+                                        Column {
+                                            if (newSince != null && item.id == firstNew) {
+                                                MomentLine(
+                                                    newSince.since, today, new = true,
+                                                    if (spoken) Modifier.focusRequester(newLine).focusable() else Modifier,
+                                                )
+                                            } else if (time != null) {
+                                                MomentLine(time, today, new = false)
+                                            }
+                                            Box(steady) {
+                                                CompositionLocalProvider(LocalUnfolds provides remember(item.id) { { goesOn -> unfolds(item.id, goesOn) } }) {
+                                                    ItemView(model, store, item, shell, home, folders[item.id], asks[item.id])
+                                                }
                                             }
                                         }
                                     }
@@ -290,11 +391,16 @@ fun ConversationPane(
                         }
                     }
                 }
-                ToEnd(
-                    shown = !empty && !following && (farUp || unread), unread = unread,
-                    Modifier.align(Alignment.BottomEnd),
-                ) {
-                    scope.launch {
+                val way = when {
+                    empty -> null
+                    following -> Way.Stopped.takeIf { newAbove && firstNew != null && newSince?.seen == false }
+                    unread -> Way.New
+                    farUp || jumped -> Way.End
+                    else -> null
+                }
+                ToEnd(way, Modifier.align(Alignment.BottomEnd)) {
+                    if (way == Way.Stopped) goToNew()
+                    else scope.launch {
                         if (reduced) list.scrollToItem(0) else list.animateScrollToItem(0)
                         follow()
                     }
@@ -327,10 +433,11 @@ fun ConversationPane(
             }
         }
         ProblemLine(model)
-        // The row folds away while reading back, and comes back at the end.
-        AnimatedVisibility(
-            // Nor before what is starting is there to take a command.
-            !held && !writes && (following || tapped?.commands == true || WindowInsets.isImeVisible) && !cramped(),
+        // The row folds away while reading back, and comes back at the end. Before what is starting can
+        // take a command, it isn't there either.
+        val commanding = !held && !writes && (following || tapped?.commands == true || typing) && !cramped()
+        if (commanding || folds) AnimatedVisibility(
+            commanding, Modifier.onSizeChanged { foldable = it.height },
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
@@ -362,6 +469,24 @@ fun ConversationPane(
             }
         }
     }
+}
+
+/** Where in these rows, the oldest first, the one with this [place] is, or the next after it. */
+private fun List<Item>.at(place: ULong) = binarySearchBy(place) { it.place }.let { if (it < 0) -it - 1 else it }
+
+/** The height of the view's upper end over its lower one, where the first row of a list from its end starts. */
+private val LazyListLayoutInfo.top get() = viewportEndOffset - afterContentPadding
+
+/** Whether the upper end of this [row] is in view. */
+private fun LazyListState.shows(row: String): Boolean = with(layoutInfo) {
+    visibleItemsInfo.any { it.key == row && it.offset + it.size in 1..top }
+}
+
+/** Goes to a row at once and puts its upper end at that of the view, which [grows] by so much next. */
+private suspend fun LazyListState.scrollToTopOf(row: Int, key: String, grows: Int) {
+    scrollToItem(row)
+    val at = layoutInfo.visibleItemsInfo.firstOrNull { it.key == key } ?: return
+    scrollBy((at.offset + at.size - layoutInfo.top - grows).toFloat())
 }
 
 /** A [row] that was tapped at the time [at], with the list this far from its [end], and the [commands] in view. */

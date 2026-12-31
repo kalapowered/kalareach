@@ -105,6 +105,7 @@
     <string name="folder_hint">Folder, for example ~/work</string>
     <string name="go_to_end">Go to the end</string>
     <string name="go_to_new">Go to the new messages</string>
+    <string name="go_to_stopped">Go to where you stopped</string>
     <string name="held">Held for the next key</string>
     <string name="hidden">Hidden</string>
     <string name="hide">Hide</string>
@@ -140,6 +141,8 @@
     <string name="send_password">Send password</string>
     <string name="new_session">New session</string>
     <string name="new_terminal">Open a terminal</string>
+    <string name="new_since">New since %1$s</string>
+    <string name="new_since_yesterday">New since yesterday %1$s</string>
     <string name="new_session_on">New session on %1$s</string>
     <string name="next_session">Next session</string>
     <string name="no_app_for_it">No app on this phone opens that file.</string>
@@ -322,6 +325,8 @@
     <string name="windows">Windows</string>
     <string name="working_for">Working %1$s</string>
     <string name="yesterday">yesterday</string>
+    <string name="yesterday_at">Yesterday %1$s</string>
+    <string name="day_at">%1$s, %2$s</string>
     <string name="your_computer">your computer</string>
 
     <plurals name="count_needs_you">

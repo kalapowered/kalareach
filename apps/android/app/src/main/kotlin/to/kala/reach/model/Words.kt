@@ -7,12 +7,16 @@ package to.kala.reach.model
 import android.content.Context
 import android.content.res.Resources
 import android.text.format.DateFormat
+import android.text.format.DateUtils
 import android.text.format.Formatter
 import to.kala.reach.R
 import uniffi.kr_wire.Os
 import uniffi.kr_wire.Session
 import uniffi.kr_wire.SessionKind
 import uniffi.kr_wire.SessionState
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
 
@@ -41,6 +45,22 @@ object Words {
     }
 
     fun clock(context: Context, millis: ULong): String = DateFormat.getTimeFormat(context).format(Date(millis.toLong()))
+
+    /** "08:13", "Yesterday 23:50" or "28 Dec, 23:50", and where something is [new], "New since 08:13" and so on. */
+    fun moment(context: Context, at: Long, today: LocalDate, new: Boolean): String {
+        val clock = clock(context, at.toULong())
+        val time = when (Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalDate()) {
+            today -> clock
+            today.minusDays(1) ->
+                return context.getString(if (new) R.string.new_since_yesterday else R.string.yesterday_at, clock)
+            else -> {
+                // With the year where it is another one.
+                val day = DateUtils.formatDateTime(context, at, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH)
+                context.getString(R.string.day_at, day, clock)
+            }
+        }
+        return if (new) context.getString(R.string.new_since, time) else time
+    }
 
     /** "0.1 s", "12 s", "4 min". */
     fun took(res: Resources, millis: ULong): String =

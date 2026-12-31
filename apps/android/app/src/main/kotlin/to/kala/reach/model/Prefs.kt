@@ -72,6 +72,11 @@ class Prefs(context: Context) {
         get() = file.getStringSet("putOff", null).orEmpty().toSet()
         set(value) = file.edit { putStringSet("putOff", value) }
 
+    /** Where the person stopped reading each session, as [Stopped] writes it. */
+    var stopped: String?
+        get() = file.getString("stopped", null)
+        set(value) = file.edit { putString("stopped", value) }
+
     /** Where the last new session started. */
     var lastMachine: String?
         get() = file.getString("machine", null)

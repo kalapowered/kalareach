@@ -334,7 +334,7 @@ object FakeData {
             "four" -> first { card -> card.copy(asks = listOf(four())) }
             "waits" -> first { card -> card.copy(asks = listOf(menu(1, 1uL))) }
             "plan" -> first { card -> card.copy(asks = listOf(plan())) }
-            "held", "agents" -> first { card -> card.copy(asks = emptyList()) }
+            "held", "agents", "lead-3", "lead-60", "lead-600", "lead-3000" -> first { card -> card.copy(asks = emptyList()) }
             "change", "change-outside" -> first { card -> card.copy(asks = listOf(change(name == "change-outside"))) }
             "new-app" -> first { card ->
                 card.copy(apps = card.apps.map { if (it.id == "opencode") it.copy(new = true) else it })
@@ -413,6 +413,37 @@ object FakeData {
         """.trimMargin()
 
     fun item(n: Int, what: What, seconds: Long = 120) = Item("item-$n", 1uL, n.toULong(), ago(seconds), what)
+
+    /** It began so many [seconds] ago. A step that is over has the time of its end, and one that isn't yet runs on. */
+    private fun began(n: Int, what: What, seconds: Long): Item {
+        val took = (what as? What.Ran)?.took?.toLong()?.div(1000) ?: 0
+        return if (took < seconds) item(n, what, seconds - took)
+        else item(n, (what as What.Ran).copy(state = RunState.RUNNING, exit = null, took = null), seconds)
+    }
+
+    /** An agent that leads others, over three days, until 47 minutes ago. */
+    fun lead(): List<Item> {
+        val times = listOf(3L * 86_400, 86_400L, 3L * 3_600, 58L * 60, 47L * 60)
+        return times.flatMapIndexed { part, ago ->
+            val n = part * 12
+            listOf(What.Said("Go on with part ${part + 1}, and tell me what is open.", emptyList(), false)).plus(led(n, 10))
+                .mapIndexed { i, what -> began(n + i + 1, what, ago - i) }
+        }
+    }
+
+    /** What became of it since: [rows] of them, from half an hour ago until a moment ago. */
+    fun since(first: Int, rows: Int): List<Item> =
+        led(first, rows).mapIndexed { i, what -> began(first + i, what, 1_800L - 1_710L * i / rows.coerceAtLeast(1)) }
+
+    /** Reports, a note, and runs of ten minutes, which end long after they began. */
+    private fun led(first: Int, rows: Int) = List(rows) { i ->
+        val n = first + i
+        when (i % 8) {
+            0, 4 -> What.Wrote("**Report $n.** " + "The agent has looked at its part and says what it found. ".repeat(2 + n % 3), false)
+            6 -> What.Note("Agent $n is done.", false)
+            else -> ran("Check part $n", "Runs in the background", took = 600_000, icon = "agent")
+        }
+    }
 
     /** Two messages that waited when Codex was stopped. The computer refuses to send the second. */
     fun held() = listOf(

@@ -12,8 +12,12 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.kr_core.Attachment
 import uniffi.kr_core.CoreInterface
 import uniffi.kr_core.MachineLink
@@ -48,6 +52,9 @@ class ConversationStore(
     val ref: SessionRef,
     session: Session?,
     private val scope: CoroutineScope,
+    /** Where the person stopped reading, before the app was started. */
+    private var stopped: Stopped? = null,
+    private val stops: (Stopped) -> Unit = {},
 ) {
     var items by mutableStateOf(listOf<Item>())
         private set
@@ -171,7 +178,9 @@ class ConversationStore(
      * at, and sends no push for it, so it is followed only while a screen is up.
      */
     fun show() {
-        if (screens++ == 0) watch()
+        if (screens++ > 0) return
+        comesBack()
+        watch()
     }
 
     /** Also after an end: a session that is back under the same name is followed again. */
@@ -184,7 +193,10 @@ class ConversationStore(
     }
 
     fun hide() {
-        if (--screens == 0) stop()
+        if (--screens > 0) return
+        reads(false)
+        stopLooking()
+        stop()
     }
 
     fun stop() {
@@ -200,9 +212,11 @@ class ConversationStore(
                 val first = items.firstOrNull()?.place
                 val held = if (event.fresh) items.associateBy { it.id } else emptyMap()
                 val new = first == null || event.items.any { (event.fresh || it.place >= first) && held[it.id] != it }
+                times.came(event.items)
                 merge(event.items, event.fresh)
                 older = event.older
                 loaded = true
+                lookForNew()
                 if (new) changes++
             }
             is ConversationEvent.Outbox -> {
@@ -254,6 +268,96 @@ class ConversationStore(
     suspend fun output(item: String): String? = handle?.output(item)
     fun seen() {
         handle?.seen()
+    }
+
+    // Where the person stopped reading.
+
+    val times = RowTimes()
+
+    /** What came while the person was away. It stays while the page is open. */
+    var newSince by mutableStateOf<NewSince?>(null)
+        private set
+
+    /** When the person came back, until it is known what is new. */
+    private var back: Long? = null
+    private var search: Job? = null
+
+    /** The conversation shows its end, or did when another page came over it. */
+    var atEnd = false
+
+    /** It shows its end in front of the person, for long enough to read it. */
+    private var reading = false
+
+    fun reads(now: Boolean) {
+        if (reading && !now) stopsHere()
+        reading = now
+    }
+
+    private fun stopsHere() {
+        // The rest of a text that is still being written comes while the person is away.
+        val n = items.indexOfLast { it.stands && (it.what as? What.Wrote)?.writing != true }
+        val row = items.getOrNull(n) ?: return
+        val time = (n downTo 0).firstNotNullOfOrNull { items[it].began } ?: 0
+        stopped = Stopped(row.id, row.place, time, System.currentTimeMillis()).also(stops)
+    }
+
+    /** From where they stopped, the person reads on. That is the place until they are at the end again. */
+    fun readsOn() {
+        reading = false
+        stopped = newSince?.at?.also(stops) ?: return
+    }
+
+    /** From the terminal. What came meanwhile is here already. */
+    fun isBack() {
+        comesBack()
+        lookForNew()
+    }
+
+    private fun comesBack() {
+        // Who left in the middle of what was new finds the page as it was.
+        if (newSince == null || atEnd) back = System.currentTimeMillis()
+    }
+
+    private fun lookForNew() {
+        val stopped = stopped ?: return
+        if (back == null || search?.isActive == true) return
+        if (!older || stopped.isIn(items)) return findNew(stopped)
+        // Only the last rows are here, as after the app was ended.
+        search = scope.launch {
+            while (older && !stopped.isIn(items)) {
+                val first = items.firstOrNull()?.place
+                loadOlder()
+                val more = withTimeoutOrNull(1_000) { snapshotFlow { items.firstOrNull()?.place != first || !older }.first { it } }
+                if (more == null) {
+                    if (link == MachineLink.Connected) break
+                    snapshotFlow { link }.first { it == MachineLink.Connected }
+                }
+            }
+            findNew(stopped)
+        }
+    }
+
+    private fun findNew(stopped: Stopped) {
+        val back = back ?: return
+        val next = stopped.next(items) ?: return
+        this.back = null
+        // It came before the person's eyes. A step may have begun long before.
+        val came = next.at.toLong()
+        if (came >= back) return
+        // The person was quicker and reads further up, where a line stands already.
+        if (newSince != null && !atEnd) return
+        // The page may have been left before all that had come was there.
+        newSince = NewSince(next.place, if (came > 0) minOf(stopped.at, came) else stopped.at, stopped)
+    }
+
+    private fun stopLooking() {
+        search?.cancel()
+        back = null
+    }
+
+    /** The page is closed, and not only covered by another one. */
+    fun closed() {
+        newSince = null
     }
 
     /** [front] is the program that was in front when the button was touched. */
@@ -388,6 +492,8 @@ class ConversationStore(
         val text = if (asTyped) draft else draft.trim()
         draft = ""
         files.removeAll(gone)
+        // What comes now is the answer.
+        stopLooking()
         core.say(ref.machine, ref.session, front, text, attached, how)
         gone.forEach(::discard)
         return true
