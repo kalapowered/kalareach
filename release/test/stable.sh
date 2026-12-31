@@ -64,9 +64,11 @@ set -euo pipefail
 ${BUILD_SETUP:-}
 cd '$remote/src'
 # One run at a time: cargo gives two copies of the source the same files in the target folder, and
-# one run would take the other's program.
+# one run would take the other's program. It goes by the times of the files, and ours were unpacked
+# before we waited, so they are made new here.
 exec 9>'$BUILD_DIR/test-builds.lock'
 flock 9
+find . -type f -exec touch {} +
 export CARGO_TARGET_DIR='$BUILD_DIR/target-update-test' CARGO_ZIGBUILD_ZIG_PATH='$ZIG'
 export RUSTFLAGS='$LINUX_RUSTFLAGS' $QUICK_BUILD
 for version in $a $b $c $d; do

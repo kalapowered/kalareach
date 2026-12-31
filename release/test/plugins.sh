@@ -61,6 +61,7 @@ PY
 # One run at a time, see update.sh.
 exec 9>'$BUILD_DIR/test-builds.lock'
 flock 9
+find src plugins -type f -exec touch {} +
 modules() { # set, with its files without code
     CARGO_TARGET_DIR='$BUILD_DIR/target-plugins-test' sh plugins/build.sh "\$PWD/\$1" 2>"\$1.log" || { tail -30 "\$1.log"; exit 1; }
     cp plugins/programs/*.toml "\$1/"
