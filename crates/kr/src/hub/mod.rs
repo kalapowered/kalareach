@@ -26,6 +26,7 @@ mod password;
 mod plugin;
 mod proto;
 mod ran;
+mod row;
 mod run;
 mod screen;
 mod serve;
@@ -295,7 +296,11 @@ impl Live {
                 }
                 None => {
                     self.info.state = self.state;
-                    self.info.line.clone_from(&self.line);
+                    let runs = matches!(self.state, SessionState::Working { .. });
+                    self.info.line = match runs && self.info.kind != SessionKind::Agent {
+                        true => row::rest(&self.info.title, &self.line).to_owned(),
+                        false => self.line.clone(),
+                    };
                 }
             },
         }

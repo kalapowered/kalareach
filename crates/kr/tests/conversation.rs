@@ -2578,10 +2578,7 @@ async fn a_line_waits_for_the_command_that_runs() {
             _ => None,
         })
     };
-    let working = |line: &str| {
-        let now = shell.now();
-        (matches!(now.state, SessionState::Working { .. }) && now.line == line).then_some(())
-    };
+    let working = |line: &str| shell.works(line);
 
     // A line that was on its way while a command ran, and arrives after it has ended, runs at the
     // prompt: it was sent to wait for that.
@@ -3418,8 +3415,8 @@ impl Shell {
     fn works(&self, line: &str) -> Option<()> {
         let now = self.now();
         let start = &line[..line.len().min(20)];
-        (matches!(now.state, SessionState::Working { .. }) && now.line.starts_with(start))
-            .then_some(())
+        let says = now.title.starts_with(start) || now.line.starts_with(start);
+        (matches!(now.state, SessionState::Working { .. }) && says).then_some(())
     }
 
     fn terminal(&self) -> Arc<RemoteTerminal> {
@@ -4101,6 +4098,43 @@ async fn a_line_waits_while_the_start_file_waits_for_a_key() {
     assert_eq!(shell.done("echo fi''rst").await.output.trim(), "first");
 }
 
+/// The list of sessions names a command that runs once, and has below that only what is new.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_command_is_named_once() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let folder = machine.home.join("work/shop/frontend/tools/that/the/shop/uses");
+    std::fs::create_dir_all(&folder).unwrap();
+    for naps in [folder.join("naps"), machine.home.join("work/naps")] {
+        std::fs::write(&naps, "#!/bin/sh\nsleep 2\n").unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&naps, mode).unwrap();
+    }
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    let long = format!("{} in the afternoon", folder.join("naps").display());
+    for (line, title, below) in [
+        ("./naps", "./naps", ""),
+        ("sleep 2", "sleep 2", ""),
+        (
+            "sleep 2; echo as many words as a row can hold",
+            "sleep 2; echo as many words as a row can",
+            "hold",
+        ),
+        (&long, "naps", "in the afternoon"),
+    ] {
+        shell.say(line, Vec::new());
+        wait(line, || {
+            let now = shell.now();
+            let works = matches!(now.state, SessionState::Working { .. });
+            (works && now.title == title && now.line == below).then_some(())
+        })
+        .await;
+        shell.done(line).await;
+        shell.over(line).await;
+    }
+}
+
 /// A shell without our lines never says that it is at its prompt. What waits for it is typed all
 /// the same, and a program that this starts gets what is said to it.
 #[tokio::test(flavor = "multi_thread")]
@@ -4633,7 +4667,7 @@ async fn a_stop_that_comes_too_late_holds_what_waits() {
         })
     };
     wait("it waits", || row().filter(|(queued, _)| *queued)).await;
-    wait("the next one", || (shell.now().line == "sleep 2; echo two").then_some(())).await;
+    wait("the next one", || (shell.now().title == "sleep 2; echo two").then_some(())).await;
     let (machine_id, session) = (shell.machine.clone(), shell.session.clone());
     let stop = shell.core.run(machine_id, session, seen, "shell/stop".into(), None).await;
     let why = format!("{:?}", stop.expect_err("it had ended"));

@@ -70,7 +70,7 @@ pub struct Session {
     /// The folder it is in, as a full path.
     pub folder: String,
     pub state: SessionState,
-    /// One line about what it is doing now.
+    /// One line about what it is doing now, without what the title says already.
     #[serde(default)]
     pub line: String,
     pub kind: SessionKind,

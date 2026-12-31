@@ -6,7 +6,7 @@
 use super::list::Agent;
 use super::password::{self, Asker, Question};
 use super::waits::{self, Waits};
-use super::{AskTicket, Hub, Queued, Times, attach, bounds, plugin, ran, stash};
+use super::{AskTicket, Hub, Queued, Times, attach, bounds, plugin, ran, row, stash};
 use crate::change::Files;
 use crate::hold::{self, Client, Desk, News};
 use crate::hub::call::no;
@@ -2598,7 +2598,7 @@ impl Task {
         let title = match (known, &self.command, &self.program) {
             (Some(app), ..) => app.name.clone(),
             (None, Some(command), _) if !command.line.is_empty() => {
-                short(&self.reads().shown(&command.line))
+                row::title(&self.reads().shown(&command.line))
             }
             (None, _, Some(program)) => program.name.clone(),
             // The name of a shell says nothing to most people.
