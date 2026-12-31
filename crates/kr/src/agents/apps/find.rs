@@ -132,10 +132,11 @@ fn look(hub: &Hub, path: &[PathBuf]) {
         let own = (!own.is_empty()).then(|| folders(path, own));
         let all = own.as_ref().unwrap_or(&usual);
         let found = app.program.commands.iter().find_map(|command| {
-            let dir = all.iter().find(|dir| runnable(dir, command) && !is_other(dir, skip))?;
+            let (dir, file) =
+                all.iter().find_map(|dir| Some((dir, its_file(dir, command, skip)?)))?;
             Some(match path.contains(dir) {
                 true => (*command).to_owned(),
-                false => dir.join(command).to_string_lossy().into_owned(),
+                false => file.to_string_lossy().into_owned(),
             })
         });
         if let Some(found) = found {
@@ -170,8 +171,7 @@ pub fn program(name: &str) -> Option<PathBuf> {
     let app = plugins::for_command(name);
     let all = folders(&path(), app.iter().flat_map(|app| &app.program.folders));
     let skip = app.as_ref().map_or(&[][..], |app| &app.program.skip);
-    let found = |dir: &PathBuf| runnable(dir, name) && !is_other(dir, skip);
-    all.into_iter().find(found).map(|dir| dir.join(name))
+    all.iter().find_map(|dir| its_file(dir, name, skip))
 }
 
 /// The folders of the PATH of the person's own shell. Services have a shorter one.
@@ -219,16 +219,26 @@ fn modified(dir: &Path) -> Option<SystemTime> {
     std::fs::metadata(dir).and_then(|found| found.modified()).ok()
 }
 
-#[cfg(unix)]
-fn runnable(dir: &Path, command: &str) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(dir.join(command))
-        .is_ok_and(|found| found.is_file() && found.permissions().mode() & 0o111 != 0)
+/// The file that this command runs in this folder, if it is the program that its plugin means.
+fn its_file(dir: &Path, command: &str, skip: &[Skip]) -> Option<PathBuf> {
+    runnable(dir, command).filter(|_| !is_other(dir, skip))
 }
 
+#[cfg(unix)]
+fn runnable(dir: &Path, command: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let file = dir.join(command);
+    let found = std::fs::metadata(&file).ok()?;
+    (found.is_file() && found.permissions().mode() & 0o111 != 0).then_some(file)
+}
+
+/// With its ending, without which nothing is a program on Windows: npm, pnpm and others put a script
+/// for `sh` beside it that has none, and that is what a whole path without an ending would start.
 #[cfg(windows)]
-fn runnable(dir: &Path, command: &str) -> bool {
-    ["exe", "cmd", "bat", "ps1"].iter().any(|end| dir.join(command).with_extension(end).is_file())
+fn runnable(dir: &Path, command: &str) -> Option<PathBuf> {
+    let mut all =
+        ["exe", "cmd", "bat", "ps1"].iter().map(|end| dir.join(format!("{command}.{end}")));
+    all.find(|file| file.is_file())
 }
 
 /// What lies in this folder by the name of a program isn't that one, as its plugin says.
@@ -264,13 +274,24 @@ fn write_seen(seen: &Seen) {
 
 #[cfg(all(test, windows))]
 mod tests {
-    use super::{is_other, runnable};
+    use super::its_file;
     use crate::plugins;
     use std::path::Path;
 
     fn runs(dir: &Path, command: &str) -> bool {
         let app = plugins::for_command(command).unwrap();
-        runnable(dir, command) && !is_other(dir, &app.program.skip)
+        its_file(dir, command, &app.program.skip).is_some()
+    }
+
+    #[test]
+    fn a_whole_path_names_the_file_that_windows_can_run() {
+        let npm = std::env::temp_dir().join(format!("kr-npm-{}", std::process::id()));
+        std::fs::create_dir_all(&npm).unwrap();
+        for name in ["claude", "claude.ps1", "claude.cmd"] {
+            std::fs::write(npm.join(name), "").unwrap();
+        }
+        assert_eq!(its_file(&npm, "claude", &[]), Some(npm.join("claude.cmd")));
+        std::fs::remove_dir_all(&npm).unwrap();
     }
 
     #[test]
