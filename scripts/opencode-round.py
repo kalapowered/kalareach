@@ -872,8 +872,9 @@ def killed(r):
     what it had told the model."""
     run("opencode")
     wait("OpenCode's buttons", lambda: r.button("opencode/command/review"), 60)
-    r.say("Reply with exactly one word: KIWI")
-    r.wrote("KIWI")
+    # A word of its own, so that OpenCode has answered by now.
+    r.say("Reply with exactly one word: APRICOT")
+    r.wrote("APRICOT")
     r.idle()
     records = os.path.join(kr_home, "plugin-files", "opencode")
     told = lambda: {name for name in os.listdir(records) if name.endswith(".told")}
