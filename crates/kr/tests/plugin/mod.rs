@@ -4,6 +4,7 @@
 
 mod between;
 mod clock;
+mod left;
 mod sent;
 
 use super::*;
@@ -1008,6 +1009,12 @@ async fn a_module_fails_with_an_answer_in_its_hands() {
     shell.wrote("ran it").await;
     shell.notes("2 times").await;
     assert_eq!(shell.wrote_count("ran it"), 1);
+
+    // Nor does anybody know if the next one never asks again.
+    shell.say("milk once", Vec::new());
+    let ask = shell.asked_in_words("Which milk?").await;
+    let lost = shell.core.answer(shell.machine.clone(), ask, oat()).await;
+    assert!(matches!(lost, Err(Trouble::Refused { why: kr_wire::Why::Unsure, .. })), "{lost:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

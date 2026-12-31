@@ -455,7 +455,7 @@ fn gone() -> Got {
 
 /// The answer to give where nobody knows: never that something didn't happen when it may have.
 fn may_have() -> Got {
-    no(Why::Gone, "Your answer may not have arrived. Look in Terminal.")
+    no(Why::Unsure, "Your answer may not have arrived. Look in Terminal.")
 }
 
 fn answering() -> Got {

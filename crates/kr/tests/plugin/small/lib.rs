@@ -42,7 +42,7 @@ async fn start(started: Started) {
     let asks = saved.get(1) == Some(&1);
     cx.save(1, &[before + 1, asks.into()]);
     if asks {
-        spawn(milk(cx.clone(), before));
+        spawn(milk(cx.clone(), before, true));
     }
     let (lines, mut heard) = mpsc::unbounded_channel();
     let Some(folder) = start.host.config.get("SMALL_HOME") else { return };
@@ -58,10 +58,12 @@ async fn start(started: Started) {
             },
             event = events.next() => match event {
                 Some(Event::Person { wish: Wish::Say { text, .. }, done, .. })
-                    if text == "milk" =>
+                    if text == "milk" || text == "milk once" =>
                 {
-                    cx.save(1, &[before + 1, 1]);
-                    spawn(milk(cx.clone(), before));
+                    // Nobody asks the second one again.
+                    let again = text == "milk";
+                    cx.save(1, &[before + 1, again.into()]);
+                    spawn(milk(cx.clone(), before, again));
                     done.send(Did::Done);
                 }
                 Some(Event::Person { id, by, wish: Wish::Run { button, .. }, done })
@@ -421,10 +423,10 @@ async fn nudges(cx: &Cx, on: On) -> bool {
 
 /// A question of the plugin's own, which no hook waits for. The first instance fails when it has the
 /// answer, and nobody knows what it did with it.
-async fn milk(cx: Cx, before: u8) {
+async fn milk(cx: Cx, before: u8, again: bool) {
     let mut ticket = cx.ask(question("milk", "Which milk?", ["oat", "cow"]));
     let Some(answer) = ticket.reply().await else { return };
-    assert!(before > 0, "as the test wants it");
+    assert!(before > 0 && again, "as the test wants it");
     cx.save(1, &[before + 1, 0]);
     let Answer::Replies { replies } = &answer.answer else { return };
     let text = format!("The milk is {}.", replies[0].choices[0]);
@@ -446,6 +448,10 @@ async fn ask(cx: Cx, hook: Hook, before: u8) {
     if event["command"] == "lose" {
         // It never comes back to this one.
         return std::future::pending().await;
+    }
+    if event["command"] == "later" && before > 0 {
+        // As one that reads a long conversation first, on a busy computer.
+        sleep(Duration::from_secs(12)).await;
     }
     if event["command"] == "not mine" {
         return hook.pass_on();

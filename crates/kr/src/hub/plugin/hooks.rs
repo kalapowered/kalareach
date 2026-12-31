@@ -218,7 +218,9 @@ impl Follower {
     /// A hook runs with the variables of its program, so it knows where that keeps its files. The
     /// instance may read there what its manifest names, and nothing else.
     fn learns(&self, told: &api::Hook) {
-        let allow = &self.module().manifest.allow;
+        // Another module comes before all of this or after it.
+        let module = lock(&self.module);
+        let allow = &module.manifest.allow;
         let mut named = told.env.clone();
         named.retain(|name, folder| allow.config.contains_key(name) && !folder.is_empty());
         self.reads.add(module::readable(allow, &named));
@@ -294,8 +296,8 @@ impl Follower {
         self.asks_without(&id);
     }
 
-    /// Ends once the instance has had this hook for long and nobody is asked because of it, so that
-    /// the program doesn't wait for a day.
+    /// Ends once the instance has had this hook for long and asks nobody because of it, so that the
+    /// program doesn't wait for a day.
     async fn has_lost(&self, hook: &str) {
         let mut silent = Duration::ZERO;
         while silent < LOST {
@@ -304,7 +306,7 @@ impl Follower {
             let heard = state.hooks.get(hook).is_some_and(|waiting| waiting.heard.is_some());
             // An answer that it has made nothing of counts no more by then.
             let waits = |at: Instant| at.elapsed() < people::TO_A_QUESTION;
-            let mut asks = state.asks.values().filter(|open| open.is_for(hook));
+            let mut asks = state.asks.values().filter(|open| open.is_for(hook) && open.is_asked());
             let asks = asks.any(|open| open.answered_at().is_none_or(waits));
             silent = if heard && !asks { silent + LAST_WORD } else { Duration::ZERO };
         }
@@ -353,6 +355,8 @@ impl Follower {
             state.hooks.extract_if(same).map(|(_, hook)| hook).collect()
         };
         asked.done();
+        // What the last instance asked for it is over here.
+        hooks.iter().for_each(|hook| self.asks_without(&hook.told.id));
         if hooks.first().is_some_and(|hook| hook.told.pid == self.process.pid) {
             return;
         }

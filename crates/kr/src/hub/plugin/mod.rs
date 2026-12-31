@@ -524,7 +524,8 @@ impl Follower {
         // Each hook prints nothing, so that its program asks at the computer.
         let hooks = std::mem::take(&mut state.hooks);
         drop(state);
-        drop((asks, hooks));
+        asking::are_over(asks.into_values());
+        drop(hooks);
         self.cards.send_modify(|wanted| wanted.card = None);
         self.nobody_answers(over);
     }

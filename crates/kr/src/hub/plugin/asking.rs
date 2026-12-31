@@ -4,7 +4,7 @@
 //! phone shows of that, and whether all of it must have been seen first, is decided here.
 
 use super::hooks::Waiting;
-use super::{Follower, people, talk};
+use super::{Follower, State, people, talk};
 use crate::change::{self, Files};
 use crate::hub::{AskTicket, Reply};
 use data_encoding::HEXLOWER;
@@ -52,6 +52,21 @@ impl Asking {
     /// Whether this hook waits for its answer.
     pub fn is_for(&self, hook: &str) -> bool {
         self.ask.hook.as_deref() == Some(hook)
+    }
+
+    /// Whether the instance that there is now asks it.
+    pub fn is_asked(&self) -> bool {
+        self.left.is_none()
+    }
+}
+
+/// No instance will say what became of these. An answer that one has had may have done something, so
+/// its phone doesn't hear that it came to nothing.
+pub fn are_over(asks: impl IntoIterator<Item = Asking>) {
+    for ask in asks {
+        if let (Some((reply, _)), true) = (ask.reply, ask.given) {
+            reply.unsure();
+        }
     }
 }
 
@@ -199,7 +214,7 @@ impl Follower {
         let answers = ticket.answers();
         let id = ask.id.clone();
         let new = phones.clone();
-        let open = Asking {
+        let mut open = Asking {
             ask,
             of,
             phones,
@@ -213,9 +228,11 @@ impl Follower {
         };
         let before = {
             let mut state = self.state();
-            // The module has asked something else in its place meanwhile.
-            if say.is_some() && state.asks.get(&id).is_none_or(|before| !before.changing) {
-                return;
+            if say.is_some() {
+                // The module has asked something else in its place meanwhile.
+                let before = state.asks.get(&id).filter(|before| before.changing);
+                let Some(before) = before else { return };
+                open.left = before.left;
             }
             state.asks.insert(id.clone(), open)
         };
@@ -320,7 +337,8 @@ impl Follower {
         self.state().asks.values_mut().for_each(|ask| ask.left = now);
     }
 
-    /// A new instance is there. What it hasn't asked again after a while is over.
+    /// A new instance is there. What it hasn't asked again after a while is over. What a hook waits
+    /// for goes with that hook, which has more time.
     pub(super) fn expects_asks(self: &Arc<Self>) {
         if !self.state().asks.values().any(|ask| ask.left.is_some()) {
             return;
@@ -329,12 +347,16 @@ impl Follower {
         self.runtime.spawn(async move {
             sleep(AGAIN).await;
             let mut state = follower.state();
-            // Those that this one left itself meanwhile wait for the one after it.
-            let before = |ask: &Asking| ask.left.is_some_and(|left| left <= came);
+            let State { asks, hooks, .. } = &mut *state;
+            let over = |ask: &Asking| {
+                // Those that this one left itself meanwhile wait for the one after it.
+                ask.left.is_some_and(|left| left <= came)
+                    && !ask.ask.hook.as_ref().is_some_and(|hook| hooks.contains_key(hook))
+            };
             let left: Vec<Asking> =
-                state.asks.extract_if(|_, ask| before(ask)).map(|(_, ask)| ask).collect();
+                asks.extract_if(|_, ask| over(ask)).map(|(_, ask)| ask).collect();
             drop(state);
-            drop(left);
+            are_over(left);
         });
     }
 
