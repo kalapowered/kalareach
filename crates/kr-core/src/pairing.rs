@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 use crate::account;
-use crate::model::Record;
+use crate::model::{Network, Record};
 use crate::push;
 use crate::shared::Shared;
 use crate::trouble::Trouble;
@@ -35,8 +35,15 @@ pub(crate) fn keep(shared: &Shared, paired: &Paired) -> (Option<Record>, bool) {
     let mut record = Record::new(id.clone(), paired.name.clone(), paired.pairing.clone());
     record.unsure = true;
     let before = shared.update(|model| match model.machine(&id) {
-        Some(old) => Some(std::mem::replace(old, record)),
+        Some(old) => {
+            record.network = old.network;
+            Some(std::mem::replace(old, record))
+        }
         None => {
+            // Its reply then says of the others too that there is a network after all.
+            if model.offline {
+                record.network = Network::Gone;
+            }
             model.machines.push(record);
             None
         }
@@ -105,8 +112,11 @@ pub(crate) async fn pair(
             connect.kept = None;
             if let Some((id, before)) = before {
                 shared.update(|model| {
+                    // The phone's network may have changed since.
+                    let network = model.machine(&id).map(|record| record.network);
                     model.machines.retain(|record| record.machine.id != id);
-                    model.machines.extend(before);
+                    let network = network.unwrap_or_default();
+                    model.machines.extend(before.map(|old| Record { network, ..old }));
                 });
                 account::tell(&shared);
             }

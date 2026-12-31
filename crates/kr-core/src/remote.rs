@@ -381,8 +381,8 @@ impl Actor {
         }
         self.shared.welcomed(&self.id, welcome);
         let _counted = self.shared.net.connected();
-        self.shared.reached(&self.id, dialled, &self.link);
         self.set_link(MachineLink::Connected);
+        self.shared.reached(&self.id, dialled);
         self.connection.send_replace(Some(connection.clone()));
         drop(answering);
         // Only now, so that what reads the old one finds the new one, with its welcome applied.
@@ -458,7 +458,7 @@ impl Actor {
                         if let (Some(doubted), Event::Reply { id, .. }) = (&doubt, &event)
                             && *id >= doubted.ping
                         {
-                            self.shared.reached(&self.id, doubted.at, &self.link);
+                            self.shared.reached(&self.id, doubted.at);
                             doubt = None;
                             // It stays, unless its endpoint has given way to another. That one has
                             // its place at the relay, so what was sent this way through the relay
@@ -510,6 +510,14 @@ impl Actor {
                             let by = self.changed + grace(&connection);
                             let by = doubt.filter(|first| first.moved).map_or(by, |first| first.by);
                             doubt = Some(Doubt { ping, at, by, moved: true, elsewhere: None });
+                            // As in `dial`: what is tried beside this one may be on a network that
+                            // is gone. Without a reply in time the next try begins.
+                            if self.shared.net.is_old()
+                                && self.answering.load(Ordering::SeqCst) == 0
+                                && beside.take().is_some()
+                            {
+                                meanwhile.drain(..).for_each(|event| self.hear(event));
+                            }
                             if !sent {
                                 end = Some(End::Lost);
                             }

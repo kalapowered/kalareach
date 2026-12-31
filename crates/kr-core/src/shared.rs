@@ -429,15 +429,10 @@ impl Shared {
         {
             record.seen = now();
         }
-        if record.link.as_ref() == Some(&link) {
+        let before = record.link();
+        if !record.came_to(link) {
             return;
         }
-        let before = record.link();
-        // A try that came to nothing says more than that the network is back.
-        if record.network == Network::Back && link != MachineLink::Connected {
-            record.network = Network::There;
-        }
-        record.link = Some(link);
         for (_, talk) in model.talks.iter_mut().filter(|(key, _)| key.0 == machine) {
             talk.behind();
         }
@@ -476,48 +471,61 @@ impl Shared {
     /// connection is dead shows only after many seconds.
     pub(crate) fn set_online(&self, online: bool) {
         let mut model = self.model();
-        if model.lost_network.is_none() == online {
+        if model.offline != online {
             return;
         }
-        model.lost_network = (!online).then(Instant::now);
-        let machines: Vec<String> =
-            model.machines.iter().map(|record| record.machine.id.clone()).collect();
-        for id in machines {
-            let Some(record) = model.machine(&id) else { continue };
-            let before = record.link();
-            record.network = match (online, record.network) {
-                // It was reached all the same.
-                (true, Network::There) => Network::There,
-                (true, _) => Network::Back,
-                (false, _) => Network::Gone,
-            };
-            if before == MachineLink::Connected {
-                record.seen = now();
-            }
-            if let Some(remote) = lock(&self.remotes).get(&id) {
-                self.show_link(&mut model, &id, &before, &remote.link);
-            }
+        model.offline = !online;
+        if !online {
+            model.lost_network = Some(Instant::now());
         }
+        self.set_network(&mut model, |record| match online {
+            // It was reached all the same.
+            true if record.link() == MachineLink::Connected => Network::There,
+            true => Network::Back,
+            false => Network::Gone,
+        });
         drop(model);
         self.save_soon();
     }
 
+    fn set_network(&self, model: &mut Model, network: impl Fn(&Record) -> Network) {
+        let machines: Vec<String> =
+            model.machines.iter().map(|record| record.machine.id.clone()).collect();
+        for id in machines {
+            let Some(record) = model.machine(&id) else { continue };
+            let (before, network) = (record.link(), network(record));
+            if record.network == network {
+                continue;
+            }
+            record.network = network;
+            if before == MachineLink::Connected {
+                record.seen = now();
+            }
+            if let Some(remote) = lock(&self.remotes).get(&id) {
+                self.show_link(model, &id, &before, &remote.link);
+            }
+        }
+    }
+
     pub(crate) fn online(&self) -> bool {
-        self.model().lost_network.is_none()
+        !self.model().offline
     }
 
     /// A machine replied to what was sent to it at this time. If that was after the network went,
-    /// there is one, whatever the phone's system says.
-    pub(crate) fn reached(&self, machine: &str, sent: Instant, shown: &watch::Sender<MachineLink>) {
+    /// there is one, whatever the phone's system says. A reply to something older may only have
+    /// waited on its way.
+    pub(crate) fn reached(&self, machine: &str, sent: Instant) {
         let mut model = self.model();
         if model.lost_network.is_some_and(|lost| sent <= lost) {
             return;
         }
         let Some(record) = model.machine(machine) else { return };
         if record.network != Network::There {
-            let before = record.link();
-            record.network = Network::There;
-            self.show_link(&mut model, machine, &before, shown);
+            self.set_network(&mut model, |record| match record.network {
+                _ if record.machine.id == machine => Network::There,
+                Network::Gone => Network::Back,
+                other => other,
+            });
         }
     }
 

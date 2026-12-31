@@ -1248,6 +1248,37 @@ async fn a_computer_that_replies_is_there_whatever_the_phone_says_of_its_network
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_computer_that_is_off_is_away_also_after_the_phone_was_offline() {
+    kr_net::testing::local();
+    let life = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a runtime");
+    let fake = life.spawn(Fake::start()).await.expect("started");
+    let phone = paired("off", &fake).await;
+    let link = |of: &Fake| {
+        let cards = phone.core.machines();
+        cards.into_iter().find(|card| card.machine.id == of.id).expect("paired").link
+    };
+    life.shutdown_background();
+    let away = || matches!(link(&fake), MachineLink::Away { .. });
+    wait("the end", || link(&fake) != MachineLink::Connected).await;
+    wait("away", away).await;
+    phone.core.network_changed(false);
+    assert!(matches!(link(&fake), MachineLink::Offline { .. }));
+    phone.core.network_changed(true);
+    assert!(matches!(link(&fake), MachineLink::Connecting { .. }));
+    wait("away again", away).await;
+    // Another one replies, so there is a network, and this one is away for a reason of its own.
+    let other = Fake::start().await;
+    phone.core.network_changed(false);
+    phone.core.pair(other.code().await, phone.screen.clone()).await.expect("paired");
+    for _ in 0..2 {
+        wait("the other", || link(&other) == MachineLink::Connected).await;
+        assert!(!matches!(link(&fake), MachineLink::Offline { .. }));
+        wait("away once more", away).await;
+        phone.core.network_changed(false);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_connection_that_replies_just_after_the_dial_beside_it_failed_gives_way_too() {
     let fake = Fake::start().await;
     let phone = paired("late-reply", &fake).await;

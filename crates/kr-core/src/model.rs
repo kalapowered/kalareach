@@ -85,6 +85,19 @@ impl Record {
         }
     }
 
+    /// What the connection came to. Says whether that is anything new.
+    pub(crate) fn came_to(&mut self, link: MachineLink) -> bool {
+        // A try that came to nothing says more than that the network is back, also if it ends as the
+        // last one did.
+        let tried = self.network == Network::Back && link != MachineLink::Connected;
+        if tried {
+            self.network = Network::There;
+        }
+        let new = self.link.as_ref() != Some(&link);
+        self.link = Some(link);
+        new || tried
+    }
+
     pub(crate) fn link(&self) -> MachineLink {
         let since = self.seen;
         let link = self.link.clone().unwrap_or(MachineLink::Connecting { since });
@@ -92,7 +105,10 @@ impl Record {
             _ if self.removed => MachineLink::Removed,
             (_, link @ (MachineLink::Removed | MachineLink::UpdateApp)) => link,
             (Network::Gone, _) => MachineLink::Offline { since },
-            (Network::Back, _) => MachineLink::Connecting { since },
+            // A connection that ends once the network is back was dead since before that.
+            (Network::Back, _) | (_, MachineLink::Connecting { .. }) => {
+                MachineLink::Connecting { since }
+            }
             (Network::There, link) => link,
         }
     }
@@ -163,7 +179,9 @@ pub(crate) struct Model {
     /// The number that a session had before the one now, and whether that was its shell's prompt.
     before: HashMap<String, (u64, bool)>,
     watchers: Vec<Weak<Mailbox<MachinesNews>>>,
-    /// When this phone's network went, while there is none.
+    /// This phone's system says that there is no network.
+    pub offline: bool,
+    /// When it last began to say so.
     pub lost_network: Option<Instant>,
 }
 
@@ -290,7 +308,24 @@ impl Model {
 
 #[cfg(test)]
 mod tests {
-    use super::told_apart;
+    use super::{MachineLink, Network, Record, told_apart};
+
+    #[test]
+    fn a_computer_that_is_off_is_away_again_once_a_try_failed_on_the_new_network() {
+        let mut record = Record::new("aaaa1111".into(), "Studio Mac".into(), String::new());
+        let away = MachineLink::Away { since: record.seen };
+        assert!(record.came_to(away.clone()));
+        assert!(!record.came_to(away.clone()));
+        record.network = Network::Back;
+        assert_eq!(record.link(), MachineLink::Connecting { since: record.seen });
+        assert!(record.came_to(away.clone()));
+        assert_eq!(record.link(), away);
+        // A connection from before the loss ends only now, and wasn't there any more all that time.
+        record.came_to(MachineLink::Connected);
+        record.network = Network::Back;
+        record.came_to(MachineLink::Connecting { since: record.seen + 12_000 });
+        assert_eq!(record.link(), MachineLink::Connecting { since: record.seen });
+    }
 
     #[test]
     fn only_a_name_that_two_machines_have_is_marked() {
