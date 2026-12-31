@@ -154,6 +154,8 @@ pub struct Waiting {
     /// The number of the last program that has read a line without a question for one. What is sent
     /// to it after that may be more of the same, and no command for the shell.
     read: Option<u64>,
+    /// The number of the last program that has read a line of a phone.
+    pub took: Option<u64>,
     /// Goes up when the person takes the terminal back: no line from before that is typed by itself.
     taken_back: u64,
     /// The row and the words of a line that waited and is typed at the prompt now. The command that
@@ -366,6 +368,9 @@ impl Shell {
         }
         if let Told::Read { late } = told {
             self.waiting.deaf = None;
+            if !offered.reader.shell {
+                self.waiting.took = Some(offered.reader.front);
+            }
             if !offered.reader.shell && !offered.reader.may_ask {
                 self.waiting.read = Some(offered.reader.front);
             }
@@ -504,6 +509,14 @@ impl Shell {
     /// The line that a program is being offered right now.
     pub fn offering(&self) -> Option<&str> {
         self.waiting.offered.as_ref().map(|offered| offered.line.id.as_str())
+    }
+
+    /// Whether a program with this number or a later one has read a line of a phone, or may just be
+    /// reading one. What comes behind that may be more of the same, and no command.
+    pub fn has_read(&self, since: u64) -> bool {
+        let offered = self.waiting.offered.as_ref().filter(|offered| !offered.reader.shell);
+        let reads = offered.map(|offered| offered.reader.front);
+        self.waiting.took.max(reads).is_some_and(|front| front >= since)
     }
 
     /// Lines wait for the prompt, so one that is sent now comes behind them.

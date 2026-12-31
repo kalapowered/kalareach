@@ -119,6 +119,7 @@ struct Stash {
     aliases: Vec<Alias>,
     run: Option<Saved>,
     offered: Option<waiting::Line>,
+    took: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -828,6 +829,7 @@ impl Shell {
             aliases: self.own_aliases().cloned().unwrap_or_default(),
             run,
             offered: self.offered(),
+            took: self.waiting.took,
         })
         .ok()
     }
@@ -845,6 +847,7 @@ impl Shell {
         self.folder = stash.folder;
         self.told = stash.told;
         self.seen = stash.seen;
+        self.waiting.took = stash.took;
         self.history = stash.history;
         self.folders = stash.folders;
         // Not offered for new sessions: another session may have handed over newer ones since.

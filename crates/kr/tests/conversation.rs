@@ -13,6 +13,9 @@ mod names;
 mod plugin;
 mod port;
 mod scripts;
+
+#[cfg(unix)]
+mod late;
 #[cfg(unix)]
 mod silent;
 

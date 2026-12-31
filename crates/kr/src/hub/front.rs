@@ -100,6 +100,11 @@ impl Front {
         }
     }
 
+    /// See [`Shell::has_read`].
+    pub fn has_read(&self, since: u64) -> bool {
+        matches!(self, Front::Shell(shell) if shell.has_read(since))
+    }
+
     pub fn hold_waiting(&mut self, cx: &Cx) {
         if let Front::Shell(shell) = self {
             shell.hold_waiting(cx);

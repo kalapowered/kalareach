@@ -850,15 +850,27 @@ struct Running {
     read: bool,
     /// The number of what was in front when it started. That one and each later one mean this line.
     front: u64,
+    /// When it did, in milliseconds.
+    began: u64,
     /// What `plain` was then, for the lines that were still on their way.
-    sent: (u64, Option<Instant>),
+    sent: Option<Sent>,
 }
 
-impl Running {
-    /// The first number that means this line, by now.
-    fn first(&self) -> u64 {
-        let (first, until) = self.sent;
-        if until.is_none_or(|until| Instant::now() < until) { first } else { self.front }
+/// Lines that may still be on their way, and that were written for the shell's prompt.
+#[derive(Clone, Copy)]
+struct Sent {
+    /// The first number that such a line has.
+    first: u64,
+    /// There is no end before the first prompt.
+    until: Option<Instant>,
+    /// When the command that had this number began. If somebody has typed at the desk since, that
+    /// may have ended a program that read, and what was written for that is no command.
+    began: u64,
+}
+
+impl Sent {
+    fn counts(&self) -> bool {
+        self.until.is_none_or(|until| Instant::now() < until)
     }
 }
 
@@ -993,9 +1005,8 @@ pub(super) struct Task {
     /// It was tried once more with a file.
     tried_file: bool,
     /// Since which number nothing has asked anything or taken the keyboard: a line with one of these
-    /// numbers was written for the shell's prompt, whatever has come in front since. And until when
-    /// such a line may still be on its way, which has no end before the first prompt.
-    plain: Option<(u64, Option<Instant>)>,
+    /// numbers was written for the shell's prompt, whatever has come in front since.
+    plain: Option<Sent>,
 }
 
 fn late(since: Instant) -> Duration {
@@ -1048,7 +1059,8 @@ impl Task {
                 // If its program still does, the next look sees it.
                 read: false,
                 front: resumed.front,
-                sent: (resumed.front, Some(now)),
+                began: since,
+                sent: None,
             });
             resume = resumed.over;
             left_over = resumed.startup;
@@ -1139,7 +1151,7 @@ impl Task {
             window_wanted: start.window_late,
             late,
             tried_file: false,
-            plain: begins.then_some((task_number, None)),
+            plain: begins.then(|| Sent { first: task_number, until: None, began: self::now() }),
         }
     }
 
@@ -1287,7 +1299,7 @@ impl Task {
             self.number += 1;
             if let Some(command) = &mut self.command {
                 command.front = self.number;
-                command.sent = (self.number, Some(Instant::now()));
+                command.sent = None;
             }
             self.describe();
         }
@@ -1507,14 +1519,16 @@ impl Task {
                     }
                     // Its program was seen before this mark was read, and has a number already.
                     let front = self.number - u64::from(self.early);
-                    let sent = self.sent_since().unwrap_or((front, Some(Instant::now())));
+                    // One that is only read again may have begun long ago.
+                    let began = if marked.at > self.old { since } else { 0 };
                     self.command = Some(Running {
                         line,
                         since: Instant::now(),
                         interactive: false,
                         read: self.early && self.over.is_some(),
                         front,
-                        sent,
+                        began,
+                        sent: self.plain,
                     });
                     self.tries = 3;
                     self.asked_no_more();
@@ -1542,14 +1556,20 @@ impl Task {
                     self.early = false;
                     let asked = self.waits.command_over();
                     if let Some(command) = self.command.take() {
-                        let plain = !asked && !command.interactive && !command.read;
+                        let read = command.read || self.shell.has_read(command.front);
+                        let plain = !asked && !command.interactive && !read;
                         let long = command.since.elapsed() >= ANSWERING;
-                        let (since, mut until) = (command.first(), command.sent.1);
+                        let before = command.sent.filter(Sent::counts);
+                        let mut sent = before.unwrap_or(Sent {
+                            first: command.front,
+                            until: Some(Instant::now()),
+                            began: command.began,
+                        });
                         // Of one that was over before it was seen in front, no phone knew.
                         if long || self.number != command.front {
-                            until = Some(Instant::now() + ON_THE_WAY);
+                            sent.until = Some(Instant::now() + ON_THE_WAY);
                         }
-                        self.plain = plain.then_some((since, until));
+                        self.plain = plain.then_some(sent);
                         // A person may have been answering what it asked. An answer that comes
                         // late mustn't reach the shell, which would run it.
                         if asked || long {
@@ -1588,8 +1608,8 @@ impl Task {
                     // mark had said yet that this shell has any.
                     self.at_rest();
                     // From now on the phones know what is in front.
-                    if let Some((_, until)) = &mut self.plain {
-                        until.get_or_insert_with(|| Instant::now() + ON_THE_WAY);
+                    if let Some(sent) = &mut self.plain {
+                        sent.until.get_or_insert_with(|| Instant::now() + ON_THE_WAY);
                     }
                     // A shell can lose what it prints when a signal comes at that moment, such as
                     // one for another size of the window. That may have been this prompt's mark.
@@ -2141,9 +2161,19 @@ impl Task {
         }
     }
 
-    /// `plain`, unless its time is over.
-    fn sent_since(&self) -> Option<(u64, Option<Instant>)> {
-        self.plain.filter(|(_, until)| until.is_none_or(|until| Instant::now() < until))
+    /// Whether a line with this number, which is over, was written for the prompt.
+    async fn was_for_prompt(&self, front: u64) -> bool {
+        let sent = match &self.command {
+            Some(line) => line.sent.filter(|_| front < line.front),
+            None => self.plain,
+        };
+        match sent.filter(|sent| sent.counts() && (sent.first..=self.number).contains(&front)) {
+            Some(sent) => {
+                let info = self.cx.hold.info().await;
+                info.is_ok_and(|info| info.desk.typed <= sent.began)
+            }
+            None => false,
+        }
     }
 
     /// The session has just begun, and the shell isn't at its first prompt yet. zsh gives each
@@ -2953,8 +2983,10 @@ impl Task {
             let reads = line.interactive || line.read;
             self.over.is_none() && !reads
         });
+        let was_for_prompt = is_line && self.was_for_prompt(front).await;
         let for_line = matches!(act, Act::Say { .. })
-            && line.is_some_and(|line| (line.first()..=self.number).contains(&front));
+            && line
+                .is_some_and(|line| was_for_prompt || (line.front..=self.number).contains(&front));
         let current = front == number && !gone && !taken;
         // Before the first prompt it may be the answer to what the start file asks: on a card, or
         // on the screen.
@@ -2976,9 +3008,9 @@ impl Task {
             && (matches!(act, Act::Say { .. }) || !taken)
             && self.over.is_none()
             && self.command.is_none()
-            && self.sent_since().is_some_and(|(since, _)| (since..=self.number).contains(&front));
+            && was_for_prompt;
         // Or for the first prompt. A button's line is never an answer.
-        let early = is_line && self.begins().await;
+        let early = is_line && (current || was_for_prompt) && self.begins().await;
         if !stops_line && !for_line && !current && !on_the_way && !early {
             let mut why = "The program changed before this arrived, so nothing was done.";
             // Stop comes too late for its command, but it means what waits for that to end too.
