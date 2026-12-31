@@ -187,6 +187,13 @@ impl Calls {
         }
     }
 
+    /// The person left the session's page. That they saw it counts only if it arrives now: later it
+    /// would also say so of what came since.
+    pub(crate) fn left(&mut self, session: &str) {
+        let seen = |call: &Call| matches!(call, Call::Seen { session: of } if of == session);
+        self.list.retain(|_, pending| !seen(&pending.waiting.call));
+    }
+
     pub(crate) fn drop_call(&mut self, id: u64) {
         self.list.remove(&id);
     }

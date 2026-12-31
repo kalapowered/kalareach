@@ -25,6 +25,8 @@ pub struct Done {
     pub answered: Vec<(String, Answer)>,
     pub typed: Vec<u8>,
     pub seen: u64,
+    /// How many times somebody has seen the conversation.
+    pub looked: usize,
     pub uploads: Vec<(String, Vec<u8>)>,
     pub left: Vec<String>,
     pub passes: Vec<Option<kr_wire::push::PushPass>>,
@@ -520,6 +522,10 @@ impl Fake {
                 let state = self.state.lock().unwrap();
                 let items = state.items.iter().filter(|i| i.place < *before).cloned().collect();
                 Got::Items { items, older: false }
+            }
+            Call::Seen { .. } => {
+                self.state.lock().unwrap().done.looked += 1;
+                Got::Done
             }
             Call::Say { front, .. } if *front != self.front.load(Ordering::SeqCst) => {
                 self.state.lock().unwrap().done.refused += 1;

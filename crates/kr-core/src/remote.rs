@@ -302,7 +302,10 @@ impl Actor {
                 Told::Kept
             }
             Some(Tell::Hurry | Tell::Moved | Tell::Follow(_)) => Told::Hurry,
-            Some(Tell::Unfollow(_)) => Told::Kept,
+            Some(Tell::Unfollow(session)) => {
+                self.calls.left(&session);
+                Told::Kept
+            }
         }
     }
 
@@ -500,6 +503,7 @@ impl Actor {
                             Some(Waiting::new(call, None, Done::Nothing))
                         }
                         Some(Tell::Unfollow(session)) => {
+                            self.calls.left(&session);
                             Some(Waiting::new(Call::Unfollow { session }, None, Done::Nothing))
                         }
                         Some(Tell::Hurry) => None,

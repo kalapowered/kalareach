@@ -907,6 +907,33 @@ async fn what_is_typed_while_nobody_knows_the_program_is_typed_into_none() {
     wait("the next key", || fake.done(|d| d.typed == b"y")).await;
 }
 
+/// A question may have come since the person left, and nobody has seen that.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_left_before_the_connection_is_not_seen_afterwards() {
+    let fake = Fake::start().await;
+    let phone = paired("looked", &fake).await;
+    let open = || {
+        let screen = phone.screen.clone();
+        phone.core.watch_conversation(fake.id.clone(), SESSION.into(), screen)
+    };
+    phone.away().await;
+    let talk = open();
+    talk.seen();
+    talk.stop();
+    phone.core.active(true);
+    phone.say(&fake, "one");
+    wait("one", || fake.done(|d| d.said == ["one"])).await;
+    assert_eq!(fake.done(|d| d.looked), 0);
+
+    // The page is still open when the connection comes, as after a tap on a notification.
+    phone.away().await;
+    let talk = open();
+    talk.seen();
+    phone.core.active(true);
+    wait("seen", || fake.done(|d| d.looked) == 1).await;
+    talk.stop();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn what_is_said_offline_is_listed_until_the_computer_has_it() {
     let fake = Fake::start().await;
