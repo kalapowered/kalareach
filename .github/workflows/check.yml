@@ -27,11 +27,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Lint and test are apart, so that neither waits for the other. On Linux and the Mac the tests are
-  # too much for one job, and the files in the crates' `tests` folders are shared out by the first
-  # letter of their name, so that each job gets about a third of the time: the main process's with
-  # the account's, the conversations' with the core's, and all others with the unit tests. With the
-  # iPhone app that makes five Macs, all that GitHub gives us at once.
+  # Lint and test are apart, so that neither waits for the other. The tests are too much for one job,
+  # and the files in the crates' `tests` folders are shared out by how their names begin, so that each
+  # job gets about the same time. On Linux and the Mac there are three: the conversations'; the main
+  # process's with the account's and the core's; and all others with the unit tests. On Windows, which
+  # has few of the first two, there are two. With the iPhone app that makes five Macs, all that GitHub
+  # gives us at once.
   rust:
     name: ${{ matrix.do }} on ${{ matrix.os }}${{ matrix.shell && ' with ' }}${{ matrix.shell }}
     runs-on: ${{ matrix.os }}
@@ -44,18 +45,19 @@ jobs:
         include:
           - { os: ubuntu-24.04, do: lint }
           - { os: ubuntu-24.04, do: test, tests: "--lib --bins --test '[!acm]*'" }
-          - { os: ubuntu-24.04, do: integration-tests, tests: "--test 'c*'" }
-          - { os: ubuntu-24.04, do: main-process-tests, tests: "--test '[am]*'" }
+          - { os: ubuntu-24.04, do: integration-tests, tests: "--test 'con*'" }
+          - { os: ubuntu-24.04, do: main-process-tests, tests: "--test '[am]*' --test 'c[!o]*' --test 'co[!n]*'" }
           # The conversations' tests run in the account's own shell: bash above, and zsh on the Mac.
-          - { os: ubuntu-24.04, do: integration-tests, tests: "--test conversation", shell: fish }
+          - { os: ubuntu-24.04, do: integration-tests, tests: "--test 'con*'", shell: fish }
           - { os: windows-2025, do: lint }
-          - { os: windows-2025, do: test }
+          - { os: windows-2025, do: test, tests: "--lib --bins --test '[!pw]*'" }
+          - { os: windows-2025, do: integration-tests, tests: "--test '[pw]*'" }
           # The Intel Mac: releases are built for both kinds, and jobs for the other kind waited
           # up to a quarter of an hour for a runner and were then dropped.
           - { os: macos-26-intel, do: lint }
           - { os: macos-26-intel, do: test, tests: "--lib --bins --test '[!acm]*'" }
-          - { os: macos-26-intel, do: integration-tests, tests: "--test 'c*'" }
-          - { os: macos-26-intel, do: main-process-tests, tests: "--test '[am]*'" }
+          - { os: macos-26-intel, do: integration-tests, tests: "--test 'con*'" }
+          - { os: macos-26-intel, do: main-process-tests, tests: "--test '[am]*' --test 'c[!o]*' --test 'co[!n]*'" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -99,22 +101,24 @@ jobs:
         run: sudo chsh -s "$(command -v "$SHELL_FOR_TESTS")" "$USER"
         env: { SHELL_FOR_TESTS: "${{ matrix.shell }}" }
       # Its first start on a new machine has taken longer than the tests wait for it.
-      - if: matrix.do == 'test' && runner.os == 'Windows'
+      - if: matrix.tests && runner.os == 'Windows'
         shell: cmd
         run: powershell -NoProfile -Command exit
-      # Without `tests`, all of them. They are compiled in a step of their own, which on a slow Mac
-      # takes longer than they do. A test that hangs ends its step, not only the job's time, so that
-      # the log stays and names it.
-      - if: matrix.do != 'lint'
+      # They are compiled in a step of their own, which on a slow Mac takes longer than they do. A test
+      # that hangs ends its step, not only the job's time, so that the log stays and names it.
+      - if: matrix.tests
         run: cargo test --workspace --locked --no-run ${{ matrix.tests }}
-      - if: matrix.do != 'lint'
+      # The long ones wait for a shell or a program most of the time, so there are twice as many at a
+      # time as processors.
+      - if: matrix.tests
         timeout-minutes: 8
         run: cargo test --workspace --locked --no-fail-fast ${{ matrix.tests }}
+        env: { RUST_TEST_THREADS: "8" }
       - if: contains(matrix.tests, '--lib')
         run: cargo test --workspace --locked --no-fail-fast --doc
       # Whole sessions with each agent, played by programs of ours that behave as it does and need no
       # account.
-      - if: matrix.do == 'main-process-tests' && runner.os == 'Linux'
+      - if: matrix.do == 'integration-tests' && runner.os == 'Linux' && !matrix.shell
         timeout-minutes: 8
         run: |
           scripts/ci-opencode.sh "$RUNNER_TEMP/opencode"
