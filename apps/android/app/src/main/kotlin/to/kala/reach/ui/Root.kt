@@ -134,7 +134,9 @@ fun Root(model: AppModel) {
             NeedsYouHost(model, mayRise && !model.offerNotifications)
         }
         // What rises here by itself needs no banner of the system over it.
-        val shown = if (mayRise) model.machines.filter { it.link == MachineLink.Connected }.map { it.machine.id }.toSet() else emptySet()
+        val shown = if (mayRise && model.openedAsk == null) {
+            model.machines.filter { it.link == MachineLink.Connected }.map { it.machine.id }.toSet()
+        } else emptySet()
         LifecycleResumeEffect(shown) {
             Notifications.inApp = shown
             onPauseOrDispose { Notifications.inApp = emptySet() }

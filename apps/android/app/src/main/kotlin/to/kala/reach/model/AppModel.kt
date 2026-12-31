@@ -211,6 +211,18 @@ class AppModel(
     /** The ask of a tapped notification: its card comes first. */
     var wantAsk by mutableStateOf<WantedAsk?>(null)
 
+    /**
+     * The same on its page, while it waits or its computer is still being reached: no other comes
+     * over it. The others have their turn once it is over or its page is left.
+     */
+    val openedAsk: String?
+        get() {
+            val wanted = wantAsk?.takeIf { it.ref == onScreen && it.id !in ended && it.id !in withdrawn } ?: return null
+            val card = card(wanted.ref.machine)?.takeUnless(::isAway) ?: return null
+            val waits = card.link != MachineLink.Connected || card.asks.any { OpenAsk.key(card.machine.id, it.id) == wanted.id }
+            return wanted.id.takeIf { waits }
+        }
+
     /** The machine paired last: it comes first, and is greeted until something is started on it. */
     var newest by mutableStateOf<String?>(null)
     var welcome by mutableStateOf(false)
@@ -403,13 +415,16 @@ class AppModel(
      * stays in its session: it can't be answered now.
      */
     val asksToKeep: List<OpenAsk>
-        get() = openAsks.filter {
-            val link = card(it.ref.machine)?.link
-            val there = link == MachineLink.Connected || link is MachineLink.Connecting || link is MachineLink.Offline
-            (there || it.id in answering) &&
-                // A terminal view already shows what an ask would that is only a piece of its screen.
-                (it.ref != onScreen || it.ref == inTerminal && !it.ask.what.isOnScreen) &&
-                it.id !in putOff && it.id !in behindPage
+        get() {
+            val opened = openedAsk
+            return openAsks.filter {
+                val link = card(it.ref.machine)?.link
+                val there = link == MachineLink.Connected || link is MachineLink.Connecting || link is MachineLink.Offline
+                (opened == null || it.id == opened) && (there || it.id in answering) &&
+                    // A terminal view already shows what an ask would that is only a piece of its screen.
+                    (it.ref != onScreen || it.ref == inTerminal && !it.ask.what.isOnScreen) &&
+                    it.id !in putOff && it.id !in behindPage
+            }
         }
 
     /** The asks that should come up by themselves: only those that can be answered now. */

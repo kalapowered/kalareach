@@ -28,7 +28,11 @@ import to.kala.reach.fake.FakeCore
 import to.kala.reach.fake.FakeData
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.Go
+import to.kala.reach.model.OpenAsk
 import to.kala.reach.model.Prefs
+import to.kala.reach.model.SessionRef
+import to.kala.reach.model.WantedAsk
+import to.kala.reach.push.Notifications
 import uniffi.kr_wire.Ask
 
 /** A question comes over the page until somebody says "Not now", on a made-up computer of the debug build. */
@@ -131,5 +135,42 @@ class PutOffTest {
         awayAndBack(scenario)
         screen.waitForIdle()
         screen.onNode(sheet).assertDoesNotExist()
+    }
+
+    /** Another session's question has waited longer, and would come over the card that was opened. */
+    @Test
+    fun nothingComesOverTheAskOfATappedNotification() = open { scenario, core ->
+        val model = app.model(null)
+        val claude = SessionRef("studio", "claude")
+        val older = question("older").copy(session = "codex", since = FakeData.ago(600))
+        val opened = question("opened").copy(session = claude.session)
+        core.now(older)
+        screen.waitUntilExactlyOneExists(sheet, 10_000)
+
+        // As a tapped notification does, which knows the ask before the list has it.
+        core.reaches(false)
+        scenario.onActivity {
+            model.wantAsk = WantedAsk(claude, OpenAsk.key("studio", opened.id))
+            model.go(Go.Open(claude))
+        }
+        screen.waitUntilDoesNotExist(sheet, 10_000)
+        core.now(older, opened)
+        core.reaches(true)
+        screen.waitUntilExactlyOneExists(hasTestTag("ask-card"), 10_000)
+        Thread.sleep(1_000)
+        screen.onNode(sheet).assertDoesNotExist()
+        // What does not rise here has the banner of the system.
+        screen.runOnIdle { assertTrue(Notifications.inApp.isEmpty()) }
+
+        // Its turn comes once the opened one is over, or its page is left.
+        scenario.onActivity { model.go(Go.Home) }
+        screen.waitUntilExactlyOneExists(sheet, 10_000)
+        scenario.onActivity {
+            model.wantAsk = WantedAsk(claude, OpenAsk.key("studio", opened.id))
+            model.go(Go.Open(claude))
+        }
+        screen.waitUntilDoesNotExist(sheet, 10_000)
+        core.now(older)
+        screen.waitUntilExactlyOneExists(sheet, 10_000)
     }
 }
