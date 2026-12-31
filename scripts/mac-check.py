@@ -559,6 +559,15 @@ class Check:
             )
             self.shot("after-updates")
             self.holds("the permissions stay", self.opens_folders())
+            # Until here each version was started by the one before. macOS asks again when it starts
+            # a program from another place than the one that was allowed.
+            before = self.must("cat ~/.kalareach/run/update.pid").strip()
+            self.must(f"kill -9 {before}")
+            back, _ = self.until(
+                lambda: self.over_ssh("cat ~/.kalareach/run/update.pid").strip() not in ("", before)
+                and job in self.sessions(), 60, 1
+            )
+            self.holds("and once macOS started the new version itself", back and self.opens_folders())
             done, _ = self.until(lambda: "over" in self.over_ssh("tail -1 /tmp/job"), 360, 10)
             count = self.over_ssh("grep -c line- /tmp/job").strip()
             self.holds("the job finishes with every line", done and count == "600", f"{count} lines")
@@ -572,13 +581,11 @@ class Check:
 
     def main_version(self):
         """The version of the main process that runs now."""
-        opened = self.over_ssh("lsof -a -p $(cat ~/.kalareach/run/update.pid) -d txt -Fn")
-        found = [
-            line.split("/versions/")[1].split("/")[0]
-            for line in opened.splitlines()
-            if "/versions/" in line
-        ]
-        return found[0] if found else None
+        said = self.over_ssh(
+            "$(lsof -a -p $(cat ~/.kalareach/run/update.pid) -d txt -Fn | grep -m1 '/kr$' | cut -c2-)"
+            " --version"
+        ).split()
+        return said[-1] if said else None
 
 
 def prompt_time(stamps):
