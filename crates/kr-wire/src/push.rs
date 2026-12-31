@@ -32,7 +32,7 @@ pub struct Note {
     pub machine: String,
     pub session: String,
     pub at: Millis,
-    /// "Claude Code on Studio Mac".
+    /// "Claude Code on Studio Mac", or "Claude Code finished on Studio Mac".
     pub title: String,
     pub body: String,
     pub what: NoteWhat,

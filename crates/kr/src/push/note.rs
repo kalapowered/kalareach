@@ -14,6 +14,9 @@ use std::io::Write as _;
 /// something of one's own.
 const MOST_BUTTONS: usize = 5;
 const TITLE: usize = 100;
+/// Of what has finished, so that the word for it still fits: a phone shows 40 characters of what
+/// stands before the computer's name.
+const SUBJECT: usize = 31;
 const BODY: usize = 600;
 const CHOICE: usize = 40;
 const CUT: &str = "Only the start is shown";
@@ -442,16 +445,17 @@ fn choices(question: &Question) -> Option<Vec<NoteChoice>> {
 /// An agent's long turn is over.
 pub fn finished(machine: &Machine, session: &Session, at: u64, failed: bool) -> Note {
     let body = match session.line.trim() {
-        "" if failed => "Stopped with an error",
-        "" => "Finished",
-        line => line,
+        "" if failed => "Stopped with an error".to_owned(),
+        "" => at_home(&session.folder, &machine.home),
+        line => line.to_owned(),
     };
+    let how = if failed { "stopped" } else { "finished" };
     Note {
         machine: machine.id.clone(),
         session: session.id.clone(),
         at,
-        title: format!("{} on {}", session.title, machine.name),
-        body: body.to_owned(),
+        title: format!("{} {how} on {}", clip(&session.title, SUBJECT), machine.name),
+        body,
         what: NoteWhat::Finished,
         sent: 0,
         open: None,
@@ -600,7 +604,7 @@ fn clip(text: &str, most: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kr_wire::{Choice, Os};
+    use kr_wire::{Choice, Os, SessionKind, SessionState, TermSize};
 
     fn machine() -> Machine {
         Machine {
@@ -858,6 +862,47 @@ mod tests {
         assert!(note.body.contains("\n5 lines added\nThe end may be cut off here\n+# Notes\n"));
         assert!(note.body.ends_with("\n+- Water it"), "{}", note.body);
         assert_eq!((note.what, note.cut_ok), (allowed(), true));
+    }
+
+    #[test]
+    fn a_finished_turn_says_so_in_its_title() {
+        let mut session = Session {
+            id: "s".into(),
+            title: "Claude Code".into(),
+            app: Some("claude".into()),
+            front: 1,
+            folder: "/Users/riley/tides".into(),
+            state: SessionState::Finished { at: 1, failed: false },
+            line: "Shall I go on?".into(),
+            kind: SessionKind::Agent,
+            window: false,
+            size: TermSize { cols: 80, rows: 24 },
+            started: 0,
+            active: 1,
+            commands: Vec::new(),
+            can_queue: false,
+            detail: String::new(),
+            password: None,
+            takes_files: false,
+            dark: None,
+        };
+        let said = |session: &Session, failed| {
+            let note = finished(&machine(), session, 1, failed);
+            (note.title, note.body)
+        };
+        let is = |title: &str, body: &str| (title.to_owned(), body.to_owned());
+        let title = "Claude Code finished on Studio Mac";
+        assert_eq!(said(&session, false), is(title, "Shall I go on?"));
+        session.line.clear();
+        assert_eq!(said(&session, false), is(title, "~/tides"));
+        let title = "Claude Code stopped on Studio Mac";
+        assert_eq!(said(&session, true), is(title, "Stopped with an error"));
+        // A phone keeps 40 characters of what stands before the computer's name.
+        session.title = "The new landing page for the summer sale".into();
+        assert_eq!(
+            said(&session, false).0,
+            "The new landing page for the s… finished on Studio Mac"
+        );
     }
 
     #[test]
