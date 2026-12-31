@@ -1068,6 +1068,20 @@ class Screens: XCTestCase {
         XCTAssertTrue(next.isHittable, "the next question is above the screen, and its answers are on it")
     }
 
+    /// Where everything is done, the sessions used last still stand in the list.
+    func testQuietSessionsStand() {
+        open("evening")
+        XCTAssertTrue(exists("session-e0"))
+        XCTAssertTrue(exists("session-e4"))
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "session-e5").firstMatch.exists)
+        let rest = app.buttons["folded-Studio Mac"].firstMatch
+        XCTAssertTrue(rest.label.contains("3 more, idle or finished"), rest.label)
+        shot("83-evening")
+        pull(rest, "the rest")
+        rest.tap()
+        pull(app.descendants(matching: .any).matching(identifier: "session-e7").firstMatch, "session-e7")
+    }
+
     /// Where no command has a picture, their names stand at the edge like everything else.
     func testCommandsWithoutPictures() {
         open("older")

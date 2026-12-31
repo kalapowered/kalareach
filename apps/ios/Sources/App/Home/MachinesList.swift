@@ -8,8 +8,8 @@ struct MachinesList: View {
     /// Machines whose idle and finished sessions are unfolded.
     @State private var unfolded: Set<String> = []
 
-    /// With more sessions than this, the quiet ones of a machine fold into one row.
-    private static let many = 6
+    /// So many of a machine's sessions always stand there, and quiet ones after them fold into one row.
+    private static let standing = 5
 
     var body: some View {
         List {
@@ -47,7 +47,7 @@ struct MachinesList: View {
                                 .font(.caption.weight(.bold))
                                 .rotationEffect(.degrees(open ? 0 : -90))
                                 .frame(width: Space.gutter)
-                            Text("\(parts.folded.count) idle or finished").font(Type.second)
+                            Text("\(parts.folded.count) more, idle or finished").font(Type.second)
                             Spacer()
                         }
                         .foregroundStyle(.inkSecond)
@@ -133,11 +133,11 @@ struct MachinesList: View {
         .accessibilityAction(named: "End session") { askToEnd(ref, session) }
     }
 
-    /// What needs the person and what works always shows.
+    /// What needs the person and what works always shows, and so do the ones used last, which the
+    /// machine lists next: whoever comes back in the evening looks for those.
     private func split(_ card: MachineCard) -> (shown: [Session], folded: [Session]) {
-        guard model.allSessions.count > Self.many else { return (card.sessions, []) }
         let waiting = Set(card.asks.map(\.session))
-        let quiet = card.sessions.filter {
+        let quiet = card.sessions.dropFirst(Self.standing).filter {
             !waiting.contains($0.id) && $0.signal != .working && $0.signal != .needsYou
         }
         guard quiet.count > 1 else { return (card.sessions, []) }

@@ -409,6 +409,19 @@ enum FakeData {
             cards[0].sessions[0].state = .working(since: ago(90))
             cards[0].sessions[0].line = "Running the tests"
             cards[0].sessions[0].canQueue = true
+        case "evening":
+            // Everything is done, and the agents were left open.
+            cards[0].asks = []
+            let folders = ["api", "site", "shop", "docs", "engine", "infra", "tools", "web"]
+            cards[0].sessions = []
+            for (n, folder) in folders.enumerated() {
+                let state: SessionState = n < 3 ? .finished(at: ago(Double(1200 * (n + 1))), failed: false) : .idle
+                let agent = n % 2 == 0
+                cards[0].sessions.append(
+                    session("e\(n)", agent ? "Claude Code" : "", app: agent ? "claude" : "shell",
+                            folder: home + "/work/" + folder, state: state, kind: agent ? .agent : .shell))
+            }
+            return [cards[0]]
         case "plan":
             cards[0].asks = [proposal]
         case "dialog", "dialog-moves":
