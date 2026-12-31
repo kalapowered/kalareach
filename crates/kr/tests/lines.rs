@@ -126,6 +126,12 @@ fn a_window_for_a_phone(home: &Home, shell: &str) {
         assert_eq!(home.sessions().len(), 2, "{shell}: {}", folder.display());
         other.line("exit");
         assert_eq!(other.closed().code(), Some(0), "{shell}");
+        // The session ends a moment after its window.
+        let until = Instant::now() + SOON;
+        while home.sessions().len() > 1 {
+            assert!(Instant::now() < until, "{shell}: the session stayed after its window");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
     assert!(old.exists() && elsewhere.exists(), "{shell}");
 
