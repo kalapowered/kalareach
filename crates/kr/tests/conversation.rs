@@ -2307,7 +2307,10 @@ echo \"$1 got $answer\"
     std::fs::write(machine.home.join("ask"), ask).unwrap();
     let (shell, _talk, _watch) = start(&mut machine).await;
     shell.prompt().await;
-    let line = "for it in 1 2 3 4; do bash ~/ask ~/$it; done";
+    let line = match shell.name.as_str() {
+        "fish" => "for it in 1 2 3 4; bash ~/ask ~/$it; end",
+        _ => "for it in 1 2 3 4; do bash ~/ask ~/$it; done",
+    };
     shell.say(line, Vec::new());
     let mut card = shell.carded("Delete it? [y/N]").await;
     // A busy computer may take long for something else, but not each time.
