@@ -5,7 +5,8 @@
 
 use kr_plugin::api::stand_in::Act;
 use kr_plugin::api::talk::{
-    Answer, Ask, AskWhat, Choice, DetailIs, Edit, Files, Question, Said, SessionState, What, Why,
+    Answer, Ask, AskWhat, Choice, DetailIs, Does, Edit, Files, PaletteCommand, Question, Said,
+    SessionState, What, Why,
 };
 use kr_plugin::api::{
     AtPrompt, Card, Did, Message, On, Only, Reads, Role, Run, Shown, Type, Typed, Wish, call,
@@ -170,6 +171,27 @@ fn person(cx: &Cx, id: u64, wish: Wish, done: Done) {
             cx.shows(Shown::Rows { picture, first, last, margin, cursor, wraps, title, status });
             done.send(Did::Done);
         }
+        // As the commands of a project can be.
+        Wish::Say { text, .. } if text == "many buttons" => {
+            let long = || "ü".repeat(1500);
+            let button = |number| PaletteCommand {
+                id: format!("many-{number}"),
+                name: format!("Number {number}"),
+                hint: long(),
+                icon: String::new(),
+                does: Does::Run,
+                order: number,
+            };
+            let choice = |id: usize| Choice { id: id.to_string(), name: long(), detail: long() };
+            let does = Does::Pick { choices: (0..500).map(choice).collect(), now: None };
+            let pick = PaletteCommand { does, ..button(0) };
+            // A press would send this back.
+            let unknown = PaletteCommand { id: long(), ..button(0) };
+            let quit = PaletteCommand { icon: "exit".to_owned(), ..button(3000) };
+            let all = [unknown, pick].into_iter().chain((1..3000).map(button)).chain([quit]);
+            cx.commands(all.collect());
+            done.send(Did::Done);
+        }
         Wish::Say { text, .. } if text == "messages" => {
             cx.shows(Shown::Messages);
             done.send(Did::Done);
@@ -237,6 +259,10 @@ fn person(cx: &Cx, id: u64, wish: Wish, done: Done) {
                     answer.taken();
                 }
             });
+            done.send(Did::Done);
+        }
+        Wish::Run { button, .. } if button.starts_with("many-") => {
+            cx.put("pressed", What::Wrote { text: format!("pressed {button}"), writing: false });
             done.send(Did::Done);
         }
         Wish::Run { .. } => {

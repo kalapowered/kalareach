@@ -9,6 +9,7 @@
 
 mod asks;
 mod attach;
+mod bounds;
 mod call;
 pub mod client;
 mod guard;
@@ -33,7 +34,8 @@ mod waits;
 mod watch;
 mod web_apps;
 
-pub use asks::{AskTicket, Reply, Tap, split_asks};
+pub use asks::{AskTicket, Reply, Tap, size, split_asks};
+pub use bounds::split_buttons;
 pub use lock::{elsewhere, ended, folders, runs};
 pub use plugin::InFront;
 pub use proto::{FromMain, Listed, Status, Staying, ToMain};
@@ -285,6 +287,7 @@ impl Live {
             // Where the iPhone's list looks.
             self.info.line.clone_from(&self.info.detail);
         }
+        bounds::lines(&mut self.info);
     }
 }
 
@@ -560,6 +563,7 @@ impl Hub {
         let mut state = self.state();
         apps.retain(|app| !app.id.starts_with("alias/"));
         apps.extend(aliases::installed(&state.aliases));
+        bounds::apps(&mut apps);
         if state.apps != apps {
             state.apps.clone_from(&apps);
             // A shell that already stands at its prompt offers what is installed now.
@@ -702,8 +706,10 @@ impl Hub {
             left,
             unsaved,
         };
+        // Nobody here needs what is too much for one answer.
+        let all = size(&status);
+        split_buttons(status.sessions.iter_mut().map(|listed| &mut listed.session), all);
         let mut asks = state.asks.open();
-        // Nobody here needs those that are too much for one answer.
         split_asks(&mut asks, &status);
         status.asks = asks;
         status

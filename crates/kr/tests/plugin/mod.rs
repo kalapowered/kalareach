@@ -221,6 +221,52 @@ async fn a_phone_that_comes_back_gets_all_of_many_long_questions() {
     assert!(status.status.success(), "{}", String::from_utf8_lossy(&status.stderr));
 }
 
+/// Those of both sessions together are more than one message to a phone holds.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_that_comes_back_gets_as_many_buttons_as_it_can_take() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    small(&machine.home);
+    machine.restart();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    let folder = Some(machine.home.join("work").to_string_lossy().into_owned());
+    let other = shell.core.start(shell.machine.clone(), None, folder, false).await.unwrap();
+    machine.sessions.push(other.clone());
+
+    let card = || shell.phone.cards.lock().unwrap()[0].clone();
+    let now = |id: &str| card().sessions.into_iter().find(|one| one.id == id);
+    let buttons = |id: &str| now(id).map_or(Vec::new(), |now| now.commands);
+    let say = |id: &str, text: &str| {
+        let (machine, front) = (shell.machine.clone(), now(id).unwrap().front);
+        shell.core.say(machine, id.to_owned(), front, text.to_owned(), Vec::new(), When::Queue);
+    };
+    for id in [&shell.session, &other] {
+        wait("the prompt", || (!buttons(id).is_empty()).then_some(())).await;
+        say(id, "python3 -u ./small");
+        wait("small", || now(id).filter(|now| now.kind == SessionKind::Agent)).await;
+        say(id, "many buttons");
+        wait("its buttons", || (buttons(id).len() > 200).then_some(())).await;
+    }
+
+    shell.core.active(false);
+    wait("the phone to go", || (card().link != MachineLink::Connected).then_some(())).await;
+    shell.core.active(true);
+    wait("the phone to come back", || (card().link == MachineLink::Connected).then_some(())).await;
+    for id in [&shell.session, &other] {
+        let has = buttons(id);
+        let (first, last) = (has.first().unwrap(), has.last().unwrap());
+        assert_eq!((&*first.id, &*last.id), ("small/many-0", "small/many-3000"));
+        let short = "ü".repeat(300) + "…";
+        assert_eq!(first.hint, short);
+        let Does::Pick { choices, .. } = &first.does else { panic!("{first:?}") };
+        assert!(choices.len() > 40 && choices.iter().all(|one| one.detail == short));
+    }
+    let status = machine::kr(&machine.home).arg("status").output().unwrap();
+    assert!(status.status.success(), "{}", String::from_utf8_lossy(&status.stderr));
+    shell.button("small/many-7", None).await;
+    shell.wrote("pressed many-7").await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn nobody_joins_a_stand_in_for_a_module_that_has_given_up() {
     let mut machine = Machine::start();

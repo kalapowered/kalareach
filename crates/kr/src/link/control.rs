@@ -9,7 +9,7 @@
 use super::Link;
 use super::phones::Caller;
 use super::stream::failure;
-use crate::hub::{Looking, Now, Times, Who, split_asks};
+use crate::hub::{Looking, Now, Times, Who, size, split_asks, split_buttons};
 use kr_net::iroh::endpoint::{Connection, SendStream};
 use kr_net::{Frames, send};
 use kr_wire::{Call, Event, Got, Hello, Item, Removal, Request, What, Why, closed};
@@ -163,18 +163,26 @@ fn reply(id: u64, got: Got) -> Out {
     Out::Event(Event::Reply { id, got })
 }
 
-/// Everything as it is, and the asks that don't fit into the same frame. They go right after it.
+/// Everything as it is, and the buttons and asks that don't fit into the same frame. They go right
+/// after it.
 fn welcome(caller: &Caller, now: Now, removals: Vec<Removal>) -> (Event, Vec<Event>) {
     let Now { machine, sessions, mut asks, apps } = now;
     let pairing = caller.pairing.clone();
     let (wire, none) = (kr_wire::WIRE, Vec::new());
     let mut welcome =
         Event::Welcome { wire, pairing, machine, sessions, asks: none, apps, removals };
+    let all = size(&welcome);
+    let mut later = Vec::new();
+    if let Event::Welcome { sessions, .. } = &mut welcome {
+        let split = split_buttons(sessions.iter_mut(), all);
+        later.extend(split.into_iter().map(|session| Event::Session { session }));
+    }
     let rest = split_asks(&mut asks, &welcome);
+    later.extend(rest.into_iter().map(|ask| Event::Ask { ask }));
     if let Event::Welcome { asks: first, .. } = &mut welcome {
         *first = asks;
     }
-    (welcome, rest.into_iter().map(|ask| Event::Ask { ask }).collect())
+    (welcome, later)
 }
 
 async fn write(connection: Connection, mut to: SendStream, mut queue: mpsc::Receiver<Out>) {
@@ -460,6 +468,8 @@ async fn feed(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kr_wire::{MAX_FRAME, Session, frame};
+    use serde_json::json;
 
     #[test]
     fn only_what_was_written_since_goes_to_the_phone() {
@@ -490,5 +500,41 @@ mod tests {
         let more = has.next(change("One, two, three", 6, false), true);
         assert!(matches!(more, Some(Event::More { after: 8, rev: 6, .. })), "{more:?}");
         assert_eq!(has.rev, 6);
+    }
+
+    #[test]
+    fn buttons_that_are_too_much_for_one_frame_come_right_after_it() {
+        let button = |number: u32| {
+            let does = json!({ "is": "run" });
+            json!({ "id": number.to_string(), "name": "x".repeat(900), "does": does })
+        };
+        let buttons: Vec<_> = (0..250).map(button).collect();
+        let session = |number: u32| -> Session {
+            serde_json::from_value(json!({
+                "id": number.to_string(), "title": "Claude Code", "folder": "/w",
+                "state": { "is": "idle" }, "kind": "agent", "size": { "cols": 80, "rows": 24 },
+                "started": 0, "active": 0, "commands": buttons,
+            }))
+            .unwrap()
+        };
+        let machine = json!({
+            "id": "m", "name": "Studio", "os": "linux", "system": "Linux", "version": "0.1.0",
+            "home": "/home/riley",
+        });
+        let machine = serde_json::from_value(machine).unwrap();
+        let sessions: Vec<Session> = (0..60).map(session).collect();
+        let now = Now { machine, sessions: sessions.clone(), asks: Vec::new(), apps: Vec::new() };
+        let caller = Caller { conn: 1, pairing: "p".into(), key: "k".into() };
+
+        let (welcome, later) = welcome(&caller, now, Vec::new());
+        assert!(frame(&welcome).len() <= MAX_FRAME);
+        let Event::Welcome { sessions: mut has, .. } = welcome else { panic!("{later:?}") };
+        assert!((1..40).contains(&later.len()), "{} came later", later.len());
+        for event in later {
+            let Event::Session { session } = event else { panic!("{event:?}") };
+            let place = has.iter().position(|one| one.id == session.id).expect("it is known");
+            has[place] = session;
+        }
+        assert!(has == sessions);
     }
 }

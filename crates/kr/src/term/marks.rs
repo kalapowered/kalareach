@@ -129,7 +129,8 @@ pub fn shell(osc: &str) -> Option<ShellMark<'_>> {
 /// `7;file://host/Users/me/My%20Things`
 pub fn folder(osc: &str) -> Option<String> {
     let path = local_path(osc.strip_prefix("7;")?)?;
-    Some(path)
+    // No system has a longer one, and it goes to the phones with every change.
+    (path.len() <= 32 * 1024).then_some(path)
 }
 
 /// `0;title` and `2;title`.

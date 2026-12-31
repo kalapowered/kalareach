@@ -15,7 +15,7 @@ mod scripts;
 
 use kr_core::*;
 use kr_wire::{
-    Answer, AskOver, AskWhat, Item, RunState, ScreenText, Session, SessionKind, SessionState,
+    Answer, AskOver, AskWhat, Does, Item, RunState, ScreenText, Session, SessionKind, SessionState,
     TermSize, What, When,
 };
 use machine::{Machine, SOON};

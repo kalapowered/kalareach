@@ -24,7 +24,7 @@ const MOST: usize = 256 * 1024;
 /// The most that a whole ask takes on its way to a phone, so that several go into one frame.
 const LARGEST: usize = 1024 * 1024;
 /// For what a frame has around them.
-const SPARE: usize = 1024;
+pub const SPARE: usize = 1024;
 /// What is left of each text of one that takes more.
 const LEFT: usize = 32 * 1024;
 
@@ -52,7 +52,7 @@ fn fit(ask: &mut Ask) {
     }
 }
 
-fn size(of: &impl Serialize) -> usize {
+pub fn size(of: &impl Serialize) -> usize {
     serde_json::to_vec(of).map_or(0, |json| json.len())
 }
 

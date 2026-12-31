@@ -6,7 +6,7 @@
 use super::list::Agent;
 use super::password::{self, Asker, Question};
 use super::waits::{self, Waits};
-use super::{AskTicket, Hub, Queued, Times, attach, plugin, ran, stash};
+use super::{AskTicket, Hub, Queued, Times, attach, bounds, plugin, ran, stash};
 use crate::agents::aliases::Alias;
 use crate::agents::screen::text;
 use crate::agents::terminal_card::Keys;
@@ -515,7 +515,9 @@ impl Cx {
         self.hub.update(&self.session, |live| live.line = line);
     }
 
+    /// Its buttons, as many as a phone takes.
     pub fn commands(&self, commands: Vec<PaletteCommand>) {
+        let commands = bounds::buttons(commands);
         self.hub.update(&self.session, |live| live.info.commands = commands);
     }
 
