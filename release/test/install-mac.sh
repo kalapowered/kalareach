@@ -151,8 +151,9 @@ known "$work/older"
 [ "$("$work/older" --version)" = "kr $1" ] || fail "$1 says it is $("$work/older" --version)"
 "$work/older" "${setup[@]}" </dev/null >/dev/null
 since=$SECONDS
-# What the main process itself runs, not only what `kr` is.
-until lsof -a -p "$(main)" -d txt -Fn 2>/dev/null | grep -q "/versions/$version/kr$"; do
+# What the main process says of itself, not only what `kr` is. Where it runs from doesn't tell: macOS
+# starts it from one place for all versions.
+until grep -q "INFO kr $version runs" .kalareach/kr.log 2>/dev/null; do
     [ $((SECONDS - since)) -lt 60 ] || fail "after a minute it is still $("$kr" --version)"
     sleep 0.2
 done
