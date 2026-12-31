@@ -116,6 +116,14 @@ struct Call {
 }
 
 impl Client {
+    /// For a test without a holder: nothing that it is asked is done.
+    #[cfg(test)]
+    pub fn without_holder() -> Client {
+        let nobody = || mpsc::channel(1).0;
+        let (typing, drops) = (mpsc::channel(1).0, Arc::default());
+        Client { typing, calls: nobody(), reads: nobody(), drops, instance: 0 }
+    }
+
     /// Attaches to a session. News starts with the output from `from`.
     pub async fn attach(
         session: &str,

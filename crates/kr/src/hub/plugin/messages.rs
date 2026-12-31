@@ -39,7 +39,7 @@ impl Follower {
         ours.map(one).collect()
     }
 
-    fn me(&self) -> Owner {
+    pub(super) fn me(&self) -> Owner {
         let (pid, started) = (self.process.pid, self.process.started);
         Owner { plugin: self.module().id.clone(), pid, started }
     }

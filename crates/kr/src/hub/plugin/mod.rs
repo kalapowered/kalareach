@@ -469,6 +469,9 @@ impl Follower {
             sleep(LEFT).await;
         }
         self.closes(true);
+        // Most often its instance is through with them. Not one that failed for the last time just then,
+        // where another module was to go on.
+        self.holds_all();
     }
 
     /// Has it start anew when it holds much and nothing is under way: its memory never gets less by
@@ -528,5 +531,43 @@ impl Follower {
         drop(hooks);
         self.cards.send_modify(|wanted| wanted.card = None);
         self.nobody_answers(over);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::super::tests::{machine, nano};
+    use super::*;
+    use crate::hold::Client;
+    use crate::hub::{Hub, Queued};
+    use std::process::Command;
+
+    /// A module from the list fails for the last time, and before the one in this `kr` can go on
+    /// from there, the program ends.
+    #[tokio::test]
+    async fn what_waits_for_a_program_that_ended_between_two_modules_is_the_persons() {
+        let hub = Hub::new(machine());
+        hub.typed_at_desk(nano(), 0);
+        let cx = Cx::new(Arc::clone(&hub), "s".to_owned(), Client::without_holder());
+        let mut program = Command::new("sleep").arg("60").spawn().expect("a program");
+        let module = module::silent();
+        let process = process(&module, &system::process(program.id()).expect("it runs"));
+        let follower = cx.follower(&module, process, None, 0, false);
+        let message = api::Message { send: "for later".to_owned(), ..api::Message::default() };
+        let (of, shows) = (Some(follower.me()), Some(1));
+        cx.queue("later", Queued { of, shows, ..talk::queued(message) });
+        sleep(LOOK * 2).await;
+        assert!(!cx.is_held("later"));
+
+        program.kill().and_then(|()| program.wait()).expect("its end");
+        follower.pauses();
+        drop(lock(&follower.instance).take());
+        follower.goes_on_with(module);
+        let held = async {
+            while !cx.is_held("later") {
+                sleep(Duration::from_millis(50)).await;
+            }
+        };
+        timeout(Duration::from_secs(10), held).await.expect("the message is held");
     }
 }

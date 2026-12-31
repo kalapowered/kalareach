@@ -386,6 +386,32 @@ fn linked(id: &str) -> Option<Module> {
     })
 }
 
+/// For a test of what the host does by itself: one that hears everything and wants nothing.
+#[cfg(test)]
+pub fn silent() -> Arc<Module> {
+    struct Silent;
+    impl Native for Silent {
+        fn start(&mut self, _: &[u8]) -> Vec<Vec<u8>> {
+            Vec::new()
+        }
+
+        fn handle(&mut self, _: &[u8]) -> Vec<Vec<u8>> {
+            Vec::new()
+        }
+
+        fn logged(&mut self) -> Vec<(Level, String)> {
+            Vec::new()
+        }
+    }
+    let manifest = "version = 2\ninterface = 1\nname = 'Silent'\n[program]\ncommands = ['silent']";
+    Arc::new(Module {
+        id: "silent".to_owned(),
+        manifest: toml::from_str(manifest).expect("a manifest"),
+        code: Arc::new(Code::native(|| Box::new(Silent), |_| Vec::new())),
+        listed: None,
+    })
+}
+
 struct Linked(sdk::native::Native);
 
 impl Native for Linked {
