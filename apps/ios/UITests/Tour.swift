@@ -370,6 +370,25 @@ class Screens: XCTestCase {
         shot("27-palette")
     }
 
+    /// Who has scrolled up taps the round arrow and is at the end, each time.
+    func testArrowToTheEnd() {
+        open("demo")
+        notNow()
+        tap("session-claude")
+        let last = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Now the table itself'")).firstMatch
+        XCTAssertTrue(last.waitForExistence(timeout: 6))
+        let arrow = app.buttons["to-end"].firstMatch
+        for round in 1...3 {
+            for _ in 0..<3 { app.swipeDown() }
+            XCTAssertTrue(arrow.waitForExistence(timeout: 4), "\(round): no arrow")
+            sleep(1)
+            shot("95-arrow-\(round)")
+            arrow.tap()
+            XCTAssertTrue(arrow.waitForNonExistence(timeout: 2), "\(round): the arrow did nothing")
+            XCTAssertTrue(last.wait(for: \.isHittable, toEqual: true, timeout: 2), "\(round): the end isn't there")
+        }
+    }
+
     /// The commands go down and then to the right, and the list has them in the same order.
     func testCommandsInTwoRows() {
         open("quiet")

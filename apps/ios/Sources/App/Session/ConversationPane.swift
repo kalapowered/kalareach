@@ -494,8 +494,10 @@ private struct ItemList: View {
                 .foregroundStyle(unread ? Color.onSage : Color.inkSecond)
                 .frame(width: 40, height: 40)
                 .background(unread ? Color.sageFill : .clear, in: Circle())
-                .glassEffect(.regular.interactive(), in: Circle())
+                // Glass that answers the finger itself can take the tap away from the button on iOS 26.
+                .glassEffect(.regular, in: Circle())
                 .frame(width: 48, height: 48)
+                .contentShape(Circle())
         }
         .buttonStyle(PressStyle(scale: 0.92))
         .padding(Space.xs)
