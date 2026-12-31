@@ -5,7 +5,7 @@
 
 import SwiftUI
 
-enum Pane: String, CaseIterable {
+enum Pane: String {
     case conversation = "Conversation"
     case terminal = "Terminal"
 }
@@ -337,35 +337,40 @@ struct PaneSwitch: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            ForEach(Pane.allCases, id: \.self) { item in
-                let on = pane == item
-                Button {
-                    withAnimation(Motion.either(Motion.quick, reduce: reduce)) { pane = item }
-                } label: {
-                    Text(item.rawValue)
-                        .font(Type.noteStrong)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .foregroundStyle(on ? Color.ink : Color.inkSecond)
-                        .padding(.horizontal, 11)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .background {
-                            if on {
-                                Capsule().fill(Color.segmentOn)
-                                    .shadow(color: .black.opacity(0.12), radius: 1.5, y: 1)
-                                    .matchedGeometryEffect(id: "pane", in: slot)
-                                    .padding(.vertical, 6)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(PressStyle())
-                .accessibilityAddTraits(on ? [.isSelected] : [])
-                .accessibilityIdentifier("pane-\(item.rawValue.lowercased())")
-            }
+            // No ForEach: where the header is measured to fit, iOS 26 may ask one for its rows on another thread
+            // than the main one, and Swift ends the app for that.
+            side(.conversation)
+            side(.terminal)
         }
         .padding(.horizontal, 2)
         .background { Capsule().fill(Color.fill).padding(.vertical, 4) }
         .sensoryFeedback(.selection, trigger: pane)
+    }
+
+    private func side(_ item: Pane) -> some View {
+        let on = pane == item
+        return Button {
+            withAnimation(Motion.either(Motion.quick, reduce: reduce)) { pane = item }
+        } label: {
+            Text(item.rawValue)
+                .font(Type.noteStrong)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .foregroundStyle(on ? Color.ink : Color.inkSecond)
+                .padding(.horizontal, 11)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background {
+                    if on {
+                        Capsule().fill(Color.segmentOn)
+                            .shadow(color: .black.opacity(0.12), radius: 1.5, y: 1)
+                            .matchedGeometryEffect(id: "pane", in: slot)
+                            .padding(.vertical, 6)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityAddTraits(on ? [.isSelected] : [])
+        .accessibilityIdentifier("pane-\(item.rawValue.lowercased())")
     }
 }

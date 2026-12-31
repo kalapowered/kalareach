@@ -66,14 +66,15 @@ struct DialogAnswer: View {
             // before doesn't answer this one.
             VStack(spacing: Space.xs) {
                 ForEach(choices, id: \.key) { button($0).disabled(!read).opacity(read ? 1 : Self.unread) }
-                if !numbered { keypad(others, menu: false, read: true) }
+                if !numbered { DialogKeys(keys: others, menu: false, read: true, sending: sending, send: send) }
             }
             .id(seen)
             .allowsHitTesting(still)
             if numbered {
                 if more {
                     screen(rows, wraps: false, menu: menuRow.map { ($0, $0) }, thirds: 2, id: "ask-screen")
-                    keypad(others, menu: true, read: read).id(seen).allowsHitTesting(still)
+                    DialogKeys(keys: others, menu: true, read: read, sending: sending, send: send)
+                        .id(seen).allowsHitTesting(still)
                 } else {
                     Button("More") { more = true }
                         .buttonStyle(.plainLink)
@@ -118,7 +119,7 @@ struct DialogAnswer: View {
     private var window: CGFloat { tall == .compact ? 120 : type.isAccessibilitySize ? 240 : 200 }
 
     /// How pale a choice or a key is that waits until the question is read.
-    private static let unread = 0.5
+    static let unread = 0.5
 
     /// One-time codes that stand alone on their rows, as in "ABCD-12345": they are typed elsewhere.
     private var codes: [String] {
@@ -283,7 +284,9 @@ struct DialogAnswer: View {
 
     /// A choice of the menu, by its words; it presses the digit that stands before it on the screen.
     private func button(_ choice: MenuChoice) -> some View {
-        pressable(choice.key, shape: RoundedRectangle(cornerRadius: Radius.small, style: .continuous)) {
+        Button {
+            send(choice.key)
+        } label: {
             VStack(alignment: .leading, spacing: 1) {
                 Text(choice.label).font(Type.secondStrong)
                 if !choice.detail.isEmpty {
@@ -301,101 +304,10 @@ struct DialogAnswer: View {
             .opacity(sending == choice.key ? 0 : 1)
             .overlay { if sending == choice.key { ProgressView().tint(Color.ink) } }
             .background(Color.fillStrong, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
         }
+        .oneAtATime(choice.key, sending: sending)
         .accessibilityIdentifier("key-\(choice.key)")
-    }
-
-    /// In one row when they fit, else in rows by what they do, the keys that answer last. In the same
-    /// order whatever the computer names first, so that a key is where it was. Under a menu's choices
-    /// they are smaller and none stands out, and only those that move or leave work before the question
-    /// is read: any other can take a choice.
-    private func keypad(_ keys: [String], menu: Bool, read: Bool) -> some View {
-        let sorted = keys.sorted { Self.place($0) < Self.place($1) }
-        let groups = [0..<102, 102..<108, 108..<200]
-            .map { places in sorted.filter { places.contains(Self.place($0)) } }
-            .filter { !$0.isEmpty }
-        return ViewThatFits(in: .horizontal) {
-            // More than five crowd each other, even where they would just fit.
-            if sorted.count <= 5 { HStack(spacing: Space.xs) { row(sorted, menu: menu, read: read) } }
-            VStack(spacing: Space.xs) {
-                ForEach(groups, id: \.self) { keys in HStack(spacing: Space.xs) { row(keys, menu: menu, read: read) } }
-            }
-            // A dozen letters, as git asks for each part of a change.
-            FlowLayout(spacing: Space.xs) {
-                ForEach(groups, id: \.self) { row($0, menu: menu, read: read).fixedSize() }
-            }
-        }
-        .barSize()
-    }
-
-    private static let harmless: Set = ["up", "down", "left", "right", "tab", "esc", "ctrl+c"]
-
-    private func row(_ keys: [String], menu: Bool, read: Bool) -> some View {
-        ForEach(keys, id: \.self) { name in
-            let (label, spoken) = Self.words(name)
-            let enter = name == "enter" && !menu
-            let waits = !read && !Self.harmless.contains(name)
-            let side = type.isAccessibilitySize ? Space.xs : Space.xxs
-            pressable(name, shape: Capsule()) {
-                ZStack {
-                    // Wide enough for a finger where the word is short. A minimum on the frame below
-                    // would let a full row squeeze "Space" out of its shape.
-                    Color.clear.frame(width: 48 - 2 * side, height: 0)
-                    if sending == name {
-                        ProgressView().tint(enter ? Color.onSage : Color.ink)
-                    } else {
-                        // Never cut: a key that says "Sp..." says nothing.
-                        Text(label).lineLimit(1).fixedSize()
-                    }
-                }
-                .font(Type.button)
-                .foregroundStyle(enter ? Color.onSage : Color.ink)
-                .padding(.horizontal, side)
-                .frame(maxWidth: .infinity, minHeight: menu ? 44 : 48)
-                .background(enter ? Color.sageFill : Color.fillStrong, in: Capsule())
-            }
-            .disabled(waits)
-            .opacity(waits ? Self.unread : 1)
-            .accessibilityLabel(spoken)
-            .accessibilityIdentifier("key-\(name)")
-        }
-    }
-
-    private func pressable<Label: View>(
-        _ name: String, shape: some Shape, @ViewBuilder label: () -> Label
-    ) -> some View {
-        Button {
-            send(name)
-        } label: {
-            label().contentShape(shape)
-        }
-        .buttonStyle(PressStyle(scale: 0.97))
-        // One key at a time: the next is for the screen that this one leaves behind.
-        .disabled(sending != nil && sending != name)
-        .opacity(sending != nil && sending != name ? 0.4 : 1)
-        .allowsHitTesting(sending == nil)
-    }
-
-    /// Digits, then y and n, the arrows, and the keys that answer last.
-    private static func place(_ key: String) -> Int {
-        let order = ["y", "n", "up", "down", "left", "right", "tab", "space", "esc", "ctrl+c", "enter"]
-        if let number = Int(key) { return number }
-        return order.firstIndex(of: key).map { 100 + $0 } ?? 99
-    }
-
-    private static func words(_ key: String) -> (String, String) {
-        switch key {
-        case "up": ("↑", "Up")
-        case "down": ("↓", "Down")
-        case "left": ("←", "Left")
-        case "right": ("→", "Right")
-        case "enter": ("Enter", "Enter")
-        case "esc": ("Esc", "Escape")
-        case "tab": ("Tab", "Tab")
-        case "space": ("Space", "Space")
-        case "ctrl+c": ("Stop", "Stop")
-        default: (key, key)
-        }
     }
 
     private func send(_ name: String) {
