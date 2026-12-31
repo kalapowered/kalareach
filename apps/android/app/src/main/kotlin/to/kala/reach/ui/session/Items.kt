@@ -566,9 +566,9 @@ private fun RunMark(state: RunState, exit: Int?, took: ULong?) {
 private fun Tool(store: ConversationStore, item: Item, ran: What.Ran, folder: String?, asked: RunAsk?) {
     val prints = ran.output.isNotBlank() || ran.more
     val running = ran.state == RunState.RUNNING && asked == null
-    // A tick beside "Denied" or "Failed" would say both.
+    // A tick beside "Denied" or "Failed" would say both, and a step whose end nobody knows gets none.
     val plain = when {
-        asked == RunAsk.Waiting -> Icons.Outlined.RadioButtonUnchecked
+        asked == RunAsk.Waiting || asked == null && ran.state == RunState.UNKNOWN -> Icons.Outlined.RadioButtonUnchecked
         asked != null || ran.state == RunState.STOPPED -> Icons.Outlined.RemoveCircleOutline
         ran.state == RunState.FAILED -> Icons.Outlined.ErrorOutline
         else -> Icons.Outlined.CheckCircle
