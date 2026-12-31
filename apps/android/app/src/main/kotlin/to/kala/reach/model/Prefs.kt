@@ -67,10 +67,10 @@ class Prefs(context: Context) {
         get() = file.getStringSet("declined", emptySet()).orEmpty()
         set(value) = file.edit { putStringSet("declined", value) }
 
-    /** The asks that the person has said "Not now" to, for the order in which they come up. */
-    var later: Set<String>
-        get() = file.getStringSet("later", null).orEmpty().toSet()
-        set(value) = file.edit { putStringSet("later", value) }
+    /** The asks that the person has said "Not now" to. */
+    var putOff: Set<String>
+        get() = file.getStringSet("putOff", null).orEmpty().toSet()
+        set(value) = file.edit { putStringSet("putOff", value) }
 
     /** Where the last new session started. */
     var lastMachine: String?

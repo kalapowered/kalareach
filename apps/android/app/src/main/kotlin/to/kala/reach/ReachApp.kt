@@ -126,7 +126,7 @@ class ReachApp : Application() {
             override fun onStart(owner: LifecycleOwner) {
                 front = true
                 activate()
-                if (!model.picking) model.bringBackAll()
+                if (!model.picking) model.backFromPage()
                 PushSetup.refresh(this@ReachApp, model)
             }
 

@@ -166,9 +166,8 @@ class AppModel(
     /** A line that tells what went wrong with the last thing done. */
     var problem by mutableStateOf<String?>(null)
 
-    /** Asks the person put aside; they stay on their session's row and in its conversation. */
-    var putAside by mutableStateOf(setOf<String>())
-        private set
+    /** Asks whose sheet makes way for a page that a link in it opened. */
+    private var behindPage by mutableStateOf(setOf<String>())
 
     /** Asks that are answered or void, until the machine takes them off its list. */
     var withdrawn by mutableStateOf(setOf<String>())
@@ -362,13 +361,10 @@ class AppModel(
         card.sessions.map { SessionRef(card.machine.id, it.id) }.filter { it == open || !isShut(card) }
     }
 
-    /**
-     * Every ask that waits: those the person has not said "Not now" to first, and among each the one
-     * that has waited longest.
-     */
+    /** Every ask that waits, the one that has waited longest first. */
     val openAsks: List<OpenAsk>
         get() = machines.flatMap { card -> open(card) { it.page == null } }
-            .sortedWith(compareBy({ mark(it) in later }, { it.ask.since }, { it.id }))
+            .sortedWith(compareBy({ it.ask.since }, { it.id }))
 
     private fun open(card: MachineCard, which: (Ask) -> Boolean) = card.asks
         .filter { which(it) && OpenAsk.key(card.machine.id, it.id) !in withdrawn }
@@ -389,39 +385,43 @@ class AppModel(
             val there = link == MachineLink.Connected || link is MachineLink.Connecting || link is MachineLink.Offline
             (there || it.id in answering) &&
                 // A terminal view already shows what an ask would that is only a piece of its screen.
-                it.id !in putAside && (it.ref != onScreen || it.ref == inTerminal && !it.ask.what.isOnScreen)
+                (it.ref != onScreen || it.ref == inTerminal && !it.ask.what.isOnScreen) &&
+                it.id !in putOff && it.id !in behindPage
         }
 
     /** The asks that should come up by themselves: only those that can be answered now. */
     val asksToShow: List<OpenAsk>
         get() = asksToKeep.filter { card(it.ref.machine)?.link == MachineLink.Connected }
 
-    fun putAside(ask: String) {
-        putAside = putAside + ask
+    fun behindPage(ask: String) {
+        behindPage = behindPage + ask
     }
 
-    private var later by mutableStateOf(prefs.later)
+    private var putOff by mutableStateOf(prefs.putOff)
 
-    /** An ask's id may be used again once its computer has started anew, so its time is part of it. */
-    private fun mark(open: OpenAsk) = "${open.id}@${open.ask.since}"
-
-    /** "Not now": it stays down for this visit, and from then on comes after what wasn't put off. */
-    fun notNow(ask: String) {
-        val open = openAsks
-        open.firstOrNull { it.id == ask }?.let { put ->
-            val waiting = open.mapTo(HashSet(), ::mark)
-            later = later.filterTo(HashSet()) { it in waiting } + mark(put)
-            prefs.later = later
+    /**
+     * Its sheet never comes up by itself again. The ask stays on its session's row and in its
+     * conversation.
+     */
+    fun putOff(ask: String) {
+        // A question that went is forgotten here and not when it goes: right after `kr` has started
+        // again it isn't in the list for a moment, and then comes back under the same id.
+        val kept = machines.flatMap { card ->
+            val of = OpenAsk.key(card.machine.id, "")
+            putOff.filter { id ->
+                id.startsWith(of) && (card.link != MachineLink.Connected || card.asks.any { of + it.id == id })
+            }
         }
-        putAside(ask)
+        putOff = kept.toSet() + ask
+        prefs.putOff = putOff
     }
 
     /** A camera or a picker was asked for: coming back from it is not opening the app again. */
     var picking = false
 
-    /** Coming back to the app shows again what was put aside. */
-    fun bringBackAll() {
-        putAside = emptySet()
+    /** Whoever comes back from the page that a link opened finds the sheet again. */
+    fun backFromPage() {
+        behindPage = emptySet()
     }
 
     /**
@@ -462,7 +462,7 @@ class AppModel(
     /** Shows the session that asks in its terminal view, where anything can be typed. */
     fun openTerminal(open: OpenAsk) {
         wantTerminal = open.ref
-        putAside(open.id)
+        putOff(open.id)
         // The session on the screen switches its view by itself. Going there again would start it over,
         // in its conversation.
         if (onScreen != open.ref) go(Go.Open(open.ref))

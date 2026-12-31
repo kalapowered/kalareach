@@ -210,7 +210,7 @@ fun ScreenPiece(model: AppModel, open: OpenAsk, what: AskWhat.InTerminal, compac
     val cursor = if (numbered) null else shown.indexOfLast { it.trimStart().firstOrNull()?.let(CURSORS::contains) == true }.takeIf { it >= 0 }
     // The sheet lies over every screen, so it goes out of the way of a page that a link opens.
     val follow = { url: String ->
-        if (!compact) model.putAside(open.id)
+        if (!compact) model.behindPage(open.id)
         openLink(model, open.ref, url)
     }
     // A code and the address to type it at are seen together.
