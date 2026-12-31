@@ -172,9 +172,9 @@ fun ConversationPane(
         list.interactionSource.interactions.collect { if (it is DragInteraction.Start) keyboard?.hide() }
     }
     // What was tapped opens below itself, so the end may go out of view.
-    fun unfolds(row: String) {
+    fun unfolds(row: String, goesOn: Boolean) {
         val end = if (following) list.firstVisibleItemScrollOffset else tapped?.end ?: 0
-        tapped = Tapped(row, end, commands = following || tapped?.commands == true, at = SystemClock.uptimeMillis())
+        tapped = Tapped(row, end, goesOn, commands = following || tapped?.commands == true, at = SystemClock.uptimeMillis())
         following = false
     }
     // Far enough up that the end is out of sight and there is something to go back to.
@@ -267,8 +267,12 @@ fun ConversationPane(
                                     is Entry.Of -> {
                                         val item = entry.item
                                         val written = item.what is What.Wrote
-                                        Box(Modifier.steady(list, item.id, following, written, newest = entry === entries.first()) { tapped?.row }) {
-                                            CompositionLocalProvider(LocalUnfolds provides remember(item.id) { { unfolds(item.id) } }) {
+                                        val steady = Modifier.steady(
+                                            list, item.id, following, written, newest = entry === entries.first(),
+                                            goesOn = { tapped?.goesOn == true },
+                                        ) { tapped?.row }
+                                        Box(steady) {
+                                            CompositionLocalProvider(LocalUnfolds provides remember(item.id) { { goesOn -> unfolds(item.id, goesOn) } }) {
                                                 ItemView(model, store, item, shell, home, folders[item.id], asks[item.id])
                                             }
                                         }
@@ -361,7 +365,7 @@ fun ConversationPane(
 }
 
 /** A [row] that was tapped at the time [at], with the list this far from its [end], and the [commands] in view. */
-private class Tapped(val row: String, val end: Int, val commands: Boolean, val at: Long)
+private class Tapped(val row: String, val end: Int, val goesOn: Boolean, val commands: Boolean, val at: Long)
 
 /** As long as a row takes to open, and some more. */
 private const val OPENING = 600L

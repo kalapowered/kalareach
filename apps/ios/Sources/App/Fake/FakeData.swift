@@ -75,7 +75,7 @@ enum FakeData {
         case (.agent, .idle), (.agent, .finished):
             items.compactMap { if case .said(let text, _, false, false) = $0.what { text } else { nil } }
         case (.shell, .idle):
-            items.compactMap { if case .ran(let title, _, _, _, _, _, _, _, _) = $0.what { title } else { nil } }
+            items.compactMap { if case .ran(let title, _, _, _, _, _, _, _, _, _) = $0.what { title } else { nil } }
         default: []
         }
         return last.last ?? ""
@@ -658,6 +658,32 @@ enum FakeData {
         FileRef(path: home + "/work/shop/" + name, name: name, size: size, mime: mime)
     }
 
+    /// So long is the report that a test asks for, in any scenario.
+    static let orders = UserDefaults.standard.integer(forKey: "orders")
+    /// The row whose words are longer than what stands in it, and all of them.
+    static let reported = "item-4"
+    static let report = """
+        The page of orders is **safe**, but two of its calls are slow.
+
+        ## What I looked at
+
+        1. Who may open an order.
+        2. What the page asks the server for, as in [the notes](https://example.com/notes).
+
+        | Call | Time |
+        |-|-|
+        | `/orders` | 1.9 s |
+        | `/orders/last` | 0.2 s |
+
+        ```sql
+        SELECT id, total, code FROM orders WHERE shop = 41 AND paid IS NOT NULL ORDER BY created DESC LIMIT 50;
+        ```
+
+        ## Order by order
+        """ + (1...max(60, orders)).map {
+            "\n\n### Order \($0)\n\nIt opens only for its own shop, and its total is the sum of its lines after the discount."
+        }.joined() + "\n\nThat is all that I found."
+
     static func items(_ session: String, scenario: String = "") -> [Item] {
         // As a session looks just after "claude" was typed: hardly anything.
         if scenario == "stream" {
@@ -679,6 +705,26 @@ enum FakeData {
                 item(2, .edited(file: page, created: true, added: 44, removed: 0,
                                 diff: (["@@ -0,0 +1,44 @@"] + lines).joined(separator: "\n"))),
                 item(3, .file(file: page)),
+            ]
+        }
+        // An agent that leads others: what they say to each other is read, and what a program printed isn't.
+        if scenario == "agents" || orders > 0, session == "claude" {
+            return [
+                item(1, .said(text: "Let two others check the shop.", files: [], queued: false, held: false)),
+                item(2, .ran(title: "Message to reviewer: The branch is ready", detail: "", state: .good, output: """
+                    The branch `discounts` is ready for you. Please read `Checkout.tsx` first, because the sums are \
+                    made there, and then the table of codes.
+
+                    - Look at codes that have **ended**.
+                    - Leave the page of orders alone.
+                    """, more: false, exit: nil, took: 40, folder: nil, icon: "", words: true)),
+                item(3, .ran(title: "Ran npm test", detail: "npm test", state: .good,
+                             output: "Test Files  12 passed (12)\n", more: false, exit: 0, took: 6100, folder: nil,
+                             icon: "command")),
+                item(4, .ran(title: "Subagent finished: Check the page of orders", detail: "", state: .good,
+                             output: String(report[..<report.range(of: "\n\n### Order 9")!.lowerBound]), more: true,
+                             exit: nil, took: nil, folder: nil, icon: "", words: true)),
+                item(5, .wrote(text: "Both are done. The page of orders is safe.", writing: false)),
             ]
         }
         // Lines that an agent broke itself.

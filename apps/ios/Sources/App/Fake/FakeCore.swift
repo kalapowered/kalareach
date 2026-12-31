@@ -246,7 +246,8 @@ private final class FakeConversation: Conversation, @unchecked Sendable {
     var earlier: @Sendable () async -> Void = {}
     override func older() async { await earlier() }
     override func output(item: String) async throws -> String {
-        (1...400).map { "line \($0) of the whole output" }.joined(separator: "\n")
+        if item == FakeData.reported { return FakeData.report }
+        return (1...400).map { "line \($0) of the whole output" }.joined(separator: "\n")
     }
     override func seen() {}
     var again: () -> Void = {}

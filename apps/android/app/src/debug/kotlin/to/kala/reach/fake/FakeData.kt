@@ -334,7 +334,7 @@ object FakeData {
             "four" -> first { card -> card.copy(asks = listOf(four())) }
             "waits" -> first { card -> card.copy(asks = listOf(menu(1, 1uL))) }
             "plan" -> first { card -> card.copy(asks = listOf(plan())) }
-            "held" -> first { card -> card.copy(asks = emptyList()) }
+            "held", "agents" -> first { card -> card.copy(asks = emptyList()) }
             "change", "change-outside" -> first { card -> card.copy(asks = listOf(change(name == "change-outside"))) }
             "new-app" -> first { card ->
                 card.copy(apps = card.apps.map { if (it.id == "opencode") it.copy(new = true) else it })
@@ -433,9 +433,55 @@ object FakeData {
         folder: String? = null,
         more: Boolean = false,
         icon: String = "",
-    ) = What.Ran(title, detail, state, output, more, exit, took?.toULong(), folder, icon)
+        words: Boolean = false,
+    ) = What.Ran(title, detail, state, output, more, exit, took?.toULong(), folder, icon, words)
 
     private const val E = "\u001b"
+
+    /** What an agent reported, which is longer than what stands in its row. */
+    fun report(orders: Int = 60) = """
+        The page of orders is **safe**, but two of its calls are slow.
+
+        ## What I looked at
+
+        1. Who may open an order.
+        2. What the page asks the server for, as in [the notes](https://example.com/notes).
+
+        | Call | Time |
+        |-|-|
+        | `/orders` | 1.9 s |
+        | `/orders/last` | 0.2 s |
+
+        ```sql
+        SELECT id, total, code FROM orders WHERE shop = 41 AND paid IS NOT NULL ORDER BY created DESC LIMIT 50;
+        ```
+
+        ## Order by order
+    """.trimIndent() + (1..orders).joinToString("") {
+        "\n\n### Order $it\n\nIt opens only for its own shop, and its total is the sum of its lines after the discount."
+    } + "\n\nThat is all that I found."
+
+    /** An agent that leads others: what they say to each other is read, and what a program printed isn't. */
+    fun agents() = listOf(
+        item(1, What.Said("Let two others check the shop.", emptyList(), false)),
+        item(
+            2,
+            ran(
+                "Message to reviewer: The branch is ready", exit = null, took = 40, words = true, output =
+                "The branch `discounts` is ready for you. Please read `Checkout.tsx` first, because the sums are made " +
+                    "there, and then the table of codes.\n\n- Look at codes that have **ended**.\n- Leave the page of orders alone.",
+            ),
+        ),
+        item(3, ran("Ran npm test", "npm test", output = "Test Files  12 passed (12)\n", took = 6100, icon = "command")),
+        item(
+            4,
+            ran(
+                "Subagent finished: Check the page of orders", exit = null, more = true, words = true,
+                output = report().substringBefore("\n\n### Order 9"),
+            ),
+        ),
+        item(5, What.Wrote("Both are done. The page of orders is safe.", false)),
+    )
 
     fun items(session: String): List<Item> = when (session) {
         "site" -> listOf(

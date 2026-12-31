@@ -10,20 +10,31 @@ struct MarkdownView: View {
     var writing = false
     /// Code and tables wrap: what is there to be allowed must not run out of view at the side.
     var whole = false
+    /// Words that weren't said to the person, in a grey box: a shade back, and code stands out of the grey.
+    var quiet = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
-            ForEach(Markdown.blocks(text)) { block in
-                view(block)
-            }
+            ForEach(Markdown.blocks(text, codeOn: ground)) { MarkdownBlock(block: $0, whole: whole, quiet: quiet) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .foregroundStyle(quiet ? AnyShapeStyle(Color.inkSecond) : AnyShapeStyle(.foreground))
         .tint(Color.sageText)
         .textSelection(.enabled)
     }
 
-    @ViewBuilder
-    private func view(_ block: Markdown.Block) -> some View {
+    private var ground: Color { quiet ? .ground : .fill }
+}
+
+/// A paragraph, a heading, an item of a list, a table.
+struct MarkdownBlock: View {
+    let block: Markdown.Block
+    var whole = false
+    var quiet = false
+
+    private var ground: Color { quiet ? .ground : .fill }
+
+    var body: some View {
         switch block.what {
         case .paragraph(let text):
             Text(text).font(Type.body)
@@ -33,7 +44,7 @@ struct MarkdownView: View {
                 .padding(.top, Space.xxs)
                 .accessibilityAddTraits(.isHeader)
         case .code(let code):
-            CodeBlock(code: code, whole: whole)
+            CodeBlock(code: code, whole: whole, ground: ground)
         case .item(let marker, let depth, let text):
             HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
                 Group {
@@ -63,7 +74,7 @@ struct MarkdownView: View {
         case .rule:
             Rectangle().fill(Color.line).frame(height: 0.66).padding(.vertical, Space.xxs)
         case .table(let rows):
-            TableBlock(rows: rows, whole: whole)
+            TableBlock(rows: rows, whole: whole, ground: ground, ink: quiet ? .inkSecond : .ink)
         }
     }
 }
@@ -88,6 +99,7 @@ private struct Sideways<Content: View>: View {
 private struct CodeBlock: View {
     let code: String
     let whole: Bool
+    let ground: Color
 
     var body: some View {
         Sideways(wraps: whole) {
@@ -98,7 +110,7 @@ private struct CodeBlock: View {
                 .padding(Space.s)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.fill, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
+        .background(ground, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
         .contextMenu {
             Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = code }
         }
@@ -108,6 +120,8 @@ private struct CodeBlock: View {
 private struct TableBlock: View {
     let rows: [[AttributedString]]
     let whole: Bool
+    let ground: Color
+    let ink: Color
     @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
@@ -115,7 +129,7 @@ private struct TableBlock: View {
             // Columns that share the width of a phone would break every word of very large text.
             if whole, type.isAccessibilitySize, rows.count > 1 { list } else { grid }
         }
-        .background(Color.fill, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
+        .background(ground, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
     }
 
     /// Row by row, each value under the name of its column.
@@ -128,7 +142,7 @@ private struct TableBlock: View {
                             Text(rows[0][column]).font(Type.noteStrong).foregroundStyle(.inkSecond)
                         }
                         if rows[row].indices.contains(column) {
-                            Text(rows[row][column]).font(Type.note).foregroundStyle(.ink)
+                            Text(rows[row][column]).font(Type.note).foregroundStyle(ink)
                         }
                     }
                 }
@@ -147,7 +161,7 @@ private struct TableBlock: View {
                         ForEach(rows[row].indices, id: \.self) { column in
                             Text(rows[row][column])
                                 .font(row == 0 ? Type.noteStrong : Type.note)
-                                .foregroundStyle(row == 0 ? Color.inkSecond : Color.ink)
+                                .foregroundStyle(row == 0 ? Color.inkSecond : ink)
                         }
                     }
                     if row == 0 {
@@ -204,7 +218,7 @@ enum Markdown {
         var what: What
     }
 
-    static func blocks(_ source: String) -> [Block] {
+    static func blocks(_ source: String, codeOn ground: Color) -> [Block] {
         let options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)
         guard var parsed = try? AttributedString(markdown: source, options: options) else {
@@ -212,7 +226,7 @@ enum Markdown {
         }
         for run in parsed.runs where run.inlinePresentationIntent?.contains(.code) == true {
             parsed[run.range].font = Type.monoNote
-            parsed[run.range].backgroundColor = Color.fill
+            parsed[run.range].backgroundColor = ground
             parsed[run.range].languageIdentifier = Type.unhyphenated
         }
 

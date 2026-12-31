@@ -1189,6 +1189,103 @@ class Screens: XCTestCase {
         shot("44-line-breaks")
     }
 
+    /// What agents say to each other is wrapped and read from its top, and all of it is there.
+    func testWordsOfAgents() {
+        open("agents")
+        notNow()
+        tap("session-claude")
+        let words = { [app] (part: String) in
+            app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch
+        }
+        button("Message to reviewer: The branch is ready")
+        let first = words("is ready for you. Please read")
+        XCTAssertTrue(first.waitForExistence(timeout: 6), "the message didn't open")
+        XCTAssertLessThanOrEqual(first.frame.maxX, app.frame.maxX, "a paragraph runs out of the screen")
+        XCTAssertGreaterThan(first.frame.height, 50, "a paragraph stands on one line")
+        shot("44-message-to-agent")
+        button("Message to reviewer: The branch is ready")
+        XCTAssertTrue(first.waitForNonExistence(timeout: 6))
+
+        let report = app.buttons["Subagent finished: Check the page of orders"].firstMatch
+        let stood = report.frame.minY
+        button("Subagent finished: Check the page of orders")
+        XCTAssertTrue(words("The page of orders is safe, but").waitForExistence(timeout: 6), "the report didn't open")
+        XCTAssertLessThanOrEqual(report.frame.minY, stood + 1, "the row went down")
+        XCTAssertTrue(words("The page of orders is safe, but").isHittable, "the report isn't at its top")
+        shot("44-report")
+        let all = app.buttons["Show all"].firstMatch
+        roll(to: all)
+        // It goes on where its start ends, and the page stays where it is.
+        let last = words("Order 8")
+        let place = last.frame.minY
+        all.tap()
+        XCTAssertTrue(words("Order 9").waitForExistence(timeout: 6), "it doesn't go on")
+        shot("44-report-goes-on")
+        XCTAssertEqual(last.frame.minY, place, accuracy: 1, "the page jumped")
+        let end = words("That is all that I found.")
+        roll(to: end)
+        XCTAssertTrue(end.isHittable, "the end of the report isn't there")
+        shot("44-report-end")
+    }
+
+    /// One that would hold up the app has its first part in the conversation, and all of it on a page of its own.
+    func testLongWordsOfAgents() {
+        open("agents", extra: ["-orders", "300"])
+        notNow()
+        let (all, close) = openLongReport()
+        XCTAssertTrue(app.staticTexts["The page of orders is safe, but two of its calls are slow."].firstMatch.isHittable)
+        shot("44-long-page")
+        let end = app.staticTexts["That is all that I found."].firstMatch
+        for _ in 0..<80 where !(end.exists && end.isHittable) { app.swipeUp(velocity: .fast) }
+        XCTAssertTrue(end.isHittable, "the end of the report isn't there")
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 6))
+        XCTAssertTrue(all.isHittable, "the conversation moved meanwhile")
+    }
+
+    /// Until it stands above the question that covers the end of the page: iOS says of what lies under that, too,
+    /// that it can be tapped.
+    private func roll(to element: XCUIElement) {
+        let card = app.descendants(matching: .any).matching(identifier: "ask-card").firstMatch
+        for _ in 0..<40 {
+            if inReach(element), !card.exists || element.frame.maxY < card.frame.minY { return }
+            app.swipeUp(velocity: element.exists ? .default : .fast)
+        }
+    }
+
+    /// To the page of its own that a very long report has: the button that led there, and the one that closes it.
+    private func openLongReport() -> (all: XCUIElement, close: XCUIElement) {
+        tap("session-claude")
+        button("Subagent finished: Check the page of orders")
+        let all = app.buttons["Show all"].firstMatch
+        roll(to: all)
+        all.tap()
+        XCTAssertTrue(app.staticTexts["Order 9"].waitForExistence(timeout: 6), "it doesn't go on")
+        roll(to: all)
+        shot("44-long-first")
+        XCTAssertFalse(app.staticTexts["Order 300"].exists, "all of it is drawn at once")
+        all.tap()
+        let close = app.buttons["Close"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 6), "no page of its own")
+        return (all, close)
+    }
+
+    /// A session asks while somebody has left the app with a very long report open. Its notification closes the report.
+    func testATappedNotificationClosesALongReport() {
+        open("asks-over", extra: ["-tapped-outside", "-orders", "300"])
+        let close = openLongReport().close
+        XCUIDevice.shared.press(.home)
+        // The question comes 20 seconds after the session was opened.
+        Thread.sleep(forTimeInterval: 20)
+        app.activate()
+        let allow = app.descendants(matching: .any).matching(identifier: "allow").firstMatch
+        XCTAssertTrue(allow.waitForExistence(timeout: 10), "the question never came")
+        XCTAssertTrue(close.waitForNonExistence(timeout: 6), "the report still lies over it")
+        shot("17-tapped-over-report")
+        tap("allow")
+        XCTAssertTrue(allow.waitForNonExistence(timeout: 6), "Allow did nothing")
+    }
+
     /// A list of tasks has boxes, and a screen reader says what they mean.
     func testListOfTasks() {
         open("lines")

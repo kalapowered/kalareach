@@ -105,7 +105,11 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
     }
 
     private fun itemsOf(machine: String, session: String) = items.getOrPut("$machine/$session") {
-        (FakeData.items(session) + if (scenario == "held" && session == "codex") FakeData.held() else emptyList()).toMutableList()
+        when {
+            scenario == "agents" && session == "claude" -> FakeData.agents()
+            scenario == "held" && session == "codex" -> FakeData.items(session) + FakeData.held()
+            else -> FakeData.items(session)
+        }.toMutableList()
     }
 
     // As the computer does: what became of a held message comes back as items.
@@ -130,6 +134,20 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
             for (listener in conversations["$machine/$session"].orEmpty()) listener.items(listOf(item), false, false)
         }
     }
+
+    /** For a test: a row says something else from now on. */
+    fun says(session: String, id: String, what: What) {
+        val list = itemsOf("studio", session)
+        val at = list.indexOfFirst { it.id == id }
+        list[at] = list[at].copy(what = what, rev = list[at].rev + 1u)
+        later { for (listener in conversations["studio/$session"].orEmpty()) listener.items(listOf(list[at]), false, false) }
+    }
+
+    /** For a test: the whole of an output comes only once this is complete. */
+    var outputs = CompletableDeferred(Unit)
+
+    /** What an agent reported, whole. */
+    var report = FakeData.report()
 
     /** Whether the app has its connections up. */
     @Volatile
@@ -310,6 +328,8 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
             override suspend fun older() {}
             override suspend fun output(item: String): String {
                 delay(300)
+                outputs.await()
+                if (scenario == "agents" && item == "item-4") return report
                 return (1..120).joinToString("\n") { "   Compiling crate-$it v0.1.0" }
             }
             override fun retry(sending: String, front: ULong) {

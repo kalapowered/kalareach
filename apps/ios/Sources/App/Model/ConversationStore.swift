@@ -48,6 +48,9 @@ final class ConversationStore {
     var answeringHeld: Set<String> = []
     /// Words typed while a command ran, which may have asked for a password: they aren't shown.
     private(set) var concealed: Set<String> = []
+    /// All that agents said in long rows that were opened to their end, by the item, with the state
+    /// of it that this is of.
+    var said: [String: (rev: UInt64, all: String)] = [:]
     /// The number of what was in front when this draft was begun, for as long as there is a draft.
     @ObservationIgnored private var begunOver: UInt64?
     /// The app that this draft was begun for while it wasn't in front yet.

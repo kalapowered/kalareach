@@ -75,6 +75,11 @@ pub enum What {
         #[serde(default)]
         #[cfg_attr(feature = "uniffi", uniffi(default = ""))]
         icon: String,
+        /// The output is words to read, in Markdown, such as what one agent said to another. No
+        /// program printed it. It has their start then, and not their end.
+        #[serde(default)]
+        #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+        words: bool,
     },
     Edited {
         file: FileRef,

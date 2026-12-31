@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -29,7 +31,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,6 +61,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.times
 import kotlin.math.ceil
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.commonmark.ext.gfm.strikethrough.Strikethrough
 import org.commonmark.ext.gfm.strikethrough.StrikethroughExtension
 import org.commonmark.ext.gfm.tables.TableBlock
@@ -161,24 +169,50 @@ private fun Node.source(text: String): String? {
     return text.substring(first.inputIndex, last.inputIndex + last.length)
 }
 
-/** With [whole], code and tables wrap: what is there to be allowed must not run out of view at the side. */
+/** The blocks of a text, and where its links lead. */
+private fun read(text: String): Pair<List<Node>, List<Pair<String, String>>> {
+    val document = parser.parse(text)
+    // Where a link leads can stand further down than the link.
+    val leads = document.leads().toList()
+    // Each on its own: one that is kept would keep the whole text that it was read with.
+    return document.children().toList().onEach { it.unlink() } to leads
+}
+
+/** Words that weren't said to the person, in a grey box: a shade back, and code and tables stand out of the grey. */
+private val LocalQuiet = staticCompositionLocalOf { false }
+
+/**
+ * With [whole], code and tables wrap: what is there to be allowed must not run out of view at the side.
+ * With [quiet], it is drawn as in a grey box, for words that weren't said to the person.
+ */
 @Composable
-fun Markdown(text: String, modifier: Modifier = Modifier, whole: Boolean = false, onLink: (String) -> Unit) {
-    val (blocks, leads) = remember(text) {
-        val document = parser.parse(text)
-        // Where a link leads can stand further down than the link.
-        val leads = document.leads().toList()
-        // Each on its own: one that is kept would keep the whole text that it was read with.
-        document.children().toList().onEach { it.unlink() } to leads
-    }
-    SelectionContainer {
-        Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-            for (node in blocks) {
-                // An answer grows at its end, many times a second: a block that reads as before stays
-                // the one that is drawn already.
-                Block(remember(node.source(text) ?: node, leads) { node }, whole, onLink)
+fun Markdown(
+    text: String,
+    modifier: Modifier = Modifier,
+    whole: Boolean = false,
+    quiet: Boolean = false,
+    onLink: (String) -> Unit,
+) {
+    val (blocks, leads) = remember(text) { read(text) }
+    CompositionLocalProvider(LocalQuiet provides quiet) {
+        SelectionContainer {
+            Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                for (node in blocks) {
+                    // An answer grows at its end, many times a second: a block that reads as before stays
+                    // the one that is drawn already.
+                    Block(remember(node.source(text) ?: node, leads) { node }, whole, onLink)
+                }
             }
         }
+    }
+}
+
+/** Markdown of any length, which scrolls by itself. Only what is seen is drawn: some hundred blocks at once hold up the app. */
+@Composable
+fun LongMarkdown(text: String, modifier: Modifier = Modifier, onLink: (String) -> Unit) {
+    val blocks by produceState(emptyList<Node>(), text) { value = withContext(Dispatchers.Default) { read(text).first } }
+    LazyColumn(modifier, verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+        items(blocks) { SelectionContainer { Block(it, whole = false, onLink) } }
     }
 }
 
@@ -262,7 +296,7 @@ private fun Table(table: TableBlock, whole: Boolean, onLink: (String) -> Unit) {
     // What moves sideways has room for some 25 letters of code at any text size.
     val most = if (whole) 200.dp else with(LocalDensity.current) { Type.secondary.fontSize.toDp() } * 13.5f
     val words = widestWords(rows.map { it.second }, most)
-    val shape = Modifier.clip(RoundedCornerShape(Radius.small)).background(p.fill)
+    val shape = Modifier.clip(RoundedCornerShape(Radius.small)).background(if (LocalQuiet.current) p.ground else p.fill)
     if (whole) {
         BoxWithConstraints {
             // Somewhat smaller letters, if that keeps every word in one piece.
@@ -327,8 +361,11 @@ private fun code(style: TextStyle) = SpanStyle(fontFamily = Mono, fontSize = sty
 private fun Inline(node: Node, style: TextStyle, onLink: (String) -> Unit) {
     val p = kala
     val link = TextLinkStyles(SpanStyle(color = p.sageText, textDecoration = TextDecoration.Underline))
-    val text = buildAnnotatedString { inline(node, link, code(style).copy(background = p.fill), onLink) }
-    Text(text, style = style, color = p.ink)
+    val quiet = LocalQuiet.current
+    val text = buildAnnotatedString {
+        inline(node, link, code(style).copy(background = if (quiet) p.ground else p.fill), onLink)
+    }
+    Text(text, style = style, color = if (quiet) p.inkSecond else p.ink)
 }
 
 /** A web address written out, or one on the machine itself without the http. */

@@ -21,8 +21,11 @@ import androidx.compose.ui.layout.layout
 /** How high a text is, and at what width and size of letters. */
 private data class Shape(val height: Int, val width: Int, val letters: Float)
 
-/** For a row of the conversation to call before it opens or closes by a tap, so that it stays under the finger. */
-val LocalUnfolds = staticCompositionLocalOf<() -> Unit> { {} }
+/**
+ * For a row of the conversation to call before it opens or closes by a tap, so that it stays under the finger.
+ * With true, what is open goes on at its end, and nothing above that moves.
+ */
+val LocalUnfolds = staticCompositionLocalOf<(Boolean) -> Unit> { {} }
 
 /**
  * For a row that grows, the item [id] in a [list] that is laid out from its end, where each new line
@@ -30,13 +33,14 @@ val LocalUnfolds = staticCompositionLocalOf<() -> Unit> { {} }
  * going that much further from its end, so that what they read stays where it is, also under a finger
  * that scrolls. This is so for a text that is being [written], and once a row was [tapped], for that
  * row and all below it. What the tapped row opens is brought into view, until the row stands at the
- * top: so it goes up as far as that needs. The [newest] row keeps the end in view with it.
+ * top: so it goes up as far as that needs. The [newest] row keeps the end in view with it. One that
+ * only [goesOn] stays where it is.
  * [following]: the end is in view and is to stay so.
  */
 @Composable
 fun Modifier.steady(
     list: LazyListState, id: String, following: Boolean, written: Boolean, newest: Boolean = false,
-    tapped: () -> String? = { null },
+    goesOn: () -> Boolean = { false }, tapped: () -> String? = { null },
 ): Modifier {
     // As it is, and as the list has it.
     var shape by remember { mutableStateOf<Shape?>(null) }
@@ -59,7 +63,7 @@ fun Modifier.steady(
             val atItsEnd = now.width == was.width && now.letters == was.letters
             val below = (-at.offset).coerceAtLeast(0).toFloat()
             var grown = (now.height - was.height) * if (atItsEnd) 1f else below / was.height
-            if (open == at && atItsEnd && grown > 0) {
+            if (open == at && atItsEnd && grown > 0 && !goesOn()) {
                 val top = list.layoutInfo.viewportEndOffset - list.layoutInfo.afterContentPadding
                 // Its lower end comes to the end of the view, unless its first line would leave the view for it.
                 val needs = maxOf(if (last) 0 else at.offset, at.offset + now.height - top).toFloat()

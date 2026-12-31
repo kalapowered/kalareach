@@ -32,7 +32,9 @@ struct ItemView: View {
             MarkdownView(text: text, writing: writing).linksStart(in: item.from)
         case .thought(let text):
             ThoughtLine(text: text)
-        case .ran(let title, let detail, let state, let output, let more, let exit, let took, let folder, let icon):
+        case .ran(
+            let title, let detail, let state, let output, let more, let exit, let took, let folder, let icon, let words
+        ):
             if item.isCommand(in: session) {
                 CommandBlockItem(
                     title: title, state: state, output: output, more: more, exit: exit, took: took,
@@ -40,8 +42,9 @@ struct ItemView: View {
             } else {
                 ToolLine(
                     title: title, detail: detail, state: state, asked: asked, output: output, more: more,
-                    took: took, folder: folder.map { Words.folder($0, home: home) }, icon: icon, item: item.id,
-                    store: store)
+                    took: took, folder: folder.map { Words.folder($0, home: home) }, icon: icon, reads: words,
+                    item: item.id, rev: item.rev, store: store)
+                    .linksStart(in: item.from)
             }
         case .edited(let file, let created, let added, let removed, let diff):
             EditedLine(
@@ -79,14 +82,14 @@ extension Item {
     }
 
     var isOpenRun: Bool {
-        if case .ran(_, _, .open, _, _, _, _, _, _) = what { true } else { false }
+        if case .ran(_, _, .open, _, _, _, _, _, _, _) = what { true } else { false }
     }
 
     /// A command of the shell's own. What an agent did here says more, a picture or what it was about,
     /// and keeps its look in the shell once the agent has ended.
     func isCommand(in session: Session?) -> Bool {
-        guard case .ran(_, let detail, _, _, _, _, _, _, let icon) = what else { return false }
-        return session?.kind == .shell && detail.isEmpty && icon.isEmpty
+        guard case .ran(_, let detail, _, _, _, _, _, _, let icon, let words) = what else { return false }
+        return session?.kind == .shell && detail.isEmpty && icon.isEmpty && !words
     }
 
     var isRun: Bool {
@@ -349,12 +352,18 @@ private struct ToolLine: View {
     /// Only where it isn't the one that the agent works in.
     let folder: String?
     let icon: String
+    /// The output is words, such as an agent's report, and no program printed it.
+    let reads: Bool
     let item: String
+    let rev: UInt64
     let store: ConversationStore
 
     @State private var open = false
     @Environment(\.scrollHand) private var hand
     @State private var full = false
+    /// Tapped in the sheet, to open after it.
+    @State private var link: URL?
+    @Environment(\.openURL) private var openLink
     @Environment(\.accessibilityReduceMotion) private var reduce
     @Environment(\.dynamicTypeSize) private var type
 
@@ -398,7 +407,7 @@ private struct ToolLine: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(PressStyle(scale: 0.99))
-            .accessibilityHint(hasMore ? (open ? "Hides the output" : "Shows the output") : "")
+            .accessibilityHint(!hasMore ? "" : (open ? "Hides " : "Shows ") + (reads ? "the text" : "the output"))
 
             if open {
                 VStack(alignment: .leading, spacing: Space.xs) {
@@ -408,10 +417,12 @@ private struct ToolLine: View {
                     if !detail.isEmpty {
                         Text(detail).font(Type.monoSmall).codeSize().foregroundStyle(.inkSecond).textSelection(.enabled)
                     }
-                    if !output.isEmpty {
+                    if reads {
+                        SaidByAgent(start: output, more: more, item: item, rev: rev, store: store) { full = true }.id(rev)
+                    } else if !output.isEmpty {
                         OutputText(output: output)
                     }
-                    if more {
+                    if more, !reads {
                         Button("Show all output") { full = true }
                             .font(Type.noteStrong)
                             .foregroundStyle(.sageText)
@@ -428,8 +439,18 @@ private struct ToolLine: View {
             }
         }
         .modifier(OpensInPlace(open: open))
-        .sheet(isPresented: $full) { OutputSheet(title: title, item: item, store: store) }
-        .holdsBackSheet(full) { full = false }
+        .sheet(isPresented: $full) {
+            if let link { openLink(link) }
+            link = nil
+        } content: {
+            if reads {
+                WordsSheet(title: title, words: store.said[item]?.all ?? output, link: $link)
+            } else {
+                OutputSheet(title: title, item: item, store: store)
+            }
+        }
+        // A link that was tapped in it just before doesn't open any more.
+        .holdsBackSheet(full) { (full, link) = (false, nil) }
     }
 
     /// The command of a step whose title says what it is for, as its first line.
@@ -624,6 +645,74 @@ private struct CommandBlockItem: View {
     }
 }
 
+/// What one agent said to another: as an answer, a shade back. A long one goes on where its start ends, and one that
+/// would hold up the app has a page of its own for the rest.
+private struct SaidByAgent: View {
+    /// More than reports usually have, and drawn in one go.
+    private static let most = 16_000
+
+    let start: String
+    let more: Bool
+    let item: String
+    let rev: UInt64
+    let store: ConversationStore
+    let openAll: () -> Void
+
+    @State private var asks = false
+    @State private var failure: String?
+    @Environment(\.scrollHand) private var hand
+
+    /// The same row can say something else later: first what an agent was told, then its report.
+    private var all: String? {
+        guard more, let said = store.said[item], said.rev == rev else { return nil }
+        return said.all
+    }
+
+    /// Up to the end of a line, unless all of it stands here.
+    private func first(of all: String) -> String? {
+        guard all.utf8.count > Self.most else { return nil }
+        let first = all.prefix(Self.most)
+        guard first.endIndex < all.endIndex else { return nil }
+        return String(first[..<(first.lastIndex(of: "\n") ?? first.endIndex)])
+    }
+
+    var body: some View {
+        let first = all.flatMap(first(of:))
+        VStack(alignment: .leading, spacing: Space.xs) {
+            MarkdownView(text: first ?? all ?? start, quiet: true)
+            if first != nil { showAll(openAll) }
+            if more, all == nil {
+                if let failure { Text(failure).font(Type.note).foregroundStyle(.danger) }
+                if asks {
+                    QuietLine(text: "Getting the rest", busy: true)
+                } else {
+                    showAll { asks = true }
+                }
+            }
+        }
+        .task(id: asks) {
+            guard asks else { return }
+            failure = nil
+            do {
+                let words = try await store.output(of: item)
+                guard !Task.isCancelled else { return }
+                hand?.opens()
+                if !words.isEmpty { store.said[item] = (rev, words) }
+            } catch {
+                failure = Trouble.words(error)
+            }
+            asks = false
+        }
+    }
+
+    private func showAll(_ action: @escaping () -> Void) -> some View {
+        Button("Show all", action: action)
+            .font(Type.noteStrong)
+            .foregroundStyle(.sageText)
+            .buttonStyle(PressStyle())
+    }
+}
+
 /// Output as it was printed: monospace, colours kept, scrolling sideways instead of wrapping.
 struct OutputText: View {
     let output: String
@@ -649,47 +738,29 @@ private struct OutputSheet: View {
     let item: String
     let store: ConversationStore
 
-    @Environment(\.dismiss) private var dismiss
     @State private var lines: [String]?
     @State private var failure: String?
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if let lines {
-                    ScrollView([.vertical]) {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                                Text(Ansi.attributed(line.isEmpty ? " " : line))
-                                    .font(Type.monoSmall)
-                                    .textSelection(.enabled)
-                            }
+        TextSheet(title: title, copied: lines.map { lines in { lines.map(Ansi.plain).joined(separator: "\n") } }) {
+            if let lines {
+                ScrollView([.vertical]) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                            Text(Ansi.attributed(line.isEmpty ? " " : line))
+                                .font(Type.monoSmall)
+                                .textSelection(.enabled)
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(Space.m)
-                        .codeSize()
                     }
-                    .defaultScrollAnchor(.bottom)
-                } else if let failure {
-                    Text(failure).font(Type.second).foregroundStyle(.inkSecond).padding(Space.xl)
-                } else {
-                    QuietLine(text: "Getting the output", busy: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(Space.m)
+                    .codeSize()
                 }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.ground)
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close", systemImage: "xmark") { dismiss() }
-                }
-                ToolbarItem {
-                    Button("Copy", systemImage: "doc.on.doc") {
-                        UIPasteboard.general.string = (lines ?? []).map(Ansi.plain).joined(separator: "\n")
-                    }
-                    .disabled(lines == nil)
-                }
+                .defaultScrollAnchor(.bottom)
+            } else if let failure {
+                Text(failure).font(Type.second).foregroundStyle(.inkSecond).padding(Space.xl)
+            } else {
+                QuietLine(text: "Getting the output", busy: true)
             }
         }
         .task {

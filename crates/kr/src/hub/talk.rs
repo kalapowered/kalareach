@@ -634,6 +634,12 @@ fn older_elsewhere() -> What {
 /// Cuts what is long in an item that is old, and says by how many bytes that made it smaller.
 fn shorten(what: &mut What) -> usize {
     match what {
+        What::Ran { output, detail, more, words: true, .. } => {
+            let cut = keep_start(output);
+            // The plugin has all of them.
+            *more |= cut > 0;
+            cut + keep_start(detail)
+        }
         What::Ran { output, detail, .. } => keep_end(output) + keep_start(detail),
         What::Asked { detail, .. } => keep_start(detail),
         // Half a diff would pass for the whole change.
@@ -952,6 +958,33 @@ mod tests {
         // Only empty lines after it: not the whole of the long one for those.
         let blank = format!("{}\n\n", "x".repeat(1200));
         assert_eq!(cut(&blank).0, format!("…\n{}\n\n", "x".repeat(494)));
+    }
+
+    #[test]
+    fn old_words_keep_their_start_and_can_be_asked_for() {
+        let ran = |output: &str, words| What::Ran {
+            title: "Subagent finished: Read the shop".into(),
+            detail: String::new(),
+            state: kr_wire::RunState::Good,
+            output: output.into(),
+            more: false,
+            exit: None,
+            took: None,
+            folder: None,
+            icon: String::new(),
+            words,
+        };
+        let old = |mut what: What| {
+            shorten(&mut what);
+            let What::Ran { output, more, .. } = what else { panic!() };
+            (output, more)
+        };
+        let report = format!("All is well.\n\n{}\n\nThe end.", "Read. ".repeat(400));
+        let (output, more) = old(ran(&report, true));
+        assert!(output.starts_with("All is well.") && output.ends_with(MARK) && more, "{output}");
+        assert_eq!(old(ran("All is well.", true)), ("All is well.".to_owned(), false));
+        // What a program printed is read from its end.
+        assert!(old(ran(&report, false)).0.ends_with("The end."));
     }
 
     #[test]

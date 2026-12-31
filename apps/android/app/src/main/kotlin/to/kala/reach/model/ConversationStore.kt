@@ -76,6 +76,8 @@ class ConversationStore(
 
     /** Held messages with a button on its way: neither goes twice, also after the row was scrolled away. */
     val pressing = mutableStateMapOf<String, Boolean>()
+    /** All that agents said in long rows that were opened to their end, by the item, with the state of it that this is of. */
+    val said = mutableStateMapOf<String, Pair<ULong, String>>()
 
     /** Send or Delete on a message that was held. The computer then sends what became of it. */
     fun press(command: String, item: String, failed: (Trouble) -> Unit) {

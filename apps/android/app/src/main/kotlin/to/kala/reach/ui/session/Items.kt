@@ -25,8 +25,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
@@ -46,6 +48,7 @@ import androidx.compose.material.icons.rounded.IndeterminateCheckBox
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -67,12 +70,14 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import to.kala.reach.R
+import to.kala.reach.design.KalaSheet
 import to.kala.reach.design.Radius
 import to.kala.reach.design.Signal
 import to.kala.reach.design.SignalMark
@@ -110,6 +115,9 @@ import androidx.compose.ui.unit.Dp
 
 /** Lines of output shown before "show all". */
 private const val SHORT = 12
+
+/** Letters of a report that stand in the conversation: more than most have, and drawn in one go. */
+private const val DRAWN_AT_ONCE = 16_000
 
 /** How the question about a run stands, said on the run's own row. */
 sealed interface RunAsk {
@@ -211,11 +219,11 @@ fun ItemView(
             is What.Ran -> {
                 val folder = what.folder
                 // The steps of an agent that has ended stand in the shell's conversation as they were.
-                val command = shell && what.icon.isEmpty() && what.detail.isEmpty()
+                val command = shell && what.icon.isEmpty() && what.detail.isEmpty() && !what.words
                 Column {
                     if (command && folder != null && before != null && folder != before) FolderDivider(Words.folder(folder, home))
                     if (command) Command(model, store, item, what, asked)
-                    else Tool(store, item, what, folder?.let { Words.folder(it, home) }, asked)
+                    else Tool(store, item, what, folder?.let { Words.folder(it, home) }, asked, open)
                     Instead(asked)
                 }
             }
@@ -451,7 +459,7 @@ private fun Folded(title: String, content: @Composable () -> Unit) {
     val unfolds = LocalUnfolds.current
     Column(Modifier.animateContentSize()) {
         Row(
-            Modifier.clickable { unfolds(); open = !open }.heightIn(min = TouchTarget).fillMaxWidth(),
+            Modifier.clickable { unfolds(false); open = !open }.heightIn(min = TouchTarget).fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(title, style = Type.secondary, color = kala.inkThird)
@@ -493,7 +501,7 @@ private fun ToolRow(
         Row(
             Modifier
                 .fillMaxWidth()
-                .then(if (opens) Modifier.clickable(role = Role.Button) { unfolds(); open = !open } else Modifier)
+                .then(if (opens) Modifier.clickable(role = Role.Button) { unfolds(false); open = !open } else Modifier)
                 // Lower than a finger: what is tapped reaches past the row, and the rows of one turn
                 // stand as close as its text does.
                 .heightIn(min = 32.dp),
@@ -584,7 +592,9 @@ private fun RunMark(state: RunState, exit: Int?, took: ULong?) {
 }
 
 @Composable
-private fun Tool(store: ConversationStore, item: Item, ran: What.Ran, folder: String?, asked: RunAsk?) {
+private fun Tool(
+    store: ConversationStore, item: Item, ran: What.Ran, folder: String?, asked: RunAsk?, onLink: (String) -> Unit,
+) {
     val prints = ran.output.isNotBlank() || ran.more
     val running = ran.state == RunState.RUNNING && asked == null
     // A tick beside "Denied" or "Failed" would say both, and a step whose end nobody knows gets none.
@@ -604,7 +614,8 @@ private fun Tool(store: ConversationStore, item: Item, ran: What.Ran, folder: St
                 Column {
                     // Only a command that ran elsewhere than the agent says where.
                     folder?.let { Text(stringResource(R.string.in_folder, it), style = Type.footnote, color = kala.inkThird) }
-                    if (prints) Output(store, item.id, item.rev, ran.output, ran.more)
+                    if (prints && ran.words) SaidByAgent(store, item, ran, onLink)
+                    else if (prints) Output(store, item.id, item.rev, ran.output, ran.more)
                 }
             }
         },
@@ -639,6 +650,70 @@ private fun Command(model: AppModel, store: ConversationStore, item: Item, ran: 
             )
             if (ran.output.isNotBlank() || ran.more) Output(store, item.id, item.rev, ran.output, ran.more)
         }
+    }
+}
+
+/** What one agent said to another: as an answer, a shade back. A long one goes on where its start ends. */
+@Composable
+private fun SaidByAgent(store: ConversationStore, row: Item, ran: What.Ran, onLink: (String) -> Unit) {
+    val (item, rev) = row.id to row.rev
+    // The same row can say something else later: first what an agent was told, then its report.
+    val all = store.said[item]?.takeIf { ran.more && it.first == rev }?.second
+    val first = remember(all) { all?.takeIf { it.length > DRAWN_AT_ONCE }?.take(DRAWN_AT_ONCE)?.substringBeforeLast('\n') }
+    var whole by rememberSaveable(item) { mutableStateOf(false) }
+    // Still so for a row that was out of view meanwhile.
+    var asks by rememberSaveable(item, rev.toLong()) { mutableStateOf(false) }
+    var failed by remember(item, rev) { mutableStateOf<String?>(null) }
+    val didntWork = stringResource(R.string.didnt_work)
+    val unfolds = LocalUnfolds.current
+    LaunchedEffect(item, rev, asks) {
+        if (!asks) return@LaunchedEffect
+        failed = null
+        try {
+            val words = store.output(item)
+            // The page may have been moved since the tap.
+            unfolds(true)
+            if (!words.isNullOrEmpty()) store.said[item] = rev to words
+        } catch (e: Trouble) {
+            unfolds(true)
+            failed = troubleWords(e) ?: didntWork
+        }
+        asks = false
+    }
+    Column(Modifier.animateContentSize()) {
+        Markdown(
+            first ?: all ?: ran.output,
+            Modifier
+                .padding(vertical = Space.xxs)
+                .clip(RoundedCornerShape(Radius.small))
+                .background(kala.fill)
+                .padding(Space.s),
+            quiet = true, onLink = onLink,
+        )
+        if (first != null) TextAction(stringResource(R.string.show_all), { whole = true })
+        if (ran.more && all == null) {
+            // As high while it waits, so that nothing moves.
+            TextAction(
+                stringResource(if (asks) R.string.getting_the_rest else R.string.show_all), { unfolds(true); asks = true },
+                color = if (asks) kala.inkThird else kala.sageText, enabled = !asks,
+            )
+        }
+        failed?.let { Text(it, style = Type.footnote, color = kala.danger) }
+    }
+    if (whole) store.said[item]?.let { (_, words) -> WordsSheet(ran.title, words, onLink) { whole = false } }
+}
+
+/** All of a long report, on a page of its own. */
+@Composable
+private fun WordsSheet(title: String, words: String, onLink: (String) -> Unit, onDismiss: () -> Unit) = KalaSheet(
+    onDismiss, Modifier.statusBarsPadding(), rememberModalBottomSheetState(skipPartiallyExpanded = true),
+) {
+    Text(title, Modifier.padding(horizontal = Space.page).semantics { heading() }, style = Type.sheetTitle)
+    LongMarkdown(
+        words, Modifier.weight(1f).padding(horizontal = Space.page).padding(top = Space.m).navigationBarsPadding().testTag("words"),
+    ) {
+        onDismiss()
+        onLink(it)
     }
 }
 
@@ -690,7 +765,7 @@ private fun Output(store: ConversationStore, item: String, rev: ULong, output: S
                 // Only the end is here when there is more, and its count would be wrong.
                 if (folded && !more) pluralStringResource(R.plurals.lines_show_all, lines.size, lines.size)
                 else stringResource(R.string.show_all),
-                { unfolds(); all = true; attempt++ },
+                { unfolds(false); all = true; attempt++ },
             )
         }
         failed?.let { Text(it, style = Type.footnote, color = p.danger) }

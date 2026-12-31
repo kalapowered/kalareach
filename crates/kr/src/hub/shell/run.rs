@@ -277,6 +277,7 @@ impl Command {
                 took: self.took,
                 folder: self.folder.clone(),
                 icon: String::new(),
+                words: false,
             },
             at,
         );

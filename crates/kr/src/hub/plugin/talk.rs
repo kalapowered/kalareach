@@ -37,6 +37,7 @@ pub fn what(what: api::What) -> What {
             took: ran.took,
             folder: ran.folder,
             icon: ran.icon,
+            words: ran.words,
         },
         api::What::Edited { file: of, created, added, removed, diff } => {
             What::Edited { file: file(of), created, added, removed, diff }
