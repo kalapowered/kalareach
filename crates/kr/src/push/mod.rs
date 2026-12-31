@@ -80,6 +80,8 @@ struct Kind {
 const ASK: Kind =
     Kind { loud: true, ttl: DAY, tries: Duration::from_secs(30 * DAY), until_next: false };
 const OVER: Kind = Kind { loud: false, tries: Duration::from_secs(120), ..ASK };
+/// For a turn that somebody has seen. Nothing else says so to a phone that isn't looking.
+const SEEN: Kind = Kind { tries: Duration::from_secs(DAY), ..OVER };
 const WORD: Kind = Kind { tries: Duration::from_secs(600), ..ASK };
 const FINISHED: Kind = Kind { until_next: true, ..WORD };
 const PAIRED: Kind = Kind { ttl: 7 * DAY, tries: Duration::from_secs(3600), ..ASK };
@@ -290,15 +292,24 @@ impl<O: Out> Pusher<O> {
         }
     }
 
-    /// From now on this is what the notification of its name is about.
-    fn begin(&self, turn: &Turn) {
-        self.turns().insert(turn.name.clone(), turn.at);
+    /// From now on this is what the notification of its name is about. False if it is about this turn
+    /// already, or about a later one.
+    fn begin(&self, turn: &Turn) -> bool {
+        {
+            let mut turns = self.turns();
+            if turns.get(&turn.name).is_some_and(|at| *at >= turn.at) {
+                return false;
+            }
+            turns.insert(turn.name.clone(), turn.at);
+        }
         let mut rang = self.rang.lock().unwrap_or_else(PoisonError::into_inner);
         let before = rang.len();
-        rang.retain(|(of, _)| Turn::kept(of).is_none_or(|other| other.name != turn.name));
+        let earlier = |other: Turn| other.name == turn.name && other.at != turn.at;
+        rang.retain(|(of, _)| !Turn::kept(of).is_some_and(earlier));
         if rang.len() != before {
             self.write(&rang);
         }
+        true
     }
 
     fn is_last(&self, turn: &Turn) -> bool {
@@ -418,12 +429,7 @@ impl<O: Out> Pusher<O> {
         let rang = self.rang.lock().unwrap_or_else(PoisonError::into_inner).clone();
         for (ask, phone) in rang {
             if let Some(turn) = Turn::kept(&ask) {
-                if self.hub.session(&turn.session).is_none() {
-                    self.forget(&ask, &phone);
-                // One that ended since the start is looked after already.
-                } else if !self.is_last(&turn) {
-                    self.begin_again(turn);
-                }
+                self.begin_again(turn);
             } else if !open.contains(&ask) {
                 over.entry(phone).or_default().push(ask);
             }
@@ -451,28 +457,29 @@ impl<O: Out> Pusher<O> {
         if self.at_desk(&session.id) {
             sleep(DESK_WAIT).await;
         }
-        if self.in_front(&session.id).await {
-            return;
-        }
         // Its last words may have come only now.
         let last = self.hub.session(&session.id).filter(|now| ended_at(now) == Some(at));
         if let Some(last) = last {
             shown = self.ended(&last, at, failed);
         }
-        if self.superseded(&shown, FINISHED) {
+        self.rings(Arc::new(shown)).await;
+    }
+
+    /// Rings for the end of a turn, and takes that back once somebody has seen the session.
+    async fn rings(self: Arc<Self>, shown: Arc<Note>) {
+        if self.in_front(&shown.session).await || self.superseded(&shown, FINISHED) {
             return;
         }
-        let shown = Arc::new(shown);
+        let phones = self.out.phones().into_iter().filter(|to| to.finished);
+        let told: HashSet<_> = phones.map(|to| to.phone).collect();
         let turn = Turn::of(&shown);
-        self.begin(&turn);
-        let looking = self.hub.lookers(&session.id);
-        let (mut told, mut ringing) = (HashSet::new(), JoinSet::new());
-        for to in self.out.phones() {
-            if to.finished && !looking.contains(&to.phone) {
-                told.insert(to.phone.clone());
-                let name = turn.name.clone();
-                ringing.spawn(self.clone().deliver(to.phone, shown.clone(), name, FINISHED));
-            }
+        if told.is_empty() || !self.begin(&turn) {
+            return;
+        }
+        let mut ringing = JoinSet::new();
+        for phone in &told {
+            let (phone, name) = (phone.clone(), turn.name.clone());
+            ringing.spawn(self.clone().deliver(phone, shown.clone(), name, FINISHED));
         }
         self.until_seen(turn, told, ringing).await;
     }
@@ -495,22 +502,22 @@ impl<O: Out> Pusher<O> {
     }
 
     /// Takes the notification of a turn off the phones that have it, or are about to, once somebody
-    /// has seen the session. A phone that shows the session has done so itself.
+    /// has seen the session or it has ended.
     async fn until_seen(
         self: Arc<Self>,
         turn: Turn,
         mut told: HashSet<String>,
         mut ringing: JoinSet<(String, Done)>,
     ) {
-        let key = turn.key();
-        while !self.hub.met_since(&turn.session, turn.at) {
-            if told.is_empty() || self.hub.has_ended(&turn.session) || !self.is_last(&turn) {
+        while !self.hub.met_since(&turn.session, turn.at) && !self.hub.has_ended(&turn.session) {
+            if told.is_empty() || !self.is_last(&turn) {
                 return;
             }
             tokio::select! {
                 () = sleep(LOOK_AGAIN) => {}
                 Some(Ok((phone, done))) = ringing.join_next() => match done {
-                    Done::Yes => self.remember(&key, phone),
+                    Done::Yes if self.is_last(&turn) => self.remember(&turn.key(), phone),
+                    Done::Yes => {}
                     Done::No => {
                         told.remove(&phone);
                     }
@@ -518,15 +525,22 @@ impl<O: Out> Pusher<O> {
             }
         }
         ringing.shutdown().await;
+        if self.is_last(&turn) {
+            self.take_off(&turn, told);
+        }
+    }
+
+    /// A phone that shows the session has done so itself.
+    fn take_off(self: &Arc<Self>, turn: &Turn, told: HashSet<String>) {
         let looking = self.hub.lookers(&turn.session);
         let quiet = Arc::new(note::gone(&self.hub.machine(), &turn.name, turn.at));
         for phone in told {
             if looking.contains(&phone) {
-                self.forget(&key, &phone);
+                self.forget(&turn.key(), &phone);
                 continue;
             }
-            let (pusher, key, name) = (self.clone(), key.clone(), turn.name.clone());
-            let off = self.clone().deliver(phone, quiet.clone(), name, OVER);
+            let (pusher, key, name) = (self.clone(), turn.key(), turn.name.clone());
+            let off = self.clone().deliver(phone, quiet.clone(), name, SEEN);
             tokio::spawn(async move {
                 let (phone, done) = off.await;
                 if done == Done::Yes {
@@ -538,9 +552,16 @@ impl<O: Out> Pusher<O> {
 
     /// Looks after the notification of a turn that ended before this start.
     fn begin_again(self: &Arc<Self>, turn: Turn) {
-        self.turns().insert(turn.name.clone(), turn.at);
+        // One that ended since then is looked after already.
+        if !self.begin(&turn) {
+            return;
+        }
         let told = self.rung(&turn.key());
-        tokio::spawn(self.clone().until_seen(turn, told, JoinSet::new()));
+        if self.hub.session(&turn.session).is_some() || self.hub.is_silent(&turn.session) {
+            tokio::spawn(self.clone().until_seen(turn, told, JoinSet::new()));
+        } else {
+            self.take_off(&turn, told);
+        }
     }
 
     /// The agent has something to say, whether it goes on or not.
@@ -634,16 +655,21 @@ impl<O: Out> Pusher<O> {
         }
     }
 
-    /// Somebody has seen the finished session, or the agent went on. A question that it asked stays
-    /// open then.
+    /// It is no use any more. Somebody has seen the finished session, or the agent went on: a question
+    /// that it asked stays open then. Or what is to be taken away has made room for a later turn's.
     fn superseded(&self, note: &Note, kind: Kind) -> bool {
         let went_on = || {
             let now = self.hub.session(&note.session);
             !note.asks && now.is_some_and(|session| ended_at(&session) != Some(note.at))
         };
-        note.what == NoteWhat::Finished
-            && (self.hub.has_ended(&note.session)
-                || kind.until_next && (self.hub.met_since(&note.session, note.at) || went_on()))
+        match &note.what {
+            NoteWhat::Finished => {
+                self.hub.has_ended(&note.session)
+                    || kind.until_next && (self.hub.met_since(&note.session, note.at) || went_on())
+            }
+            NoteWhat::Over { ask } => self.turns().get(ask).is_some_and(|at| *at != note.at),
+            _ => false,
+        }
     }
 
     /// Hands one note for one phone to our server, again and again if that fails. `name` is what

@@ -232,7 +232,9 @@ enum PushHooks {
         // A `kr` before 0.1.878 used the ask's own id; drop that once none is in use.
         await Delivered.remove {
             let info = $0.request.content.userInfo
-            return info["outcome"] == nil
+            // A later one of the same name may have come first.
+            let at = (info["at"] as? NSNumber)?.uint64Value ?? 0
+            return info["outcome"] == nil && at <= opened.note.at
                 && ($0.request.identifier == ask || opened.ids.contains($0.request.identifier)
                     || info["ask"] as? String == ask && info["machine"] as? String == machine)
         }

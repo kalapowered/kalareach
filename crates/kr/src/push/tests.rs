@@ -402,6 +402,22 @@ async fn a_phone_whose_link_died_has_seen_nothing() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_question_that_was_seen_takes_no_later_one_with_it() {
+    let mut test = Test::new(&["p1"]).await;
+    typed_ago(&test, Duration::from_secs(600));
+    turn_ends(&test, "May the beta start at noon?").await;
+    let first = test.next().await;
+    std::thread::sleep(Duration::from_millis(5));
+    drop(test.pusher.hub.looking("s1", "p1"));
+    std::thread::sleep(Duration::from_millis(5));
+    // Before anything has noticed the look.
+    turn_ends(&test, "Or shall it start at one?").await;
+    let second = test.next().await;
+    assert_eq!((second.loud, second.id), (true, first.id));
+    test.quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_question_from_before_a_restart_stays_until_somebody_has_seen_it() {
     let record = std::env::temp_dir().join(format!("kr-asked-{}.json", std::process::id()));
     let at = now() - 60_000;
@@ -409,12 +425,15 @@ async fn a_question_from_before_a_restart_stays_until_somebody_has_seen_it() {
     std::fs::write(&record, serde_json::to_vec(&rang).unwrap()).unwrap();
     let mut test = Test::with(&["p1"], Some(record.clone())).await;
     typed_ago(&test, Duration::from_secs(600));
+    // The other session is gone.
+    let push = test.next().await;
+    assert_eq!((push.loud, push.note.what), (false, NoteWhat::Over { ask: "asks-s9".into() }));
     test.quiet().await;
     drop(test.pusher.hub.looking("s1", "p1"));
     let push = test.next().await;
     assert_eq!((push.loud, push.note.what), (false, NoteWhat::Over { ask: "asks-s1".into() }));
     test.quiet().await;
-    // Nothing is left of it, nor of the session that is gone.
+    // Nothing is left of either.
     assert_eq!(std::fs::read(&record).unwrap(), b"[]");
     std::fs::remove_file(record).unwrap();
 }
