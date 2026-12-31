@@ -13,6 +13,7 @@
 //! broke in between.
 
 use super::Link;
+use super::control::OnScreen;
 use super::phones::Caller;
 use super::stream::failure;
 use crate::hold::{Client, From, News, Screen};
@@ -115,7 +116,7 @@ pub async fn run(
     if !link.inner.phones.allows(&caller) {
         return;
     }
-    let _looking = hub.looking(&session, &caller.pairing);
+    let _looking = OnScreen::new(&hub, &session, &caller.pairing, &connection);
     let _ = to.set_priority(1);
     if send(&mut to, &Opened::Terminal { size: pump.size }).await.is_err() {
         return;

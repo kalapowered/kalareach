@@ -433,13 +433,18 @@ pub struct Looking {
     hub: Arc<Hub>,
     session: String,
     phone: String,
+    /// It has shown the session to the end. Of a phone whose link died nobody knows that.
+    pub to_the_end: bool,
 }
 
 impl Drop for Looking {
     fn drop(&mut self) {
-        self.hub.live(&self.session, |live| {
+        self.hub.update(&self.session, |live| {
             if let Some(at) = live.lookers.iter().position(|phone| *phone == self.phone) {
                 live.lookers.remove(at);
+            }
+            if self.to_the_end {
+                live.looked = now();
             }
             live.wake.notify_one();
         });
@@ -606,7 +611,8 @@ impl Hub {
             live.wake.notify_one();
             live.arrived.notify_waiters();
         });
-        Looking { hub: self.clone(), session: session.to_owned(), phone: phone.to_owned() }
+        let (session, phone) = (session.to_owned(), phone.to_owned());
+        Looking { hub: self.clone(), session, phone, to_the_end: true }
     }
 
     /// A `kr open` ends whose window closed some time ago: what has finished since then in the
@@ -630,12 +636,10 @@ impl Hub {
         talk.and_then(|talk| talk.last_wrote()).unwrap_or_default().to_owned()
     }
 
-    /// Whether somebody has seen this session since then, typed in it or written to its agent. A
-    /// phone that has it open shows what comes.
+    /// Whether somebody has seen this session since then, typed in it or written to its agent.
     pub fn met_since(&self, session: &str, at: u64) -> bool {
         self.state().sessions.get(session).is_some_and(|live| {
-            !live.lookers.is_empty()
-                || [live.looked, live.phone_typed, live.desk.typed].iter().any(|when| *when > at)
+            [live.looked, live.phone_typed, live.desk.typed].iter().any(|when| *when > at)
                 || live.talk.said_since(at)
         })
     }

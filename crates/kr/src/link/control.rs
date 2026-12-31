@@ -12,7 +12,7 @@ use super::stream::failure;
 use crate::hub::{Hub, Looking, Now, Times, Who, size, split_asks, split_buttons};
 use crate::plugins::apps;
 use kr_net::iroh::endpoint::{Connection, SendStream};
-use kr_net::{Frames, send};
+use kr_net::{Frames, closed_with, send};
 use kr_wire::{Call, Event, Got, Hello, Item, Removal, Request, Session, What, Why, closed};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -72,8 +72,8 @@ pub async fn run(
     tokio::spawn(write(connection.clone(), to, queue));
     let (follows, commands) = mpsc::channel(16);
     let grows = hello.wire >= kr_wire::MORE;
-    let feed = feed(link.clone(), caller.clone(), grows, out.clone(), rest, changes, commands);
-    tokio::spawn(feed);
+    let phone = Phone { caller: caller.clone(), connection: connection.clone(), grows };
+    tokio::spawn(feed(link.clone(), phone, out.clone(), rest, changes, commands));
     // Nothing may hold up the reading: a request's time counts from when it is read.
     let (typing, typed) = mpsc::unbounded_channel();
     tokio::spawn(in_order(link.clone(), caller.clone(), out.clone(), typed));
@@ -308,17 +308,52 @@ async fn done(link: &Link, caller: &Caller, key: Option<String>, times: Times, c
     }
 }
 
+/// A session on a phone's screen, for as long as this is alive.
+pub(super) struct OnScreen {
+    looking: Looking,
+    connection: Connection,
+}
+
+impl OnScreen {
+    pub(super) fn new(hub: &Arc<Hub>, session: &str, phone: &str, on: &Connection) -> OnScreen {
+        OnScreen { looking: hub.looking(session, phone), connection: on.clone() }
+    }
+}
+
+impl Drop for OnScreen {
+    fn drop(&mut self) {
+        // A phone that goes to another session is still there, and one that is left says goodbye.
+        self.looking.to_the_end = match self.connection.close_reason() {
+            Some(reason) => closed_with(&reason).is_some(),
+            None => true,
+        };
+    }
+}
+
+/// The phone at the other end.
+struct Phone {
+    caller: Caller,
+    connection: Connection,
+    /// It can take a text piece by piece.
+    grows: bool,
+}
+
+impl Phone {
+    fn shows(&self, hub: &Arc<Hub>, session: &str) -> OnScreen {
+        OnScreen::new(hub, session, &self.caller.pairing, &self.connection)
+    }
+}
+
 /// A conversation that the phone follows.
 struct Followed {
     /// None while the session doesn't answer yet.
-    looking: Option<Looking>,
+    looking: Option<OnScreen>,
     has: Has,
 }
 
 /// The phone looks at the session from now on. Also what it doesn't have yet.
-fn follow(hub: &Arc<Hub>, caller: &Caller, session: &str, has: Has) -> (Followed, Vec<Event>) {
-    let there = hub.session(session).is_some();
-    let looking = there.then(|| hub.looking(session, &caller.pairing));
+fn follow(hub: &Arc<Hub>, phone: &Phone, session: &str, has: Has) -> (Followed, Vec<Event>) {
+    let looking = hub.session(session).is_some().then(|| phone.shows(hub, session));
     // Followed first, then read: what changes in between comes twice, which does no harm, and never
     // not at all.
     let items = hub.items(session, &has.epoch, has.rev);
@@ -387,8 +422,7 @@ fn more(had: &Item, item: &Item) -> Option<(u64, String)> {
 
 async fn feed(
     link: Link,
-    caller: Caller,
-    grows: bool,
+    phone: Phone,
     out: mpsc::Sender<Out>,
     mut events: Vec<Event>,
     mut changes: broadcast::Receiver<Event>,
@@ -403,7 +437,7 @@ async fn feed(
                 _ => None,
             };
             let event = match held {
-                Some(held) => held.has.next(event, grows),
+                Some(held) => held.has.next(event, phone.grows),
                 None => Some(event),
             };
             let Some(event) = event else { continue };
@@ -426,7 +460,7 @@ async fn feed(
                         vec![Event::Reply { id, got: Got::No { failure } }]
                     } else {
                         let has = Has { epoch, rev: after, writing: None };
-                        let (follows, now) = follow(&hub, &caller, &session, has);
+                        let (follows, now) = follow(&hub, &phone, &session, has);
                         followed.insert(session, follows);
                         [vec![Event::Reply { id, got: Got::Done }], now].concat()
                     }
@@ -441,7 +475,7 @@ async fn feed(
                 {
                     let held = followed.remove(&id);
                     let has = held.map(|held| held.has).unwrap_or_default();
-                    let (follows, now) = follow(&hub, &caller, &id, has);
+                    let (follows, now) = follow(&hub, &phone, &id, has);
                     let session = hub.session(&id).map(|session| Event::Session { session });
                     followed.insert(id, follows);
                     session.into_iter().chain(now).collect()
@@ -472,13 +506,13 @@ async fn feed(
                     // That a session answers now may be among them.
                     for (session, held) in &mut followed {
                         if held.looking.is_none() && hub.session(session).is_some() {
-                            held.looking = Some(hub.looking(session, &caller.pairing));
+                            held.looking = Some(phone.shows(&hub, session));
                         }
                     }
                     let (now, again) = hub.watch();
                     changes = again;
                     let removals = link.inner.phones.removals();
-                    let (welcome, rest) = welcome(&caller, now, removals);
+                    let (welcome, rest) = welcome(&phone.caller, now, removals);
                     let mut events = vec![welcome];
                     events.extend(rest);
                     for (session, Followed { has, .. }) in &followed {

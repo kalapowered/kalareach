@@ -381,6 +381,27 @@ async fn a_turn_that_ends_in_front_of_somebody_rings_no_phone() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_phone_whose_link_died_has_seen_nothing() {
+    for line in ["May the beta start at noon?", "All files are in their place."] {
+        for died in [true, false] {
+            let mut test = Test::new(&["p1", "p2"]).await;
+            typed_ago(&test, Duration::from_secs(600));
+            let mut looking = test.pusher.hub.looking("s1", "p1");
+            std::thread::sleep(Duration::from_millis(5));
+            turn_ends(&test, line).await;
+            sleep(Duration::from_secs(25)).await;
+            std::thread::sleep(Duration::from_millis(5));
+            looking.to_the_end = !died;
+            drop(looking);
+            if died {
+                assert_ne!(test.next().await.pass, test.next().await.pass);
+            }
+            test.quiet().await;
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_question_from_before_a_restart_stays_until_somebody_has_seen_it() {
     let record = std::env::temp_dir().join(format!("kr-asked-{}.json", std::process::id()));
     let at = now() - 60_000;

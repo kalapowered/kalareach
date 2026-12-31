@@ -50,6 +50,8 @@ const LONG_TURN: Duration = Duration::from_secs(30);
 const BETWEEN: Duration = Duration::from_secs(10);
 /// While an ask is open: who has stopped looking, or has only now given a pass.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
+/// A phone whose link dies without a word seems to look for up to half a minute.
+const SURE: Duration = Duration::from_secs(35);
 /// How many rung phones the record keeps.
 const RANG: usize = 1000;
 /// After a start, what asks a question connects again, and an agent's follower gets ten seconds for
@@ -449,6 +451,9 @@ impl<O: Out> Pusher<O> {
         if self.at_desk(&session.id) {
             sleep(DESK_WAIT).await;
         }
+        if self.in_front(&session.id).await {
+            return;
+        }
         // Its last words may have come only now.
         let last = self.hub.session(&session.id).filter(|now| ended_at(now) == Some(at));
         if let Some(last) = last {
@@ -470,6 +475,18 @@ impl<O: Out> Pusher<O> {
             }
         }
         self.until_seen(turn, told, ringing).await;
+    }
+
+    /// Whether a phone shows the session, and goes on to for long enough to be there for sure.
+    async fn in_front(&self, session: &str) -> bool {
+        let sure = Instant::now() + SURE;
+        while !self.hub.lookers(session).is_empty() {
+            if Instant::now() >= sure {
+                return true;
+            }
+            sleep(LOOK_AGAIN).await;
+        }
+        false
     }
 
     fn ended(&self, session: &Session, at: u64, failed: bool) -> Note {
