@@ -395,7 +395,7 @@ async fn say(cx: Cx, item: String, text: String, done: Done) {
     }
     // An Enter has a look of its own: it sends these words and nothing else.
     let line = format!("> {text}");
-    let there = shows(&cx, &line, 2).await;
+    let there = shows(&cx, &line, 10).await;
     let how = Type { on, only: row(line), ..Type::default() };
     let did = if there && cx.type_if(b"\r", how).await == Typed::Read {
         cx.took(&item);
