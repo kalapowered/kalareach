@@ -42,6 +42,9 @@ class DoorTest {
     @Test
     fun theOpenAppStaysAndShowsTheSession() {
         Prefs(app).askedNotifications = true
+        val recent = app.getSystemService(ActivityManager::class.java)
+        // Android brings back what stood there before the phone was started again.
+        recent.appTasks.forEach { it.finishAndRemoveTask() }
         ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java).putExtra("fake", "held")).use {
             var before: MainActivity? = null
             it.onActivity { open -> before = open }
@@ -49,7 +52,7 @@ class DoorTest {
                 tap(Notifications.open(app, "studio", "claude"))
                 screen.waitUntilAtLeastOneExists(hasTestTag("command-claude/model"), 10_000)
                 it.onActivity { open -> assertSame("the app was made anew", before, open) }
-                val task = app.getSystemService(ActivityManager::class.java).appTasks.single().taskInfo!!
+                val task = recent.appTasks.single().taskInfo!!
                 assertEquals(MainActivity::class.java.name, task.topActivity?.className)
                 assertEquals(1, task.numActivities)
             } finally {
