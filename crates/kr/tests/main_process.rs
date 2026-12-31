@@ -3511,6 +3511,22 @@ fn kr_stop_keeps_it_off_until_kr_start() {
     assert!(said(&home, &["start"]).1.contains("on already"));
 }
 
+/// It doesn't look for updates itself. But an installed copy with the same folder asks whatever runs to
+/// look as soon as newer plugins came.
+#[test]
+fn a_main_process_from_a_build_folder_goes_on_when_it_is_asked_to_look() {
+    let home = Home::new("asked");
+    let mut main = Main::start(&home);
+    let number = main.0.id().to_string();
+    until("others know its number", || {
+        std::fs::read_to_string(home.0.join("run/update.pid")).is_ok_and(|said| said == number)
+    });
+    signal(main.0.id().cast_signed(), libc::SIGHUP);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(main.0.try_wait().unwrap().is_none(), "it ended");
+    assert!(status(&home).is_empty());
+}
+
 /// While KalaReach is off nothing notes who types. So a session that was open then comes back after
 /// a restart of the computer, whether anybody had used it before or not.
 #[test]

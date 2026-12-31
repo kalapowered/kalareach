@@ -28,19 +28,19 @@ const HOLD: Duration = Duration::from_secs(10 * 60);
 /// save what the sessions need, then call [`restart`]. It doesn't return while `waiting` says that
 /// somebody is in the middle of something that a restart would break off.
 pub async fn follow(updating: impl Fn(bool) + Sync, waiting: impl Fn() -> bool + Sync) {
-    // A build from source that was set up comes this way too: uninstalling ends it by its number.
-    // It never looks for updates, because `look` does nothing in such a build.
-    if !versions::running_installed() {
-        // `kr stop` ends one that was never installed too, by its number.
-        let _announced = announce();
-        return std::future::pending().await;
-    }
-    // Before anybody can know the number: an early SIGHUP must not end the process.
+    // Before anybody can know the number: SIGHUP must not end the process.
     #[cfg(unix)]
     let mut asked = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok();
     #[cfg(windows)]
     let mut asked = crate::system::asked("look").ok();
     let _announced = announce();
+    // One that runs from a build folder has nothing to look for. It has a number for `kr stop`, and
+    // an installed copy with the same folder may ask it to look.
+    if !versions::running_installed() {
+        return std::future::pending().await;
+    }
+    // A build from source that was set up goes on from here: uninstalling ends it by its number. It
+    // never looks for updates, because `look` does nothing in such a build.
     let spread = chance() % SPREAD;
     loop {
         if versions::installed().is_some_and(|installed| installed != VERSION) {
