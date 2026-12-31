@@ -48,6 +48,16 @@ async fn words_for_a_program_that_the_desk_has_ended_are_no_command() {
     shell.prompt().await;
     shell.run("echo zero").await;
     *shell.phone.refused.lock().unwrap() = Some(Vec::new());
+    // Whoever ends it on the phone means the prompt with the next line.
+    shell.start_program("cat > notes").await;
+    let front = shell.now().front;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    shell.press("ctrl+d");
+    wait("it has ended", || (shell.now().front != front).then_some(())).await;
+    shell.says_late(front, "echo ne''xt");
+    assert_eq!(shell.done("echo ne''xt").await.output.trim(), "next");
+    shell.over("echo ne''xt").await;
+
     let mut desk = Desk::opens(&machine, &shell.session);
     for next in ["", "sleep 3\r"] {
         shell.start_program("cat > notes").await;
@@ -65,15 +75,6 @@ async fn words_for_a_program_that_the_desk_has_ended_are_no_command() {
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(!machine.home.join("work/late").exists());
     }
-
-    // Whoever ends it on the phone means the prompt with the next line.
-    shell.start_program("cat > notes").await;
-    let front = shell.now().front;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    shell.press("ctrl+d");
-    wait("it has ended", || (shell.now().front != front).then_some(())).await;
-    shell.says_late(front, "echo ne''xt");
-    assert_eq!(shell.done("echo ne''xt").await.output.trim(), "next");
 }
 
 /// It has read one line of a phone, and ends by itself before the next one is there.
