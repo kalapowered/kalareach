@@ -70,7 +70,7 @@ extension AppModel {
             return
         }
         // The offer of notifications comes first: that is how a new computer says it is there.
-        guard !owesOffer, !typing, !asksToShow.contains(where: { !hasCard($0) }) else { return }
+        guard !owesOffer, !typing, openedAsk == nil, !asksToShow.contains(where: { !hasCard($0) }) else { return }
         let new = account.devices.filter {
             !$0.here && ($0.computer || ($0.newer && $0.getsInto.isEmpty)) && !$0.heldBack
                 && !declined.contains($0.id) && !offeredNow.contains($0.id)

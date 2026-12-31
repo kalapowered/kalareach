@@ -803,6 +803,22 @@ class Screens: XCTestCase {
         XCTAssertTrue(app.staticTexts["1 of 2"].exists)
     }
 
+    /// A tapped notification leads to its question, and another session's doesn't come over that. It comes once
+    /// the first is answered, or its page is left.
+    func testNothingRisesOverATappedQuestion() {
+        for way in ["allow", "back"] {
+            open("two-questions", extra: ["-tapped", "claude"])
+            XCTAssertTrue(app.staticTexts["1 of 2"].waitForExistence(timeout: 6), "nothing asks")
+            XCTAssertTrue(exists("session-title", timeout: 10), "it didn't open")
+            XCTAssertFalse(exists("not-now", timeout: 5), "another session's question is over it")
+            XCTAssertTrue(app.staticTexts["npm run migrate -- --env staging"].firstMatch.isHittable, "its card is out of sight")
+            if way == "allow" { shot("17-tapped") }
+            tap(way)
+            XCTAssertTrue(exists("not-now", timeout: 10), "the other question is lost: \(way)")
+            XCTAssertTrue(app.staticTexts["Which branch should the release be cut from?"].exists)
+        }
+    }
+
     /// The sheet waits under a file, and comes once that is closed.
     func testSheetWaitsUnderAFile() {
         open("asks-over")

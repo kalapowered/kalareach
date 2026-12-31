@@ -45,7 +45,18 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
                 kept.answers = Dictionary(uniqueKeysWithValues: kept.answers.map { ("\($0.key)/1767168000000", $0.value) })
                 kept.write()
             }
-            launch = .ready(AppModel(core: fake, keeps: keeps))
+            let model = AppModel(core: fake, keeps: keeps)
+            launch = .ready(model)
+            // As when the notification of what this session asks is tapped.
+            let arguments = ProcessInfo.processInfo.arguments
+            if let i = arguments.firstIndex(of: "-tapped"), i + 1 < arguments.count {
+                Task {
+                    while !model.askUp { try? await Task.sleep(for: .seconds(1)) }
+                    try? await Task.sleep(for: .seconds(4))
+                    guard let open = model.openAsks.first(where: { $0.ref.session == arguments[i + 1] }) else { return }
+                    model.openAsk(open.id, of: open.ref)
+                }
+            }
             return
         }
         #endif
@@ -177,8 +188,11 @@ extension AppDelegate: @preconcurrency UNUserNotificationCenterDelegate {
         guard case .ready(let model) = launch, let machine = info["machine"] as? String else { return }
         if let session = info["session"] as? String, !session.isEmpty {
             let ref = SessionRef(machine: machine, session: session)
-            if let ask = info["ask"] as? String { model.bringBack(OpenAsk.key(machine, ask), of: ref) }
-            model.open(ref)
+            if let ask = info["ask"] as? String {
+                model.openAsk(OpenAsk.key(machine, ask), of: ref)
+            } else {
+                model.open(ref)
+            }
         } else {
             // A new phone: the machine's page lists them.
             model.path = [.machine(machine)]

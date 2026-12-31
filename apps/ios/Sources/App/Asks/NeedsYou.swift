@@ -197,6 +197,10 @@ private struct NeedsYouView: View {
         .onAppear { advance() }
         .onChange(of: model.standingAsks.map(\.id)) { _, _ in check() }
         .onChange(of: model.answering) { _, _ in check() }
+        // The notification of another one was tapped. That comes first, and this one after it.
+        .onChange(of: model.openedAsk) { _, opened in
+            if let opened, opened != shown?.id { advance() }
+        }
         .onChange(of: shown?.id) { _, id in showing(id) }
     }
 

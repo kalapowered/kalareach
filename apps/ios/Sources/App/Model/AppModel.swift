@@ -68,6 +68,8 @@ final class AppModel {
         didSet { if keeps { UserDefaults.standard.set(putOff, forKey: Self.putOffKey) } }
     }
     static let putOffKey = "asks.put-off"
+    /// The ask whose notification was tapped, until its computer says that it doesn't wait any more.
+    private var tapped: (ask: String, ref: SessionRef)?
     /// Asks whose turn didn't come before the sheet went. They come up when the app is opened the next time.
     private var unseen: Set<String> = []
     /// What the person has opened over a screen: a file, a page, a picker. The sheet waits.
@@ -181,6 +183,7 @@ final class AppModel {
                 self?.noteAway()
                 self?.noteResuming()
                 self?.arrived()
+                self?.passTapped()
                 self?.tidy()
             },
             over: { [weak self] machine, ask, over in self?.ended[OpenAsk.key(machine, ask)] = over }))
@@ -258,7 +261,19 @@ final class AppModel {
 
     /// The asks that should come up by themselves.
     var asksToShow: [OpenAsk] {
-        waitingAsks.filter { !putOff.contains($0.id) && !unseen.contains($0.id) }
+        let opened = openedAsk
+        return waitingAsks.filter {
+            !putOff.contains($0.id) && !unseen.contains($0.id)
+                // Its page may still be on the way, and shows it then.
+                && (opened == nil || $0.id == opened && $0.ref == onScreen)
+        }
+    }
+
+    /// The ask whose notification was tapped, while its page is open. No other one comes over it.
+    var openedAsk: String? {
+        guard let tapped, case .session(let last)? = path.last, (shown ?? last) == tapped.ref,
+              card(tapped.ref.machine)?.live == true else { return nil }
+        return tapped.ask
     }
 
     func putOff(_ ask: String) {
@@ -279,6 +294,13 @@ final class AppModel {
     }
     /// The app was opened again.
     func bringBackUnseen() { unseen = [] }
+
+    /// The notification of an ask was tapped.
+    func openAsk(_ ask: String, of ref: SessionRef) {
+        bringBack(ask, of: ref)
+        tapped = (ask, ref)
+        open(ref)
+    }
 
     /// The name of a program that is on its way in a session: started from this phone and not yet in
     /// front, or an agent in front that hasn't said what it can do. One can be so until its question
@@ -305,6 +327,13 @@ final class AppModel {
 
     private func arrived() {
         for (ref, app) in starting where session(ref).map({ inFront(app, $0) }) == true { starting[ref] = nil }
+    }
+
+    /// Once the tapped ask is over, the others may come.
+    private func passTapped() {
+        guard let tapped, card(tapped.ref.machine)?.link.isConnected == true,
+              !openAsks.contains(where: { $0.id == tapped.ask }) else { return }
+        self.tapped = nil
     }
 
     /// When what waits on a machine changes, the notifications that are over go. After a moment:
@@ -396,6 +425,8 @@ final class AppModel {
         // A swipe changes the session shown and leaves the path as it was, so the screen decides.
         // Before the screen is there, as after a restore, the path does.
         if case .session(let last)? = path.last, (shown ?? last) == ref { return }
+        // Until its screen is there, the path says what is shown.
+        shown = nil
         path.append(.session(ref))
     }
 
