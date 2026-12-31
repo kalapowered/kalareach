@@ -42,6 +42,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
@@ -108,6 +109,11 @@ fun Root(model: AppModel) {
         LaunchedEffect(entry) {
             val e = entry
             model.look(if (e?.destination?.route == SESSION) SessionRef(e.arg("machine"), e.arg("session")) else null)
+        }
+        // Back in front with a session already open: what it was notified of meanwhile is seen now.
+        LifecycleStartEffect(model) {
+            model.look(model.onScreen)
+            onStopOrDispose {}
         }
 
         Surface(Modifier.fillMaxSize(), color = kala.ground, contentColor = kala.ink) {
