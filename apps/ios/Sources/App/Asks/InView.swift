@@ -73,14 +73,24 @@ struct InView: UIViewRepresentable {
         }
 
         /// Once what has just changed is laid out, and a field again when all that glides stands still: the card
-        /// and its room change after the keyboard does.
+        /// and its room change after the keyboard does. Not when somebody has begun to scroll meanwhile.
         private func soon() {
             again?.cancel()
             again = Task { [weak self] in
                 self?.bring()
                 guard self?.place == .whole, (try? await Task.sleep(for: .milliseconds(400))) != nil else { return }
-                self?.bring()
+                if self?.scrolled == false { self?.bring() }
             }
+        }
+
+        /// Under a finger, or still on its way from one.
+        private var scrolled: Bool {
+            var above = superview
+            while let view = above {
+                if let scroll = view as? UIScrollView, scroll.isTracking || scroll.isDecelerating { return true }
+                above = view.superview
+            }
+            return false
         }
 
         private func bring() {

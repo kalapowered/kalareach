@@ -1320,6 +1320,55 @@ class Screens: XCTestCase {
         }
     }
 
+    /// Who scrolls away from the line that is written stays there until the next letter.
+    func testScrollingWhileWriting() {
+        for card in [true, false] {
+            let name = card ? "card" : "sheet"
+            fourQuestions("L", card: card)
+            let field = ownAnswer(3)
+            drag(to: field, "\(name): the last field")
+            sleep(1)
+            field.tap()
+            app.typeText("One that sleeps")
+            let stood = field.frame.minY
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)),
+                       withVelocity: .fast, thenHoldForDuration: 1)
+            let now = field.frame.minY
+            XCTAssertGreaterThan(now, stood + 40, "\(name): it went back under the finger")
+            sleep(1)
+            XCTAssertEqual(field.frame.minY, now, accuracy: 2, "\(name): it went back by itself")
+            shot("91-scrolled-\(name)")
+            app.typeText(" in the winter")
+            sleep(1)
+            shows(field, name)
+            XCTAssertEqual(field.value as? String, "One that sleeps in the winter", "\(name): letters are lost")
+        }
+    }
+
+    /// Dictation puts several lines in at once, and takes words back.
+    func testABlockOfWords() {
+        for card in [true, false] {
+            let name = card ? "card" : "sheet"
+            fourQuestions("L", card: card, scenario: "one-question")
+            let field = ownAnswer(0)
+            drag(to: field, "\(name): the field")
+            sleep(1)
+            field.tap()
+            let words = String(repeating: "and then the old one too, ", count: 4)
+            copy([[UTType.utf8PlainText.identifier: words]])
+            paste(into: field)
+            sleep(1)
+            XCTAssertEqual(field.value as? String, words, "\(name): the block didn't come whole")
+            shows(field, "\(name), a block")
+            shot("91-block-\(name)")
+            app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 60))
+            sleep(1)
+            XCTAssertEqual(field.value as? String, String(words.dropLast(60)), "\(name): more or less went than that")
+            shows(field, "\(name), less again")
+        }
+    }
+
     /// The button leads from an answer that was written to a question without choices, and the writing goes on there.
     func testNextQuestionIsOnlyWritten() {
         fourQuestions("L", card: true, scenario: "written-question")
