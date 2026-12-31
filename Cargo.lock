@@ -1986,6 +1986,7 @@ dependencies = [
 name = "kr"
 version = "0.1.0"
 dependencies = [
+ "aho-corasick",
  "alacritty_terminal",
  "anyhow",
  "data-encoding",

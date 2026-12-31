@@ -10,13 +10,16 @@ use crate::hub::Cx;
 use crate::really::away;
 use crate::system;
 use crate::{link, paths, shells};
+use aho_corasick::AhoCorasick;
 use kr_wire::What;
-use std::collections::HashSet;
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
+use tokio::sync::mpsc;
 
-/// The most files of one turn.
+/// The most files of one turn, the newest.
 const MOST: usize = 5;
 /// Some disks keep a file's time only to two seconds.
 pub const COARSE: Duration = Duration::from_secs(2);
@@ -78,6 +81,34 @@ pub struct Named {
     of: Option<PathBuf>,
 }
 
+/// The files that a turn edited. A long turn has thousands, and as many commands: so all are looked
+/// for at once.
+pub struct Edited<'a> {
+    paths: &'a [PathBuf],
+    names: AhoCorasick,
+}
+
+impl Edited<'_> {
+    pub fn new(paths: &[PathBuf]) -> Edited<'_> {
+        let names = AhoCorasick::new(paths.iter().map(|path| end(path)));
+        Edited { paths, names: names.expect("the names of one message are not too many") }
+    }
+
+    /// Those whose name can be in this command, whatever quotes or backslashes stand in it.
+    fn maybe_in(&self, command: &str) -> Vec<&PathBuf> {
+        let found = self.names.find_overlapping_iter(command);
+        let found: BTreeSet<_> = found.map(|name| name.pattern().as_usize()).collect();
+        found.into_iter().map(|number| &self.paths[number]).collect()
+    }
+}
+
+/// The end of a file's name, as far back as no shell needs quotes.
+fn end(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let special = |c: char| c.is_ascii() && !shells::plain(c.encode_utf8(&mut [0; 4]));
+    name.rsplit(special).next().unwrap_or_default().to_owned()
+}
+
 /// The names in a command that began `at` in `folder`, and the scripts that it runs among those
 /// that the turn has `edited`. One that it only reads or commits may be at work in another window.
 /// `shell` is the name of the one that ran it, where the agent says so.
@@ -86,21 +117,14 @@ pub fn in_command(
     shell: Option<&str>,
     folder: &Path,
     at: SystemTime,
-    edited: &[PathBuf],
+    edited: &Edited,
 ) -> Vec<Named> {
     // The shell cuts a command into words, which takes longer than to see that none is meant.
-    let edited: Vec<_> = edited.iter().filter(|path| may_name(command, path)).collect();
+    let edited = edited.maybe_in(command);
     let ran = if edited.is_empty() { Vec::new() } else { runs::scripts(command, shell) };
     let scripts = edited.into_iter().filter(|path| runs::is_one(&ran, path));
     let scripts = scripts.map(|path| Named::new(&path.to_string_lossy(), folder, at, true));
     wanted(command).map(|name| Named::new(name, folder, at, false)).chain(scripts).collect()
-}
-
-/// Whether this file's name can be in a command, whatever quotes or backslashes stand in it.
-fn may_name(command: &str, path: &Path) -> bool {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let special = |c: char| c.is_ascii() && !shells::plain(c.encode_utf8(&mut [0; 4]));
-    name.rsplit(special).next().is_some_and(|end| command.contains(end))
 }
 
 impl Named {
@@ -118,8 +142,10 @@ pub fn in_text(path: &Path, text: &str, folder: &Path, at: SystemTime) -> Vec<Na
         return Vec::new();
     }
     let path = folder.join(path);
+    let mut once = HashSet::new();
+    let names: Vec<_> = wanted(text).filter(|name| once.insert(*name)).collect();
     let from =
-        |folder: &Path| wanted(text).map(|name| Named::new(name, folder, at, false)).collect();
+        |folder: &Path| names.iter().map(|name| Named::new(name, folder, at, false)).collect();
     let mut named: Vec<Named> = from(folder);
     if let Some(own) = path.parent().filter(|own| *own != folder) {
         named.extend::<Vec<_>>(from(own));
@@ -138,13 +164,19 @@ pub fn show(
 ) {
     let (cx, turn) = (cx.clone(), turn.to_owned());
     tokio::spawn(async move {
+        let (one, mut found) = mpsc::unbounded_channel();
         // A disk on a server may not answer, and macOS may ask the person first.
-        let found = move || {
-            let files = found(&made());
-            files.iter().map(|path| link::file_ref(&path.to_string_lossy())).collect::<Vec<_>>()
-        };
-        let files = system::aside(found).await.unwrap_or_default();
-        for (number, file) in files.into_iter().enumerate() {
+        let all = system::aside(move || {
+            find(&made(), |path, at| {
+                let _ = one.send((at, link::file_ref(&path.to_string_lossy())));
+            });
+        });
+        if all.await.is_none() {
+            tracing::warn!("couldn't look for all files that a turn made: the newest count");
+        }
+        let mut files: Vec<_> = std::iter::from_fn(|| found.try_recv().ok()).collect();
+        files.sort_by_key(|(at, _)| *at);
+        for (number, (_, file)) in files.into_iter().enumerate() {
             cx.put(format!("made-{turn}-{number}"), What::File { file });
         }
         done();
@@ -160,17 +192,26 @@ pub fn named_in(turn: &Turn, until: SystemTime) -> Vec<PathBuf> {
     files
 }
 
-/// The files that the reply names, then those that the commands and scripts name. What else is new
-/// in the folder says nothing: the person and other programs write there too. What a command
-/// printed doesn't count either: a listing, or the log of another program, names their files in the
-/// same words as "Saved chart.png".
+/// All of them, in the order in which the turn named them, those of its reply first.
 fn found(turn: &Turn) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    find(turn, |path, at| files.push((at, path)));
+    files.sort_by_key(|(at, _)| *at);
+    files.into_iter().map(|(_, path)| path).collect()
+}
+
+/// Finds the files that the reply names, then those that the commands and scripts name, the newest
+/// first, and says when they were named. What else is new in the folder says nothing: the person and
+/// other programs write there too. What a command printed doesn't count either: a listing, or the
+/// log of another program, names their files in the same words as "Saved chart.png".
+fn find(turn: &Turn, mut is: impl FnMut(PathBuf, Option<SystemTime>)) {
     let home = paths::home();
     let mut seen: HashSet<PathBuf> = turn.shown.iter().map(|path| real(path)).collect();
-    let mut files = Vec::new();
+    let mut left = MOST;
     let mut add = |path: PathBuf, named: Option<SystemTime>| {
-        if files.len() < MOST && fresh(&path, turn, named) && seen.insert(real(&path)) {
-            files.push(path);
+        if left > 0 && fresh(&path, turn, named) && seen.insert(real(&path)) {
+            left -= 1;
+            is(path, named);
         }
     };
     for name in named(&turn.reply) {
@@ -179,25 +220,35 @@ fn found(turn: &Turn) -> Vec<PathBuf> {
     for target in links(&turn.reply) {
         add(resolve(&decoded(target), &turn.folder, &home), None);
     }
-    let (scripts, plain): (Vec<_>, Vec<_>) = turn.named.iter().partition(|named| named.script);
-    let ran = |named: &&Named| {
-        let is = |path: &PathBuf, run: &Named| real(&turn.folder.join(&run.name)) == real(path);
-        let run = |path| scripts.iter().any(|run| run.at >= named.at && is(path, run));
-        named.of.as_ref().is_none_or(run)
-    };
-    let plain: Vec<_> = plain.into_iter().filter(ran).collect();
-    // Run again and again, it is read once: what came of a later run came after the first, too.
-    let mut read = HashSet::new();
-    let scripts = scripts.into_iter().filter(|script| read.insert((&script.name, &script.folder)));
-    let inside = scripts.flat_map(|Named { name, folder, at, .. }| {
-        let path = turn.folder.join(name);
-        in_text(&path, &script(&path, &turn.folder), folder, *at)
-    });
-    let inside: Vec<Named> = inside.collect();
-    for Named { name, folder, at, .. } in plain.into_iter().chain(&inside) {
-        add(resolve(name, folder, &home), Some(*at));
+    let mut all: Vec<_> = turn.named.iter().collect();
+    all.sort_by_key(|named| Reverse(named.at));
+    let (scripts, plain): (Vec<_>, Vec<_>) = all.into_iter().partition(|named| named.script);
+    // A long turn names the same files thousands of times.
+    let mut known = HashMap::new();
+    let mut real_once =
+        |path| known.entry(path).or_insert_with_key(|path: &PathBuf| real(path)).clone();
+    let (mut first_run, mut last_run) = (HashMap::new(), HashMap::new());
+    for run in &scripts {
+        last_run.entry(real_once(turn.folder.join(&run.name))).or_insert(run.at);
+        first_run.insert((&run.name, &run.folder), run.at);
     }
-    files
+    let mut run_since =
+        |path: &PathBuf, at| last_run.get(&real_once(path.clone())).is_some_and(|run| *run >= at);
+    for named in plain {
+        if named.of.as_ref().is_none_or(|path| run_since(path, named.at)) {
+            add(resolve(&named.name, &named.folder, &home), Some(named.at));
+        }
+    }
+    // Run again and again, it is read once: what came of a later run came after the first, too.
+    for Named { name, folder, .. } in scripts {
+        let Some(at) = first_run.remove(&(name, folder)) else { continue };
+        let path = turn.folder.join(name);
+        for Named { name, folder, at, .. } in
+            in_text(&path, &script(&path, &turn.folder), folder, at)
+        {
+            add(resolve(&name, &folder, &home), Some(at));
+        }
+    }
 }
 
 /// What a script in the conversation's folder says now.
@@ -398,7 +449,7 @@ mod tests {
         // Not every disk takes such a time.
         let _ = file.expect("opens").set_modified(end.unwrap_or_else(SystemTime::now));
         let mut turn = turn(&folder, "Here is [the report](my%20report.pdf).");
-        turn.named = in_command("make later.png", None, &folder, turn.since, &[]);
+        turn.named = in_command("make later.png", None, &folder, turn.since, &Edited::new(&[]));
         assert_eq!(names(&found(&turn)), ["my report.pdf", "later.png"]);
         std::fs::remove_dir_all(&folder).expect("gone");
     }
@@ -431,7 +482,7 @@ mod tests {
         let mut turn = turn(&folder, "Done: old.png.");
         assert!(found(&turn).is_empty(), "no command ran");
         let command = r#"python3 -c "save(\"chart.png\")" old.png edited.md"#;
-        turn.named = in_command(command, None, &folder, turn.since, &[]);
+        turn.named = in_command(command, None, &folder, turn.since, &Edited::new(&[]));
         turn.shown.push(folder.join("./edited.md"));
         assert_eq!(names(&found(&turn)), ["chart.png"]);
         std::fs::remove_dir_all(&folder).expect("gone");
@@ -441,7 +492,7 @@ mod tests {
     fn leaves_out_what_somebody_else_puts_into_the_folder() {
         let folder = folder("others");
         let mut turn = turn(&folder, "I made tides.html.");
-        turn.named = in_command("python3 tides.py", None, &folder, turn.since, &[]);
+        turn.named = in_command("python3 tides.py", None, &folder, turn.since, &Edited::new(&[]));
         std::fs::write(folder.join("tides.html"), "x").expect("a file");
         std::fs::write(folder.join("holiday.7z"), "x").expect("a file");
         assert_eq!(names(&found(&turn)), ["tides.html"]);
@@ -458,8 +509,9 @@ mod tests {
         for file in ["chart.png", "scripts/data.csv", "by month.csv", "holiday.7z"] {
             std::fs::write(folder.join(file), "x").expect("a file");
         }
-        let run =
-            |command: &str, at| in_command(command, None, &folder, at, std::slice::from_ref(&path));
+        let run = |command: &str, at| {
+            in_command(command, None, &folder, at, &Edited::new(std::slice::from_ref(&path)))
+        };
         turn.named = run("python3 scripts/plot.py", at - STEP);
         turn.named.extend(in_text(&path, script, &folder, at));
         turn.named.extend(run("git add scripts/plot.py", at));
@@ -482,7 +534,8 @@ mod tests {
         for file in ["chart.png", "holiday.7z", "photos.zip"] {
             std::fs::write(folder.join(file), "x").expect("a file");
         }
-        let run = |command: &str, at| in_command(command, None, &folder, at, &turn.shown);
+        let run =
+            |command: &str, at| in_command(command, None, &folder, at, &Edited::new(&turn.shown));
         let early = run("git add fetch.py fetch.txt && cat fetch.py plot.py", turn.since);
         let late = run("python3 plot.py", SystemTime::now() + STEP * 2);
         let now = run("cd . && python3 ./plot.py", turn.since);
@@ -508,7 +561,8 @@ mod tests {
         }
         // The least that an agent needs to see a file and to name it.
         let at = SystemTime::now() + STEP * 2;
-        turn.named = in_command("7z l holiday.7z; file invoice.pdf", None, &folder, at, &[]);
+        turn.named =
+            in_command("7z l holiday.7z; file invoice.pdf", None, &folder, at, &Edited::new(&[]));
         let list = "holiday.7z\ninvoice.pdf";
         turn.named.extend(in_text(Path::new("list.txt"), list, &folder, turn.since));
         assert!(names(&found(&turn)).is_empty());
@@ -516,6 +570,23 @@ mod tests {
         let page = "<a href=\"holiday.7z\">";
         turn.named.extend(in_text(Path::new("index.html"), page, &folder, turn.since));
         assert!(names(&found(&turn)).is_empty());
+        std::fs::remove_dir_all(&folder).expect("gone");
+    }
+
+    #[test]
+    fn takes_the_newest_of_many_and_finds_those_first() {
+        let folder = folder("many");
+        let mut turn = turn(&folder, "All charts are there.");
+        for number in 0..8 {
+            std::fs::write(folder.join(format!("{number}.png")), "x").expect("a file");
+            let at = turn.since + Duration::from_millis(number);
+            let command = format!("python3 plot.py {number}.png");
+            turn.named.extend(in_command(&command, None, &folder, at, &Edited::new(&[])));
+        }
+        let mut first = Vec::new();
+        find(&turn, |path, _| first.push(path));
+        assert_eq!(names(&first), ["7.png", "6.png", "5.png", "4.png", "3.png"]);
+        assert_eq!(names(&found(&turn)), ["3.png", "4.png", "5.png", "6.png", "7.png"]);
         std::fs::remove_dir_all(&folder).expect("gone");
     }
 
@@ -530,7 +601,7 @@ mod tests {
         file.expect("opens").set_modified(SystemTime::now() - hour).expect("older");
         let mut turn = turn(&folder, "I wrote report.md.");
         turn.since = SystemTime::now() - hour - Duration::from_secs(1);
-        turn.named = in_command("cat read.md", None, &folder, turn.since, &[]);
+        turn.named = in_command("cat read.md", None, &folder, turn.since, &Edited::new(&[]));
         let until = SystemTime::now() - hour + Duration::from_secs(1);
         assert_eq!(names(&named_in(&turn, until)), ["report.md"]);
         std::fs::remove_dir_all(&folder).expect("gone");

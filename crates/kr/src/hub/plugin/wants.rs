@@ -256,6 +256,10 @@ fn turn_of(made: Made) -> made::Turn {
         named.extend(made::in_text(&path, &wrote.text, &folder, time(wrote.at)));
         shown.push(path);
     }
+    // A long turn edits the same files again and again.
+    shown.sort();
+    shown.dedup();
+    let edited = made::Edited::new(&shown);
     for ran in &made.ran {
         let folder = PathBuf::from(&ran.folder);
         named.extend(made::in_command(
@@ -263,7 +267,7 @@ fn turn_of(made: Made) -> made::Turn {
             ran.shell.as_deref(),
             &folder,
             time(ran.at),
-            &shown,
+            &edited,
         ));
     }
     made::Turn { folder, since: time(made.since), reply: made.reply, named, shown }
@@ -272,7 +276,39 @@ fn turn_of(made: Made) -> made::Turn {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kr_plugin_api::Command;
+    use kr_plugin_api::{Command, Written};
+
+    /// Whoever waits for the cards gives up after two seconds.
+    #[test]
+    fn what_many_agents_did_in_hours_is_looked_through_at_once() {
+        let folder = std::env::temp_dir().join(format!("kr-long-turn-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let place = folder.to_string_lossy().into_owned();
+        let script = |at| format!("{place}/src/part{}/step{}.py", at % 60, at % 1500);
+        let text = "read('data.csv'), write('index.html')\n".repeat(40);
+        let wrote = |at| Written { path: script(at), text: text.clone(), at };
+        let words = "alder amber basin birch ".repeat(80);
+        let ran = |at| {
+            let command = format!("python3 {} && echo {words}", script(at * 7));
+            Command { command, shell: None, folder: place.clone(), at }
+        };
+        let last = Command { command: "convert a b.png".into(), folder: place.clone(), ..ran(0) };
+        std::fs::write(folder.join("b.png"), "x").expect("a picture");
+        let made = Made {
+            folder: place.clone(),
+            wrote: (0..2000).map(wrote).collect(),
+            shown: (0..12_000).map(script).collect(),
+            ran: (0..2000).map(ran).chain([last]).collect(),
+            until: Some(u64::MAX / 2),
+            ..Made::default()
+        };
+        let began = std::time::Instant::now();
+        let found: Vec<String> = files_of(made).into_iter().map(|file| file.name).collect();
+        let took = began.elapsed();
+        std::fs::remove_dir_all(&folder).expect("it goes");
+        assert_eq!(found, ["b.png"]);
+        assert!(took < Duration::from_secs(20), "{took:?}");
+    }
 
     #[test]
     fn a_turn_that_is_read_back_has_only_what_it_left() {
