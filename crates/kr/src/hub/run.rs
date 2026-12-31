@@ -169,9 +169,13 @@ async fn serve() -> anyhow::Result<bool> {
     tokio::spawn(stay_awake(hub.clone()));
     // Setup has macOS ask about the folders once a phone is paired. Where that was for a `kr` in
     // another place, this is the moment to ask, and not when a phone needs a file and nobody is at
-    // the computer. What was answered isn't asked again.
+    // the computer. What was answered isn't asked again. Only from the one that launchd starts: for
+    // one that a window started, macOS would ask in the name of the window's app.
     #[cfg(target_os = "macos")]
-    if system::just_logged_in() && hub.link().is_some_and(|link| !link.phones().is_empty()) {
+    if system::just_logged_in()
+        && !update::watched()
+        && hub.link().is_some_and(|link| !link.phones().is_empty())
+    {
         tokio::spawn(system::ask_for_folders());
     }
     if system::expects_screen() {
