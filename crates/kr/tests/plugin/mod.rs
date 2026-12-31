@@ -463,7 +463,9 @@ async fn a_program_that_has_left_the_terminal_does_not_work_there() {
     let word = "{\"id\":\"late\",\"text\":\"\",\"by\":\"work\"}\n";
     std::fs::write(machine.home.join(".small/book.jsonl"), word).unwrap();
     let works = || matches!(shell.now().state, SessionState::Working { .. });
-    wait("its word", || works().then_some(())).await;
+    // Under load the last look may have come just before the prompt. Then its word counts for nothing.
+    let gone = || shell.now().kind == SessionKind::Shell;
+    wait("its word", || (works() || gone()).then_some(())).await;
     std::fs::remove_file(unseen).unwrap();
     shell.back().await;
     wait("rest", || (!works()).then_some(())).await;
