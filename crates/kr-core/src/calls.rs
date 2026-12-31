@@ -8,6 +8,7 @@
 //! nothing came only of what is not done, or of what it could not hear about.
 
 use crate::model::now;
+use crate::palette::does;
 use crate::store::random_name;
 use crate::trouble::Trouble;
 use kr_wire::{Call, Got, Request};
@@ -76,6 +77,15 @@ fn only_reads(call: &Call) -> bool {
     matches!(call, Call::Older { .. } | Call::Output { .. } | Call::Folders { .. } | Call::Phones)
 }
 
+/// The session whose program this stops, as the machine sees it.
+fn stops(call: &Call) -> Option<&str> {
+    match call {
+        Call::Press { session, keys, .. } if keys == &["ctrl+c"] => Some(session),
+        Call::Run { session, command, .. } if does(command) == Some("stop") => Some(session),
+        _ => None,
+    }
+}
+
 struct Pending {
     waiting: Waiting,
     key: String,
@@ -84,6 +94,9 @@ struct Pending {
     ever_sent: bool,
     /// It went out on an earlier connection, so nobody knows whether it arrived.
     doubted: bool,
+    /// A line that still waited here when a Stop from after it went out. From then on it is only
+    /// asked about: whoever stops doesn't mean what was to run next.
+    stopped: bool,
 }
 
 impl Pending {
@@ -119,7 +132,8 @@ impl Calls {
         let key = waiting.key.clone().unwrap_or_else(random_name);
         // Something said has a limit from when it first went out, maybe before the app was ended.
         let doubted = matches!(waiting.done, Done::Say(_)) && waiting.until.is_some();
-        let pending = Pending { waiting, key, sent: None, ever_sent: false, doubted };
+        let pending =
+            Pending { waiting, key, sent: None, ever_sent: false, doubted, stopped: false };
         self.list.insert(self.last, pending);
         self.last
     }
@@ -131,7 +145,7 @@ impl Calls {
         let pending = self.list.get_mut(&id).filter(|pending| !pending.late())?;
         // Too late to begin: only a machine that knows of that may be asked what became of it. One
         // from before would do it now.
-        let over = pending.waiting.begin.is_some_and(|begin| begin <= now());
+        let over = pending.stopped || pending.waiting.begin.is_some_and(|begin| begin <= now());
         if over && wire < kr_wire::WITHIN {
             return None;
         }
@@ -144,11 +158,17 @@ impl Calls {
         );
         let key = (!harmless).then(|| pending.key.clone());
         // Nothing left of it: the machine only says what became of a copy that it got before.
-        let within = pending
-            .waiting
-            .begin
-            .map(|begin| u32::try_from(begin.saturating_sub(now())).unwrap_or(u32::MAX));
-        Some(Request { id, key, within, call: pending.waiting.call.clone() })
+        let left = |begin: u64| u32::try_from(begin.saturating_sub(now())).unwrap_or(u32::MAX);
+        let within = if over { Some(0) } else { pending.waiting.begin.map(left) };
+        let call = pending.waiting.call.clone();
+        if let Some(session) = stops(&call).filter(|_| wire >= kr_wire::WITHIN) {
+            let waits = |held: &&mut Pending| {
+                held.sent.is_none() && held.waiting.line.as_deref() == Some(session)
+            };
+            let before = self.list.range_mut(..id).map(|(_, held)| held);
+            before.filter(waits).for_each(|held| held.stopped = true);
+        }
+        Some(Request { id, key, within, call })
     }
 
     /// The outbox id and the key, if this is something the person said.
@@ -254,6 +274,51 @@ mod tests {
             std::thread::sleep(limit);
             let again = calls.request(id).map(|request| request.within);
             assert_eq!(again, asked.then_some(Some(0)), "wire {wire}");
+        }
+    }
+
+    #[test]
+    fn no_line_runs_after_the_stop_that_was_pressed_behind_it() {
+        let run = |command: &str| Call::Run {
+            session: "one".into(),
+            front: 1,
+            command: command.into(),
+            value: None,
+        };
+        let press =
+            |key: &str| Call::Press { session: "one".into(), front: 1, keys: vec![key.into()] };
+        let calls = [run("shell/stop"), press("ctrl+c"), run("shell/enter"), press("enter")];
+        for (call, stops) in calls.into_iter().zip([true, true, false, false]) {
+            let mut calls = Calls::default();
+            calls.welcomed(kr_wire::WITHIN);
+            let say = |calls: &mut Calls, session: &str, said: &str| {
+                let hour = Some(now() + 3_600_000);
+                let line = Some(session.to_owned());
+                calls.add(Waiting { line, ..Waiting::new(close(), hour, Done::Say(said.into())) })
+            };
+            let (first, second) = (say(&mut calls, "one", "1"), say(&mut calls, "one", "2"));
+            let (other, elsewhere) = (say(&mut calls, "two", "3"), say(&mut calls, "two", "4"));
+            for id in [first, second, other, elsewhere] {
+                assert!(calls.request(id).is_some());
+            }
+            let key = calls.said(second).unwrap().1;
+            let call = calls.add(Waiting::within(call, TAKES, Done::Nothing));
+            calls.lost();
+            // The second line waits, as nobody knows yet whether the first arrived.
+            assert_eq!(calls.unsent(), [first, other, call]);
+            for id in [first, other, call] {
+                assert_ne!(calls.request(id).unwrap().within, Some(0));
+            }
+            let later = say(&mut calls, "one", "5");
+            // Also when this connection is lost too.
+            calls.lost();
+            calls.answered(first);
+            let asked = calls.request(second).unwrap();
+            assert_eq!((asked.within == Some(0), asked.key), (stops, Some(key)));
+            calls.answered(second);
+            assert_ne!(calls.request(later).unwrap().within, Some(0), "said after it");
+            calls.answered(other);
+            assert_ne!(calls.request(elsewhere).unwrap().within, Some(0), "another session");
         }
     }
 
