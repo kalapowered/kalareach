@@ -161,8 +161,7 @@ pub fn kr_in(shell: &Shell) -> String {
 
 /// Whether this shell loads our lines, so that it says when it is at its prompt.
 pub fn has_lines(shell: &Shell) -> bool {
-    // On Windows nothing tells a prompt from a question before it, so this can't be relied on.
-    let files = if cfg!(unix) && shell.joins() { ask(shell).ok() } else { None };
+    let files = if shell.joins() { ask(shell).ok() } else { None };
     let paths = files.iter().flat_map(|(files, _)| files).flat_map(|file| &file.paths);
     paths.map(Path::new).any(|path| block::is_in(path).unwrap_or(false))
 }

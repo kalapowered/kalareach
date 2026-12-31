@@ -974,6 +974,8 @@ pub(super) struct Task {
     /// A program that takes seconds to start, was typed here and hasn't come to the front yet, and
     /// until when that is waited for.
     due: Option<(Arc<Plugin>, Instant)>,
+    /// When this began to follow it.
+    begun: Instant,
     last_output: Instant,
     look: Option<Instant>,
     /// Where the shell's process was at its prompt.
@@ -1134,6 +1136,7 @@ impl Task {
             our_lines: None,
             asks_to_look: None,
             due: None,
+            begun: now,
             last_output: now,
             look: Some(now),
             prompt_in,
@@ -2230,9 +2233,25 @@ impl Task {
         if self.our_lines.as_ref().is_none_or(|(known, _)| *known != shell) {
             let asked = shell.clone();
             let found = system::aside(move || crate::start_files::has_lines(&asked)).await;
-            self.our_lines = Some((shell, found == Some(true)));
+            self.our_lines = Some((shell.clone(), found == Some(true)));
+        }
+        // Windows can be set to run no start file, so the lines are there and say nothing.
+        if cfg!(windows) && self.at_plain_prompt() {
+            self.our_lines = Some((shell, false));
         }
         self.has_our_lines()
+    }
+
+    /// Whether a shell that has told of no prompt stands at the one that it draws by itself. On
+    /// Windows that ends in the folder that it is in, as no question does.
+    fn at_plain_prompt(&self) -> bool {
+        let (row, column) = self.view.cursor();
+        let (above, line) = self.view.cursor_line();
+        let folder = self.prompt_in.as_ref().map(|folder| folder.to_string_lossy());
+        !self.marked
+            && self.last_output.elapsed() >= SEEN
+            && column == self.view.row_end(row) + 1
+            && folder.is_some_and(|folder| ends_in_folder(&(above + &line), &folder))
     }
 
     /// Whether the shell still runs its start file and that asks something, such as whether to
@@ -3316,9 +3335,15 @@ impl Task {
         if unready {
             // fish opens its editor before it says that this is its prompt.
             let now = Instant::now();
+            // Windows can take longer to start a shell, and nothing stands there meanwhile.
+            let starts = self.begun + NO_PROMPT;
+            if cfg!(windows) && self.view.cursor().1 == 0 && starts > now {
+                self.asks_to_look = Some(starts);
+                return;
+            }
             let printed = self.cx.hold.info().await.map_or(0, |info| info.next);
-            match asks_to_look {
-                Some(at) if at > now => self.asks_to_look = asks_to_look,
+            match asks_to_look.map(|at| at.min(now + SEEN)) {
+                Some(at) if at > now => self.asks_to_look = Some(at),
                 Some(_) if printed <= self.view.offset() => shell.look_first(&self.cx),
                 _ => self.asks_to_look = Some(now + SEEN),
             }
@@ -3355,6 +3380,12 @@ fn is_prompt(row: &str, cursor: usize) -> bool {
         row.strip_suffix('%').is_some_and(|row| row.ends_with(|c: char| c.is_ascii_digit()));
     let behind = row.chars().count() + 1 == cursor;
     row.ends_with(['$', '#', '%', '>']) && behind && !share && !names_secret(row)
+}
+
+/// Whether this is what PowerShell and Command Prompt draw in this folder: "PS C:\\Users>".
+fn ends_in_folder(line: &str, folder: &str) -> bool {
+    let at = line.trim_end().strip_suffix('>').map(str::to_lowercase);
+    at.is_some_and(|at| !folder.is_empty() && at.ends_with(&folder.to_lowercase()))
 }
 
 /// Who has the terminal, or zero for the shell.
@@ -3408,6 +3439,24 @@ pub fn within(time: Duration, at: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The two shells of Windows as they come, and what their start files may ask.
+    #[test]
+    fn a_shell_that_tells_of_no_prompt_is_known_by_its_folder() {
+        for (line, folder) in [
+            (r"PS C:\Users\Jörg Müller>", r"C:\Users\Jörg Müller"),
+            (r"PS C:\>", r"C:\"),
+            (r"c:\users\public>", r"C:\Users\Public"),
+            (r"PS Microsoft.PowerShell.Core\FileSystem::\\nas\work>", r"\\nas\work"),
+        ] {
+            assert!(ends_in_folder(line, folder), "{line}");
+        }
+        for line in
+            ["Name:", "Which one? [1-3] >", r"Copy to C:\Users\Public:", r"PS C:\Users>", ""]
+        {
+            assert!(!ends_in_folder(line, r"C:\Users\Public"), "{line}");
+        }
+    }
 
     /// Windows gives the number of a program that has ended to the next one at once.
     #[test]
