@@ -233,9 +233,9 @@ private struct SessionHeader: View {
 
     private var title: some View {
         Menu {
-            ForEach(model.machines) { card in
+            ForEach(model.sessions(from: ref), id: \.card.machine.id) { card, sessions in
                 Section(card.machine.name) {
-                    ForEach(card.sessions) { other in
+                    ForEach(sessions) { other in
                         let to = SessionRef(machine: card.machine.id, session: other.id)
                         let state = card.asks.contains { $0.session == other.id } ? "Needs you" : other.stateWord
                         // The system's own tick is on the session one is in, and nowhere else: the state
@@ -287,14 +287,21 @@ private struct SessionHeader: View {
             }
     }
 
+    /// The sessions of the menu, one after the other.
+    private var all: [SessionRef] {
+        model.sessions(from: ref).flatMap { card, sessions in
+            sessions.map { SessionRef(machine: card.machine.id, session: $0.id) }
+        }
+    }
+
     private func step(_ by: Int) {
-        let all = model.allSessions
+        let all = all
         guard let i = all.firstIndex(of: ref), all.count > 1 else { return }
         move(all[(i + by + all.count) % all.count], by > 0)
     }
 
     private func after(_ other: SessionRef) -> Bool {
-        let all = model.allSessions
+        let all = all
         return (all.firstIndex(of: other) ?? 0) > (all.firstIndex(of: ref) ?? 0)
     }
 

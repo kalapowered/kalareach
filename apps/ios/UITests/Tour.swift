@@ -1082,6 +1082,21 @@ class Screens: XCTestCase {
         XCTAssertTrue(exists("session-build"), "one that was there lost its sessions")
     }
 
+    /// Nor does the menu behind a session's title offer what is on a computer that is off.
+    func testTitleLeavesOutAComputerThatIsOff() {
+        open("demo")
+        notNow()
+        tap("session-shell")
+        tap("session-title")
+        let named = { [app] (words: String) in
+            app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
+        }
+        XCTAssertTrue(named("build-box").waitForExistence(timeout: 6))
+        shot("90-title-menu")
+        XCTAssertFalse(named("MacBook Air").exists, "it offers what is on a computer that is off")
+        XCTAssertTrue(app.buttons["End session"].firstMatch.exists)
+    }
+
     /// Where everything is done, the sessions used last still stand in the list.
     func testQuietSessionsStand() {
         open("evening")

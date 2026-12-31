@@ -201,10 +201,13 @@ final class AppModel {
         card(ref.machine)?.sessions.first { $0.id == ref.session }
     }
 
-    /// Every session in the order of the first screen, for moving from one to the next.
-    var allSessions: [SessionRef] {
-        machines.filter { !$0.gone }.flatMap { card in
-            card.sessions.map { SessionRef(machine: card.machine.id, session: $0.id) }
+    /// The sessions that one can go to from this one, in the order of the first screen. Of a computer that
+    /// is off, or took this phone off, that is only the one that is open.
+    func sessions(from ref: SessionRef) -> [(card: MachineCard, sessions: [Session])] {
+        machines.compactMap { card in
+            let shut = card.gone || isAway(card)
+            let there = card.sessions.filter { !shut || card.machine.id == ref.machine && $0.id == ref.session }
+            return there.isEmpty ? nil : (card, there)
         }
     }
 
