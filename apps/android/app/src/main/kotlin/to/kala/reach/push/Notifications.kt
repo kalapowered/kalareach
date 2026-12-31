@@ -18,6 +18,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.util.Base64
 import android.widget.RemoteViews
@@ -462,6 +463,9 @@ object Notifications {
         // The system makes buttons of its own from addresses and links it finds in the words, and
         // what a command mentions is nothing to tap.
         .setAllowSystemGeneratedContextualActions(false)
+        // Android 16, as it first came out, mutes a new one that belongs to no group while another one
+        // of ours shows. In a group without a summary it rings, and is put with the others after that.
+        .apply { if (Build.VERSION.SDK_INT == Build.VERSION_CODES.BAKLAVA) setGroup("ours") }
 
     private fun plain(context: Context) = builder(context)
         .setContentTitle(context.getString(R.string.app_name))

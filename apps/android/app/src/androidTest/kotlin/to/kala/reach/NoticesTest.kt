@@ -38,6 +38,9 @@ import uniffi.kr_wire.Note
 import uniffi.kr_wire.NoteChoice
 import uniffi.kr_wire.NoteWhat
 
+/** The system's mark on a notification that makes no sound (Notification.FLAG_SILENT, which apps don't see). */
+private const val SILENT = 1 shl 17
+
 /** What a push puts up while the app is open, on a made-up computer of the debug build. */
 @OptIn(ExperimentalTestApi::class)
 class NoticesTest {
@@ -62,10 +65,10 @@ class NoticesTest {
         assertNotNull(shown(title))
     }
 
-    private fun done(session: String, title: String) {
-        val id = "$title-${System.nanoTime()}"
+    private fun done(session: String, title: String, push: String = "$title-${System.nanoTime()}") {
         val note = Note("studio", session, System.currentTimeMillis().toULong(), title, "All done.", NoteWhat.Finished)
-        Notifications.shows(app, OpenedNote(note, "Studio Mac"), sealed = id, push = id, loud = true, handed = 0)
+        val sealed = "$title-${System.nanoTime()}"
+        Notifications.shows(app, OpenedNote(note, "Studio Mac"), sealed, push, loud = true, handed = 0)
     }
 
     /** An Allow from the notification, with what became of it. */
@@ -114,6 +117,21 @@ class NoticesTest {
             screen.waitForIdle()
             block(it)
         }
+    }
+
+    /** Android 16, as it first came out, muted every new one that joined others. */
+    @Test
+    fun whatIsDoneRingsAlsoWhileOthersShow() = open {
+        fun rings(session: String) {
+            done(session, session, push = session)
+            // The system rings after 0.2 seconds. After three it groups, and marks what has rung.
+            Thread.sleep(1_000)
+            assertEquals(session, 0, shown(session)!!.flags and SILENT)
+        }
+        for (session in listOf("Claude Code", "Codex", "OpenCode")) rings(session)
+        Thread.sleep(4_000)
+        // It goes on, and is done once more.
+        rings("Claude Code")
     }
 
     @Test
