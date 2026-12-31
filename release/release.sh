@@ -31,8 +31,8 @@
 #   MAC_CHECK_HOST        a Mac reached over ssh where the Mac programs check themselves, or empty
 #   WINDOWS_HOST          a Windows computer reached over ssh that builds kr.exe, or empty
 #                         (windows-host.sh says what else it takes)
-#   WINDOWS_SIGN_REPO     the repository on GitHub whose workflow signs kr.exe, or empty. Without
-#                         a signature kr.exe goes on the test channel only.
+#   WINDOWS_SIGN_REPO     the repository on GitHub whose workflow signs kr.exe. Only a dry run goes
+#                         without: Windows can take a kr.exe that has no signature for malware.
 
 set -euo pipefail
 
@@ -139,13 +139,10 @@ only_one() {
     lockf -s -t 0 9 || die "another release is being made"
 }
 
-# Writes <channel>.manifest and <channel>.txt from a manifest body and its files. The stable ones
-# never name a program for Windows that has no signature.
-unsigned_windows=''
+# Writes <channel>.manifest and <channel>.txt from a manifest body and its files.
 channel_files() { # channel body folder
-    local out=$3 keep=.
-    [ "$1" != stable ] || [ -z "$unsigned_windows" ] || keep='del(.files["windows-x86_64"])'
-    jq -c --arg channel "$1" "$keep | .channel = \$channel" "$2" >"$out/$1.body"
+    local out=$3
+    jq -c --arg channel "$1" '.channel = $channel' "$2" >"$out/$1.body"
     sign "$out/$1.body" "$out/$1.manifest"
     jq -r '.version, (.files | to_entries[] | "kr-\(.key).gz \(.value.sha256) \(.value.path)")' "$out/$1.body" >"$out/$1.txt"
 }
@@ -167,10 +164,7 @@ if [ -n "$promote" ]; then
     windows_path=$(jq -r '.files["windows-x86_64"].path // empty' "$out/body")
     if [ -n "$windows_path" ]; then
         curl -sS -f "$downloads/$windows_path" | gzip -dc >"$out/kr.exe"
-        if ! python3 -I "$repo/release/check-signed.py" --has "$out/kr.exe" 2>/dev/null; then
-            unsigned_windows=1
-            echo "kr.exe of $promote isn't signed: the stable version has none for Windows"
-        fi
+        python3 -I "$repo/release/check-signed.py" --has "$out/kr.exe" || die "kr.exe of $promote isn't signed"
     fi
     channel_files stable "$out/body" "$out"
     # Its computers never had the test versions in between.
@@ -194,6 +188,8 @@ fi
 : "${BUILD_HOST:?}" "${BUILD_DIR:?}" "${ZIG:?}" "${KEYCHAIN:?}" "${KEYCHAIN_PASSWORD_FILE:?}" "${IDENTITY:?}"
 export BUILD_HOST BUILD_DIR BUILD_SETUP
 : "${NOTARY_KEY:?}" "${NOTARY_KEY_ID:?}" "${NOTARY_ISSUER:?}"
+[ -n "$dry_run" ] || [ -z "${WINDOWS_HOST:-}" ] || [ -n "${WINDOWS_SIGN_REPO:-}" ] ||
+    die "kr.exe would have no signature. Set WINDOWS_SIGN_REPO."
 
 git -C "$repo" fetch -q origin main
 commit=$(git -C "$repo" rev-parse --verify "$commit^{commit}")
@@ -382,8 +378,7 @@ if [ -e "$out/bin/windows-x86_64" ]; then
         export WINDOWS_HOST WINDOWS_DIR WINDOWS_PAUSE WINDOWS_SIGN_REPO BUCKET WRANGLER
         DOWNLOADS=$downloads "$repo/release/sign-windows.sh" "$out/bin/windows-x86_64"
     else
-        unsigned_windows=1
-        echo "  kr.exe isn't signed: it goes on the test channel only"
+        echo "  kr.exe isn't signed, as this is a dry run"
     fi
 fi
 
