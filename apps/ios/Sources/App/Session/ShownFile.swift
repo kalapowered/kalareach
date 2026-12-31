@@ -52,7 +52,7 @@ struct LinkedFile: ViewModifier {
                     } onCancel: {
                         progress.stop()
                     }
-                    shown = URL(fileURLWithPath: local)
+                    if self.path == path { shown = URL(fileURLWithPath: local) }
                 } catch {
                     if !Task.isCancelled { model.problem = Trouble.words(error) }
                 }

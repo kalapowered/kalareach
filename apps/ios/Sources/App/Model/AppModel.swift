@@ -307,7 +307,11 @@ final class AppModel {
     /// A notification was tapped, and what it leads to must not come up behind something. Only comparing numbers
     /// and signing in stay. A code is typed again in ten seconds.
     func clearAway() {
-        pairing = nil
+        // The words stay. The keyboard would keep the question to one line, or the sheet from rising.
+        Commands.putKeyboardAway()
+        (pairing, newSession) = (nil, nil)
+        // It came back with the app and isn't on the screen yet, so it doesn't hear of the tap.
+        if accountSheet, !sheetsUp.contains(accountPage) { (accountSheet, accountShown) = (false, false) }
         cleared += 1
     }
 

@@ -65,10 +65,12 @@ struct AccountView: View {
         }
         // A sheet that asks for something doesn't rise over the keyboard.
         .onChange(of: typing) { _, typing in model.typing = typing }
-        // Not while somebody signs in or lets something in.
+        // Not while somebody signs in or lets something in, and not before there is a computer: no question can
+        // wait then, and the tap leads here.
         .clears {
             removing = nil
-            if join == nil, mailed == nil, email.isEmpty { model.accountSheet = false }
+            let signsIn = !model.signedIn && (mailed != nil || !email.isEmpty)
+            if model.hasMachines, join == nil, !signsIn { model.accountSheet = false }
         }
         .onAppear { model.accountShown = true }
         .onDisappear {

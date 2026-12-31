@@ -869,13 +869,16 @@ class Screens: XCTestCase {
             "the older one is lost")
     }
 
-    /// Somebody leaves the app with the list of commands or the photos open over a session, or in the middle of
-    /// pairing. The session asks for something, its notification is tapped, and the question is what they see.
+    /// Somebody leaves the app with the list of commands, the photos or another session's page open, or in the
+    /// middle of pairing. A session asks for something, its notification is tapped, and the question is what they see.
     func testATappedNotificationClosesWhatIsOpen() {
-        for open in ["commands", "photos", "pairing"] {
+        for open in ["commands", "photos", "page", "pairing"] {
             self.open("asks-over", extra: ["-tapped-outside"])
-            tap("session-claude")
-            if open == "commands" {
+            tap(open == "page" ? "session-codex" : "session-claude")
+            if open == "page" {
+                tap("file-tides.html")
+                XCTAssertTrue(app.navigationBars["tides.html"].waitForExistence(timeout: 6), "the file didn't open")
+            } else if open == "commands" {
                 tap("all-commands")
                 XCTAssertTrue(exists("palette-claude/model"), "no list")
             } else if open == "pairing" {
@@ -900,13 +903,71 @@ class Screens: XCTestCase {
             Thread.sleep(forTimeInterval: 2)
             shot("17-tapped-over-\(open)")
             let allow = app.descendants(matching: .any).matching(identifier: "allow").firstMatch
-            guard allow.isHittable else {
+            guard inReach(allow) else {
                 XCTFail("the question is out of sight: \(open)")
                 continue
             }
             tap("allow")
             XCTAssertTrue(allow.waitForNonExistence(timeout: 6), "Allow did nothing: \(open)")
         }
+    }
+
+    /// Half a message, or half a line for a command: the question comes up, and the words are there afterwards.
+    func testWordsStayWhenANotificationIsTapped() {
+        for place in ["message", "command"] {
+            open("asks-over", extra: ["-tapped-outside"])
+            tap("session-claude")
+            let command = "palette-claude/skill/sea:tides"
+            if place == "message" {
+                tap("message-field")
+            } else {
+                tap("all-commands")
+                reach(command)
+                tap(command)
+                XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 4), "no box")
+            }
+            app.typeText("Half of it")
+            XCUIDevice.shared.press(.home)
+            Thread.sleep(forTimeInterval: 20)
+            app.activate()
+            XCTAssertTrue(exists("allow", timeout: 10), "the question never came: \(place)")
+            Thread.sleep(forTimeInterval: 2)
+            shot("17-tapped-over-\(place)")
+            let allow = app.descendants(matching: .any).matching(identifier: "allow").firstMatch
+            guard inReach(allow) else {
+                XCTFail("the question is out of sight: \(place)")
+                continue
+            }
+            tap("allow")
+            XCTAssertTrue(allow.waitForNonExistence(timeout: 6), "Allow did nothing: \(place)")
+            if place == "message" {
+                let field = app.descendants(matching: .any).matching(identifier: "message-field").firstMatch
+                XCTAssertEqual(field.value as? String, "Half of it")
+            } else {
+                tap("all-commands")
+                reach(command)
+                tap(command)
+                let field = app.alerts.firstMatch.textFields.firstMatch
+                XCTAssertTrue(field.waitForExistence(timeout: 4), "no box")
+                XCTAssertEqual(field.value as? String, "Half of it")
+            }
+        }
+    }
+
+    /// The sheet shows another session's question as somebody leaves the app. After the tap it is the tapped one's
+    /// page, with nothing over it.
+    func testATappedQuestionTakesTheSheetsPlace() {
+        open("two-questions", extra: ["-tapped-outside"])
+        XCTAssertTrue(exists("not-now"), "nothing asks")
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 3)
+        app.activate()
+        XCTAssertTrue(exists("session-title", timeout: 10), "it didn't open")
+        XCTAssertFalse(exists("not-now", timeout: 5), "another session's question is over it")
+        shot("17-tapped-over-the-sheet")
+        XCTAssertTrue(inReach(app.descendants(matching: .any).matching(identifier: "allow").firstMatch), "it is out of sight")
+        tap("allow")
+        XCTAssertTrue(exists("not-now", timeout: 10), "the other question is lost")
     }
 
     /// The sheet waits under a file, and comes once that is closed.
