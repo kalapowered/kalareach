@@ -268,13 +268,20 @@ fn doing(session: &Session, now: u64) -> String {
     if let Some(since) = session.password {
         return format!("waits for a password{}", for_long(since, 10_000));
     }
+    // What an agent was asked last tells two in one folder apart.
+    let asked = match clean(&session.detail) {
+        detail if !agent || detail.is_empty() => String::new(),
+        detail => format!(": {detail}"),
+    };
     match session.state {
+        SessionState::Idle if agent && (line.is_empty() || session.line == session.detail) => {
+            format!("ready{asked}")
+        }
         SessionState::Idle if !line.is_empty() => {
             // The line can be long, and somebody's own words. When it was stays to be seen.
             let ago = format!(" ({})", ago(session.active, now));
             out::fit(&line, DOING - ago.chars().count()) + &ago
         }
-        SessionState::Idle if agent => "ready".to_owned(),
         SessionState::Idle if at_the_prompt(session) => {
             let last = match clean(&session.detail) {
                 detail if detail.is_empty() => String::new(),
@@ -300,7 +307,7 @@ fn doing(session: &Session, now: u64) -> String {
         }
         SessionState::Finished { at, failed } => {
             let how = if failed { "failed" } else { "finished" };
-            format!("{how} {}", ago(at, now))
+            format!("{how} {}{asked}", ago(at, now))
         }
         SessionState::Unknown => format!("started {}", ago(session.started, now)),
     }
@@ -359,6 +366,20 @@ mod tests {
             takes_files: false,
             dark: None,
         }
+    }
+
+    #[test]
+    fn agents_at_rest_say_what_they_were_asked_last() {
+        let says = |state, line: &str, detail: &str| {
+            let agent = session("claude", "Claude Code", "/Users/riley/tides", state, line);
+            doing(&Session { detail: detail.to_owned(), ..agent }, NOW)
+        };
+        let idle = SessionState::Idle;
+        assert_eq!(says(idle, "", ""), "ready");
+        assert_eq!(says(idle, "Write tests", "Write tests"), "ready: Write tests");
+        assert_eq!(says(idle, "Tests pass", "Write tests"), "Tests pass (just now)");
+        let finished = SessionState::Finished { at: NOW - 120_000, failed: false };
+        assert_eq!(says(finished, "Tests pass", "Write tests"), "finished 2 min ago: Write tests");
     }
 
     #[test]

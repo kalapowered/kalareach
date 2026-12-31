@@ -2381,6 +2381,30 @@ fn queue(operation: &str, text: Value) -> Value {
             "timestamp": "2030-01-01T10:00:00.000Z" })
 }
 
+/// Two agents in one folder are told apart by what each was asked last, for as long as neither
+/// works.
+#[test]
+fn an_agent_at_rest_says_what_it_was_asked_last() {
+    let (claude, main) = StandIn::start("at-rest", &[asked("u1", "Make a file")]);
+    let session = || status(&claude.home)[0]["session"].clone();
+    let is = |state: &str, detail: &str| {
+        let session = session();
+        session["state"]["is"] == state && session["detail"] == detail
+    };
+    until("the message is named", || is("idle", "Make a file"));
+    // Where the iPhone's list looks.
+    assert_eq!(session()["line"], "Make a file");
+    claude.write(&[asked("u2", "\n  Now another\nin the same folder")]);
+    claude.hook(json!({ "hook_event_name": "UserPromptSubmit", "prompt": "Now another" }));
+    until("it works", || is("working", ""));
+    claude.write(&[wrote("a2", "Both are there")]);
+    claude.hook(json!({ "hook_event_name": "Stop", "last_assistant_message": "Both are there" }));
+    until("it has finished", || is("finished", "Now another"));
+    main.stop();
+    let _main = Main::start(&claude.home);
+    until("the next one says the same", || is("finished", "Now another"));
+}
+
 /// A question is open and a message waits behind it. Claude Code would run the message after the
 /// Esc of Stop, and puts it back into its box once it is stopped again.
 #[test]

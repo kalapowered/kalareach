@@ -291,7 +291,18 @@ impl Live {
         let at_the_prompt = self.info.state == SessionState::Idle
             && self.info.app.as_deref() == Some("shell")
             && self.info.kind == SessionKind::Shell;
-        self.info.detail = if at_the_prompt { self.ran.clone() } else { String::new() };
+        let at_rest = self.info.kind == SessionKind::Agent
+            && matches!(self.info.state, SessionState::Idle | SessionState::Finished { .. });
+        self.info.detail = match (at_the_prompt, at_rest) {
+            (true, _) => self.ran.clone(),
+            // What it was asked last tells two agents in one folder apart.
+            (_, true) => self.talk.last_said().unwrap_or_default().to_owned(),
+            _ => String::new(),
+        };
+        if at_rest && self.info.state == SessionState::Idle && self.info.line.is_empty() {
+            // Where the iPhone's list looks.
+            self.info.line.clone_from(&self.info.detail);
+        }
         let stopped = self.agent.as_ref().filter(|agent| agent.stopped && !agent.passed);
         if let Some(agent) = stopped.filter(|_| at_the_prompt) {
             let colon = if agent.said.is_empty() { "" } else { ": " };
@@ -1172,10 +1183,16 @@ impl Hub {
         if live.agent.is_some() && matches!(item.what, What::Said { queued: false, .. }) {
             self.list.notify_one();
         }
+        let said = matches!(item.what, What::Said { .. });
         let event = live.talk.put(session, item);
         live.dirty = true;
         live.wake.notify_one();
         self.send(event);
+        drop(state);
+        if said {
+            // Its row in the list may name this message.
+            self.update(session, |_| {});
+        }
     }
 
     /// Reads or changes a conversation, and tells the phones what became of it.

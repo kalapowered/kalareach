@@ -87,7 +87,8 @@ pub struct Session {
     /// The program in front works and takes more text: "queue" and "now" both make sense.
     #[serde(default)]
     pub can_queue: bool,
-    /// A quiet second line that tells it apart: the last command of an idle shell, or empty.
+    /// A quiet second line that tells it apart: the last command of an idle shell, the start of the
+    /// last message to an agent that isn't working, or empty.
     #[serde(default)]
     #[cfg_attr(feature = "uniffi", uniffi(default = ""))]
     pub detail: String,
