@@ -41,10 +41,15 @@ final class FakeWorld {
         }
         if scenario == "took-off" { account = FakeData.tookOff }
         if scenario == "told" { account = FakeData.told }
-        // Somebody else answers while an answer is written here.
+        // Somebody else answers while an answer is written here: a while after its first letter, however long it
+        // took to get there.
         if scenario == "question-goes" {
-            after(30_000) {
-                if let ask = self.cards[0].asks.first { self.finish(0, ask, by: "Riley's iPad", reply: "Both") }
+            Task {
+                let typed = NotificationCenter.default.notifications(named: UITextView.textDidChangeNotification)
+                for await _ in typed.map({ _ in true }) { break }
+                after(15_000) {
+                    if let ask = self.cards[0].asks.first { self.finish(0, ask, by: "Riley's iPad", reply: "Both") }
+                }
             }
         }
         // Another dialog takes the first one's place, perhaps under a finger.
