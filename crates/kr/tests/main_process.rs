@@ -2437,6 +2437,34 @@ fn an_agent_at_rest_says_what_it_was_asked_last() {
     until("the next one says the same", || is("finished", "Now another"));
 }
 
+/// An agent that ends its turn on a question in plain words waits for an answer, and the list says
+/// what it asks until it has one.
+#[test]
+fn an_agent_at_rest_says_what_it_asks() {
+    let (claude, main) = StandIn::start("asks", &[asked("u1", "Prepare the beta")]);
+    let is = |state: &str, detail: &str| {
+        let session = status(&claude.home)[0]["session"].clone();
+        session["state"]["is"] == state && session["detail"] == detail
+    };
+    let turn = |id: &str, says: &str, writes: &str| {
+        claude.write(&[asked(&format!("u{id}"), says)]);
+        claude.hook(json!({ "hook_event_name": "UserPromptSubmit", "prompt": says }));
+        until("it works", || is("working", ""));
+        claude.write(&[wrote(&format!("a{id}"), writes)]);
+        claude.hook(json!({ "hook_event_name": "Stop", "last_assistant_message": writes }));
+    };
+    let question = "May the beta start at noon?";
+    turn("2", "Upload it", &format!("It is uploaded.\n\n{question}"));
+    until("it asks", || is("finished", question));
+    call(&claude.home, json!({ "do": "seen", "session": claude.id }), None);
+    until("somebody has looked, and hasn't answered", || is("idle", question));
+    main.stop();
+    let _main = Main::start(&claude.home);
+    until("the next one says the same", || is("idle", question));
+    turn("3", "Yes, at noon", "It starts at noon.");
+    until("it has its answer", || is("finished", "Yes, at noon"));
+}
+
 /// A question is open and a message waits behind it. Claude Code would run the message after the
 /// Esc of Stop, and puts it back into its box once it is stopped again.
 #[test]

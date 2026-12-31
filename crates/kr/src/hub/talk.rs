@@ -572,6 +572,17 @@ impl Talk {
         })
     }
 
+    /// What the agent wrote last, until somebody has written to it.
+    pub fn last_wrote(&self) -> Option<&str> {
+        let words = |item: &&Item| {
+            matches!(item.what, What::Wrote { .. } | What::Said { queued: false, held: false, .. })
+        };
+        match &self.items.iter().rev().find(words)?.what {
+            What::Wrote { text, .. } => Some(text),
+            _ => None,
+        }
+    }
+
     pub fn item(&self, id: &str) -> Option<&Item> {
         self.items.iter().rev().find(|item| item.id == id)
     }

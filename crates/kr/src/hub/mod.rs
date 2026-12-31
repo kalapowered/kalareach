@@ -25,6 +25,7 @@ mod made;
 mod password;
 mod plugin;
 mod proto;
+pub mod question;
 mod ran;
 mod row;
 mod run;
@@ -312,8 +313,14 @@ impl Live {
             && matches!(self.info.state, SessionState::Idle | SessionState::Finished { .. });
         self.info.detail = match (at_the_prompt, at_rest) {
             (true, _) => self.ran.clone(),
-            // What it was asked last tells two agents in one folder apart.
-            (_, true) => self.talk.last_said().unwrap_or_default().to_owned(),
+            // What it asks wants an answer. Otherwise what it was asked last tells two agents in one
+            // folder apart.
+            (_, true) => self
+                .talk
+                .last_wrote()
+                .and_then(question::at_the_end)
+                .or_else(|| self.talk.last_said().map(str::to_owned))
+                .unwrap_or_default(),
             _ => String::new(),
         };
         if at_rest && self.info.state == SessionState::Idle && self.info.line.is_empty() {
