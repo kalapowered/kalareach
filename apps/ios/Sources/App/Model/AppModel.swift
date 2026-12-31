@@ -163,6 +163,7 @@ final class AppModel {
             away = Set(UserDefaults.standard.stringArray(forKey: "away") ?? [])
         }
         noteAway()
+        noteResuming()
         Task {
             if await Notifications.status() == .notDetermined { canOffer = true } else { offerAnswered() }
         }
@@ -172,6 +173,7 @@ final class AppModel {
             { [weak self] cards in
                 self?.machines = cards
                 self?.noteAway()
+                self?.noteResuming()
                 self?.arrived()
                 self?.tidy()
             },
@@ -409,6 +411,18 @@ final class AppModel {
         open(ref)
     }
 
+    /// The programs that offered to take up an earlier conversation. At work an agent doesn't offer it, and
+    /// just then somebody asks whether it can be ended.
+    @ObservationIgnored private var resuming: Set<String> = []
+
+    private func noteResuming() {
+        // A shell's own commands may have that picture too.
+        for session in machines.flatMap(\.sessions)
+        where session.isAgent && session.commands.contains(where: { $0.icon == "resume" }) {
+            if let app = session.app { resuming.insert(app) }
+        }
+    }
+
     /// What ending a session would stop, or nothing if nothing runs in it.
     func wouldStop(_ session: Session) -> String? {
         if session.isAgent { return session.displayName }
@@ -421,14 +435,17 @@ final class AppModel {
         return session.app == "shell" ? nil : session.displayName
     }
 
-    /// What to ask before ending a session, or nothing if ending it loses nothing. A computer that
+    /// What to say before ending a session, or nothing if ending it loses nothing. A computer that
     /// can't be reached may run something by now that this phone hasn't heard of.
-    func endQuestion(_ ref: SessionRef, _ session: Session) -> String? {
+    func endWarning(_ ref: SessionRef, _ session: Session) -> String? {
         let unsure = card(ref.machine)?.link.isConnected == true ? nil : session.displayName
-        if let stops = wouldStop(session) ?? unsure { return "End this session? \(stops) stops." }
+        if let stops = wouldStop(session) ?? unsure {
+            let resumes = session.isAgent && session.app.map(resuming.contains) == true
+            return "\(stops) stops." + (resumes ? " You can continue this conversation later." : "")
+        }
         let failed = card(ref.machine)?.unsent.contains(ref.session) == true
         if failed || stores[ref]?.draft.isEmpty == false || unwritten[ref]?.text.isEmpty == false {
-            return "End this session? What you haven't sent is lost."
+            return "What you haven't sent is lost."
         }
         return nil
     }

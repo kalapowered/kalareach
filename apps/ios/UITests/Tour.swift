@@ -960,6 +960,41 @@ class Screens: XCTestCase {
         shot("20-back-and-followed")
     }
 
+    /// Ending says what it stops, and of an agent that can take up its conversation again, that too.
+    func testEndingSaysWhatGoesOn() {
+        open("quiet")
+        let says = { [app] (words: String) in
+            app.staticTexts.matching(NSPredicate(format: "label == %@", words)).firstMatch
+        }
+        pull("session-site")
+        tap("session-site")
+        tap("session-title")
+        button("End session")
+        let all = "Claude Code stops. You can continue this conversation later."
+        XCTAssertTrue(says(all).waitForExistence(timeout: 4), "it doesn't say that it can go on")
+        XCTAssertTrue(says("End this session?").exists)
+        shot("92-end-an-agent")
+        // At work it doesn't offer to take one up, and it can all the same.
+        open("stream-pause")
+        tap("session-claude")
+        XCTAssertTrue(exists("command-claude/model"))
+        tap("message-field")
+        app.typeText("Go on")
+        tap("send")
+        XCTAssertTrue(exists("stop"))
+        tap("session-title")
+        button("End session")
+        XCTAssertTrue(says(all).waitForExistence(timeout: 4), "it doesn't say so of one that works")
+        // A program that keeps no conversation says only that it stops.
+        open("nano")
+        pull("session-nano")
+        tap("session-nano")
+        tap("session-title")
+        button("End session")
+        XCTAssertTrue(says("nano stops.").waitForExistence(timeout: 4), "it doesn't say what stops")
+        shot("92-end-nano")
+    }
+
     /// "End session" on a session opened over another goes back one screen, not two.
     func testEndingGoesBackOneScreen() {
         open("demo")

@@ -17,7 +17,8 @@ struct SessionView: View {
     @State private var pane = Pane.conversation
     /// Which way the last move between sessions went, so the pages slide that way.
     @State private var forward = true
-    @State private var closing = false
+    /// What to say before it is ended, while that is asked.
+    @State private var closing: String?
     @State private var web: WebTarget?
     /// A file that a link in a reply names, while it comes.
     @State private var linked: String?
@@ -38,7 +39,9 @@ struct SessionView: View {
                 ref: ref, session: session, screenTitle: store.screen?.title,
                 pane: Binding { pane } set: { show($0) }, move: move,
                 end: {
-                    if let session, model.endQuestion(ref, session) == nil { model.end(ref) } else { closing = true }
+                    // One that isn't known is asked about too.
+                    let warning = session.map { model.endWarning(ref, $0) } ?? ""
+                    if let warning { closing = warning } else { model.end(ref) }
                 })
             LinkNotice(link: card?.link ?? store.link)
             if let name = linked?.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last {
@@ -112,10 +115,13 @@ struct SessionView: View {
             if ended { leave() }
         }
         .confirmationDialog(
-            session.flatMap { model.endQuestion(ref, $0) } ?? "End this session?",
-            isPresented: $closing, titleVisibility: .visible
-        ) {
+            "End this session?",
+            isPresented: Binding(get: { closing != nil }, set: { if !$0 { closing = nil } }),
+            titleVisibility: .visible, presenting: closing
+        ) { _ in
             Button("End session", role: .destructive) { model.end(ref) }
+        } message: { warning in
+            if !warning.isEmpty { Text(warning) }
         }
     }
 

@@ -4,7 +4,7 @@ import SwiftUI
 
 struct MachinesList: View {
     @Environment(AppModel.self) private var model
-    @State private var ending: (ref: SessionRef, question: String)?
+    @State private var ending: (ref: SessionRef, warning: String)?
     /// Machines whose idle and finished sessions are unfolded.
     @State private var unfolded: Set<String> = []
 
@@ -108,11 +108,13 @@ struct MachinesList: View {
         .scrollContentBackground(.hidden)
         .environment(\.defaultMinListRowHeight, 1)
         .confirmationDialog(
-            ending?.question ?? "End this session?",
+            "End this session?",
             isPresented: Binding(get: { ending != nil }, set: { if !$0 { ending = nil } }),
-            titleVisibility: .visible, presenting: ending?.ref
-        ) { ref in
-            Button("End session", role: .destructive) { model.end(ref) }
+            titleVisibility: .visible, presenting: ending
+        ) { ending in
+            Button("End session", role: .destructive) { model.end(ending.ref) }
+        } message: {
+            Text($0.warning)
         }
     }
 
@@ -173,8 +175,8 @@ struct MachinesList: View {
 
     /// With nothing to lose it ends at once. Otherwise ask, and say what is lost.
     private func askToEnd(_ ref: SessionRef, _ session: Session) {
-        if let question = model.endQuestion(ref, session) {
-            ending = (ref, question)
+        if let warning = model.endWarning(ref, session) {
+            ending = (ref, warning)
         } else {
             model.end(ref)
         }
