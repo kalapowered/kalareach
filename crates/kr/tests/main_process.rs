@@ -1031,7 +1031,7 @@ fn a_main_process_goes_on_where_the_installed_version_is_gone() {
     let home = Home::new("gone");
     let kr = home.0.join("versions").join(env!("CARGO_PKG_VERSION")).join("kr");
     std::fs::create_dir_all(kr.parent().unwrap()).unwrap();
-    std::fs::copy(KR, &kr).unwrap();
+    copy_kr(kr.parent().unwrap());
     std::fs::create_dir(home.0.join("bin")).unwrap();
     std::os::unix::fs::symlink("../versions/9.9.9/kr", home.0.join("bin/kr")).unwrap();
     let log = home.0.join("kr.log");
@@ -1045,6 +1045,12 @@ fn a_main_process_goes_on_where_the_installed_version_is_gone() {
     assert_eq!(status(&home)[0]["session"]["id"], session.as_str());
     let said = std::fs::read_to_string(&log).unwrap();
     assert_eq!(said.matches(" runs\n").count(), 1, "{said}");
+}
+
+/// By another process, so that none that a test beside this one starts at that moment holds the new
+/// file open for writing: a program can't be started then.
+fn copy_kr(folder: &Path) {
+    assert!(Command::new("cp").arg(KR).arg(folder.join("kr")).status().unwrap().success());
 }
 
 fn signal(process: i32, signal: i32) {
@@ -1067,7 +1073,7 @@ impl Three {
         let home = Home::new(name);
         let version = home.0.join("versions").join(env!("CARGO_PKG_VERSION"));
         std::fs::create_dir_all(&version).unwrap();
-        std::fs::copy(KR, version.join("kr")).unwrap();
+        copy_kr(&version);
         std::fs::create_dir(home.0.join("bin")).unwrap();
         std::os::unix::fs::symlink(version.join("kr"), home.0.join("bin/kr")).unwrap();
         let main = Three::main(&home);
@@ -1078,6 +1084,11 @@ impl Three {
         let hangs = info(&ids[0]).holder.cast_signed();
         let shells = [&ids[1], &ids[2]].map(|id| info(id).shell.cast_signed());
         signal(hangs, libc::SIGSTOP);
+        // On a busy computer it goes on for a while after the signal.
+        until("it hangs", || {
+            let state = Command::new("ps").args(["-o", "stat=", "-p", &hangs.to_string()]).output();
+            state.unwrap().stdout.starts_with(b"T")
+        });
         (Three { home, ids, hangs, shells }, main)
     }
 
