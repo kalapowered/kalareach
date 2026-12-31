@@ -107,6 +107,13 @@ impl Phone {
     }
 
     async fn sign_in_as(&self, email: &str) {
+        self.give_code(email).await;
+        // What is on the account comes to the screens by a thread of its own, a moment later.
+        let there = |card: AccountCard| card.email.as_deref() == Some(email) && !card.looking;
+        wait("the account's list", || there(self.account())).await;
+    }
+
+    async fn give_code(&self, email: &str) {
         self.core.send_code(email.into()).await.expect("a code is mailed");
         self.core.sign_in(email.into(), testing::CODE.into()).await.expect("signed in");
     }
@@ -1204,7 +1211,7 @@ async fn a_list_that_did_not_come_is_not_shown_as_no_computers() {
     // The code is taken and the first look for the list fails.
     testing::book().account(OWNER).down = true;
     let phone = Phone::new(&machine, "phone", "iPhone", Arc::default());
-    phone.sign_in_as(OWNER).await;
+    phone.give_code(OWNER).await;
     wait("signed in", || phone.account().email.is_some()).await;
     assert!(phone.account().looking, "{:?}", phone.account());
     testing::book().account(OWNER).down = false;
