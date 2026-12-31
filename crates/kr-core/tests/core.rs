@@ -886,13 +886,23 @@ async fn what_is_typed_while_nobody_knows_the_program_is_typed_into_none() {
     let fake = Fake::start().await;
     let phone = paired("unknown", &fake).await;
     let terminal = phone.terminal(&fake);
+    let front = || phone.core.machines()[0].sessions[0].front;
+    let problems = || phone.screen.problems.lock().unwrap().len();
+    // The terminal can be there before the list says what is in front.
+    fake.print(b"<1>");
+    wait("the terminal", || phone.screen.drawn.lock().unwrap().ends_with(b"<1>")).await;
     fake.unknown_program();
-    wait("unknown", || phone.core.machines()[0].sessions[0].front == 0).await;
+    wait("unknown", || front() == 0).await;
+    terminal.type_in(b"make clean\r".to_vec());
+    wait("told", || problems() == 1).await;
     phone.away().await;
     terminal.type_in(b"make clean\r".to_vec());
+    wait("told again", || problems() == 2).await;
     phone.core.active(true);
-    wait("told", || phone.screen.problems.lock().unwrap().len() == 1).await;
     fake.another_program();
+    wait("known again", || front() == 1).await;
+    fake.print(b"<2>");
+    wait("the terminal again", || phone.screen.drawn.lock().unwrap().ends_with(b"<2>")).await;
     terminal.type_in(b"y".to_vec());
     wait("the next key", || fake.done(|d| d.typed == b"y")).await;
 }

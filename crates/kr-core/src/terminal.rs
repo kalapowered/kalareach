@@ -416,7 +416,8 @@ impl Terminal {
     }
 
     /// Numbers typed bytes and holds them until the machine has typed them. `away`: there is no
-    /// connection, so what is held waits.
+    /// connection, so what is held waits. Those for program zero are given up at once: the session
+    /// doesn't answer the computer yet, so nobody knows what is in front, and the picture is old.
     fn keep(&mut self, (bytes, at, front): (Vec<u8>, u64, Option<u64>), away: bool) -> Vec<Term> {
         if away && self.lapsed {
             return Vec::new();
@@ -425,7 +426,7 @@ impl Terminal {
             Some(first) if away => first.at.min(at),
             _ => at,
         };
-        if too_old(oldest) {
+        if too_old(oldest) || front == Some(0) {
             self.lapsed = away;
             self.lapse();
             return Vec::new();
@@ -459,12 +460,10 @@ impl Terminal {
     }
 
     /// Before what waited goes out on a new connection: it must not be old, and the program that
-    /// it was typed into must still be in front. Zero is no program: the session didn't answer the
-    /// computer then, so nobody knows what the keys were for.
+    /// it was typed into must still be in front.
     fn check_held(&mut self) {
         let front = front(&self.shared, &self.machine, &self.session);
-        let changed =
-            |input: &Input| input.front.is_some_and(|typed| typed == 0 || Some(typed) != front);
+        let changed = |input: &Input| input.front.is_some() && input.front != front;
         if self.unsure.iter().any(|input| too_old(input.at) || changed(input)) {
             self.lapse();
         }
