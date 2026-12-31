@@ -3125,7 +3125,8 @@ fn what_the_background_asks_is_answered_on_a_phone_whoever_shows_it() {
 /// restart, every phone would ring for it a second time.
 #[test]
 fn what_claude_code_asks_at_its_start_keeps_its_id_over_a_restart() {
-    let trust = "Yes, I trust this folder\\r\\n enter to confirm";
+    let trust = "Trust this folder?\\r\\n\\r\\n /tmp/x\\r\\n\\r\\n Yes, I trust this folder\\r\\n \
+                 enter to confirm";
     let style = "Choose the text style\\r\\n 1. Dark\\r\\n enter to continue";
     for (name, dialog) in [("trust", trust), ("style", style)] {
         let home = Home::new(name);
