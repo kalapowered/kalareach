@@ -1147,6 +1147,93 @@ class Screens: XCTestCase {
         }
     }
 
+    /// An agent asks up to four questions at once: at every size of text the next one is out of sight.
+    func testNextOfFourQuestions() {
+        for size in ["L", "AccessibilityXXXL"] {
+            for card in [true, false] {
+                let name = "\(card ? "card" : "sheet")-\(size)"
+                fourQuestions(size, card: card)
+                var led = 0
+                for (question, answer) in [("Which fruit?", "Red"), ("Which season?", "Apple"), ("Which animal?", "Spring")] {
+                    choose(answer, name)
+                    led += next(question, name)
+                }
+                XCTAssertGreaterThan(led, 0, "\(name): the button never had to lead anywhere")
+                choose("Otter", name)
+                let send = app.buttons["send-answer"].firstMatch
+                XCTAssertEqual(send.label, "Send answer", name)
+                drag(to: send, "\(name): the button")
+                send.tap()
+                XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "ask-card").firstMatch
+                    .waitForNonExistence(timeout: 6), "\(name): the card stays")
+            }
+        }
+    }
+
+    /// From the end of the card the button leads back to what was left out, as often as it is tapped.
+    func testNextFromTheEndOfTheQuestions() {
+        for size in ["L", "AccessibilityXXXL"] {
+            for card in [true, false] {
+                let name = "\(card ? "card" : "sheet")-end-\(size)"
+                fourQuestions(size, card: card)
+                choose("Red", name)
+                var led = 0
+                for _ in 0..<2 {
+                    drag(to: app.staticTexts["Which animal?"].firstMatch, "\(name): the last question")
+                    choose("Otter", name)
+                    led += next("Which fruit?", name)
+                }
+                // On a big phone's sheet both can be in sight.
+                XCTAssertGreaterThan(led, 0, "\(name): the button never had to lead anywhere")
+            }
+        }
+    }
+
+    private func fourQuestions(_ size: String, card: Bool) {
+        open("four-questions", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory\(size)"])
+        XCTAssertTrue(exists("ask-card"))
+        // The card and the sheet take no touches while they rise.
+        sleep(2)
+        guard card else { return }
+        drag(to: app.buttons["not-now"].firstMatch, "Not now")
+        tap("not-now")
+        sleep(1)
+        pull("session-release")
+        tap("session-release")
+        XCTAssertTrue(exists("ask-card"))
+        sleep(2)
+    }
+
+    private func choose(_ answer: String, _ name: String) {
+        let choice = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", answer)).firstMatch
+        drag(to: choice, "\(name): \(answer)")
+        choice.tap()
+    }
+
+    /// Taps the button, which leads to this question unless it is in sight. Gives 1 if it led there.
+    private func next(_ question: String, _ name: String) -> Int {
+        let send = app.buttons["send-answer"].firstMatch
+        let words = app.staticTexts[question].firstMatch
+        drag(to: send, "\(name): the button")
+        guard send.label == "Next question" else {
+            XCTAssertTrue(words.isHittable, "\(name): \(question) is out of sight, and nothing leads to it")
+            return 0
+        }
+        send.tap()
+        XCTAssertTrue(words.wait(for: \.isHittable, toEqual: true, timeout: 3), "\(name): \(question) isn't brought into view")
+        shot("87-\(name)-\(question.dropFirst(6).dropLast())")
+        return 1
+    }
+
+    /// Within the card, which ends above the bar.
+    private func drag(to element: XCUIElement, _ name: String) {
+        for _ in 0..<16 where !element.isHittable {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)))
+        }
+        XCTAssertTrue(element.isHittable, "\(name) is out of reach")
+    }
+
     private func answerTwo(_ name: String) {
         let choice = { [app] (words: String) in
             app.buttons.matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch

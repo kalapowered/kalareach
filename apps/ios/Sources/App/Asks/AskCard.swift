@@ -11,10 +11,11 @@ struct AskCard: View {
     var roomy = false
     /// For what only the terminal can answer.
     var openTerminal: (() -> Void)? = nil
-    /// Brings the card's start into view, or one of its questions, where the card is in a page that
-    /// scrolls. `start` is what that page calls its start.
-    var show: (String) -> Void = { _ in }
-    static let start = "ask-start"
+    /// Scrolls the page that the card is in to this height, for the start or for one of its questions.
+    /// By height and not by name: on iOS 27 a ScrollViewReader doesn't get to a question.
+    var show: (CGFloat) -> Void = { _ in }
+    /// The coordinate space of what scrolls.
+    nonisolated static let page = "ask-page"
 
     @Environment(AppModel.self) private var model
     @Environment(\.verticalSizeClass) private var screenHeight
@@ -120,7 +121,7 @@ struct AskCard: View {
                     // The card goes when the screen is back to normal, so a key doesn't put it away.
                     DialogAnswer(
                         machine: open.machine.id, title: text, rows: rows, keys: keys, seen: seen,
-                        openTerminal: openTerminal, next: { show(Self.start) }
+                        openTerminal: openTerminal, next: { show(0) }
                     ) { [model] key in
                         try await model.deliver(open, .key(key: key, seen: seen))
                     }
@@ -479,7 +480,7 @@ private struct QuestionAnswer: View {
     /// The one question in a sheet, set as its headline.
     let large: Bool
     /// Brings a question into view where the whole card scrolls.
-    let show: (String) -> Void
+    let show: (CGFloat) -> Void
 
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var type
@@ -489,6 +490,9 @@ private struct QuestionAnswer: View {
     @State private var picked: [String: Set<String>] = [:]
     /// The questions whose words are in view.
     @State private var seen: Set<String> = []
+    /// Where each question begins in what scrolls.
+    @State private var tops: [String: CGFloat] = [:]
+    @State private var position = ScrollPosition()
     @State private var typed: [String: String] = [:]
 
     private var busy: Bool { answering?.state == .sending || answering?.state == .done }
@@ -510,18 +514,17 @@ private struct QuestionAnswer: View {
     }
 
     private var content: some View {
-        ScrollViewReader { list in
-            VStack(alignment: .leading, spacing: Space.m) {
-                if let limit {
-                    ScrollView { all }
-                        .scrollBounceBehavior(.basedOnSize)
-                        .fadingEdges()
-                        .frame(height: height == 0 ? nil : min(height, limit))
-                } else {
-                    all
-                }
-                button { limit == nil ? show($0) : list.scrollTo($0, anchor: .top) }
+        VStack(alignment: .leading, spacing: Space.m) {
+            if let limit {
+                ScrollView { all.coordinateSpace(.named(AskCard.page)) }
+                    .scrollPosition($position)
+                    .scrollBounceBehavior(.basedOnSize)
+                    .fadingEdges()
+                    .frame(height: height == 0 ? nil : min(height, limit))
+            } else {
+                all
             }
+            button
         }
     }
 
@@ -546,7 +549,9 @@ private struct QuestionAnswer: View {
                 }
                 // It comes to stand below the edge that fades.
                 .padding(.top, Self.fade)
-                .id(place(question))
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(AskCard.page)).minY } action: {
+                    tops[question.id] = $0
+                }
                 .padding(.top, -Self.fade)
             }
         }
@@ -557,15 +562,16 @@ private struct QuestionAnswer: View {
 
     private static let fade: CGFloat = 24
 
-    private func place(_ question: Question) -> String { "\(open.mark)/\(question.id)" }
-
     /// While one is answered and another isn't, it leads to that one if it is out of sight.
-    private func button(_ show: @escaping (String) -> Void) -> some View {
+    private var button: some View {
         let open = questions.first { !answered($0) }
         let next = open.flatMap { questions.contains(where: answered) && !seen.contains($0.id) ? $0 : nil }
         return Button {
             guard let next else { return send() }
-            withAnimation(still ? nil : Motion.quick) { show(place(next)) }
+            let top = tops[next.id] ?? 0
+            withAnimation(still ? nil : Motion.quick) {
+                if limit == nil { show(top) } else { position.scrollTo(y: top) }
+            }
             heard = next.id
         } label: {
             if answering?.state == .done {

@@ -289,28 +289,28 @@ private struct SessionCard: View {
     let others: Int
     let openTerminal: () -> Void
     let limit: CGFloat
+    @State private var position = ScrollPosition(edge: .top)
 
     var body: some View {
-        ScrollViewReader { page in
-            Capped(limit: limit) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: Space.xs) {
-                        // One card for each ask: what was chosen for one must not stand on the next.
-                        AskCard(open: open, openTerminal: openTerminal, show: { page.scrollTo($0, anchor: .top) })
-                            .id(open.mark)
-                        if others > 0 {
-                            Text(others == 1 ? "1 more after this" : "\(others) more after this")
-                                .font(Type.note)
-                                .foregroundStyle(.inkThird)
-                        }
+        Capped(limit: limit) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    // One card for each ask: what was chosen for one must not stand on the next.
+                    AskCard(open: open, openTerminal: openTerminal, show: { position.scrollTo(y: $0) })
+                        .id(open.mark)
+                    if others > 0 {
+                        Text(others == 1 ? "1 more after this" : "\(others) more after this")
+                            .font(Type.note)
+                            .foregroundStyle(.inkThird)
                     }
-                    .padding(Space.s)
-                    .id(AskCard.start)
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                .fadingEdges()
-                .scrollIndicatorsFlash(onAppear: true)
+                .padding(Space.s)
+                .coordinateSpace(.named(AskCard.page))
             }
+            .scrollPosition($position)
+            .scrollBounceBehavior(.basedOnSize)
+            .fadingEdges()
+            .scrollIndicatorsFlash(onAppear: true)
         }
         .background {
             ZStack {

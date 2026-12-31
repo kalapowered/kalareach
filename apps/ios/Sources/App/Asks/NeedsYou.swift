@@ -124,50 +124,50 @@ private struct NeedsYouView: View {
     @State private var leaving = false
     /// Somebody else answered what was on screen.
     @State private var faster: String?
+    @State private var position = ScrollPosition(edge: .top)
 
     private var queue: [OpenAsk] { model.asksToShow.filter { !model.hasCard($0) } }
 
     var body: some View {
-        ScrollViewReader { page in
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.m) {
-                    if let shown {
-                        header(shown)
-                        if let faster {
-                            Label(faster, systemImage: "checkmark.circle")
-                                .font(Type.name)
-                                .frame(maxWidth: .infinity, minHeight: 80, alignment: .leading)
-                                .accessibilityIdentifier("already-answered")
-                        } else {
-                            // As it stands now: a dialog's screen changes under its card.
-                            let now = model.openAsks.first { $0.id == shown.id } ?? shown
-                            AskCard(
-                                open: now, roomy: true, openTerminal: { openSession(now, terminal: true) },
-                                show: { page.scrollTo($0, anchor: .top) }
-                            )
-                            // As in the session: what was written for one must not stand on the next.
-                            .id(now.mark)
-                            Button("Not now") {
-                                model.notNow(shown)
-                                advance()
-                            }
-                            .buttonStyle(.plainLink)
-                            .accessibilityIdentifier("not-now")
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.m) {
+                if let shown {
+                    header(shown)
+                    if let faster {
+                        Label(faster, systemImage: "checkmark.circle")
+                            .font(Type.name)
+                            .frame(maxWidth: .infinity, minHeight: 80, alignment: .leading)
+                            .accessibilityIdentifier("already-answered")
+                    } else {
+                        // As it stands now: a dialog's screen changes under its card.
+                        let now = model.openAsks.first { $0.id == shown.id } ?? shown
+                        AskCard(
+                            open: now, roomy: true, openTerminal: { openSession(now, terminal: true) },
+                            show: { position.scrollTo(y: $0) }
+                        )
+                        // As in the session: what was written for one must not stand on the next.
+                        .id(now.mark)
+                        Button("Not now") {
+                            model.notNow(shown)
+                            advance()
                         }
+                        .buttonStyle(.plainLink)
+                        .accessibilityIdentifier("not-now")
                     }
                 }
-                .padding(.horizontal, Space.page)
-                .padding(.top, Space.l)
-                .id(AskCard.start)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured($0 + Space.m) }
             }
-            .scrollBounceBehavior(.basedOnSize)
-            // Very large text goes on below the screen, with the answers at its end. The next ask begins at
-            // its start, wherever the last one was left.
-            .fadingEdges()
-            .scrollIndicatorsFlash(trigger: shown?.id)
-            .onChange(of: shown?.id) { _, _ in page.scrollTo(AskCard.start, anchor: .top) }
+            .padding(.horizontal, Space.page)
+            .padding(.top, Space.l)
+            .coordinateSpace(.named(AskCard.page))
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured($0 + Space.m) }
         }
+        .scrollPosition($position)
+        .scrollBounceBehavior(.basedOnSize)
+        // Very large text goes on below the screen, with the answers at its end. The next ask begins at
+        // its start, wherever the last one was left.
+        .fadingEdges()
+        .scrollIndicatorsFlash(trigger: shown?.id)
+        .onChange(of: shown?.id) { _, _ in position.scrollTo(edge: .top) }
         .onAppear { advance() }
         .onChange(of: model.standingAsks.map(\.id)) { _, _ in check() }
         .onChange(of: model.answering) { _, _ in check() }

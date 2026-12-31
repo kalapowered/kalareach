@@ -160,6 +160,21 @@ enum FakeData {
         return ask
     }
 
+    /// As many as an agent asks at once. More than two don't fit on a card at any size of text.
+    static var four: Ask {
+        var ask = release
+        ask.what = .question(questions: [
+            ("Which colour?", ["Red", "Blue", "Green"]), ("Which fruit?", ["Apple", "Mango", "Cherry"]),
+            ("Which season?", ["Spring", "Summer", "Autumn"]), ("Which animal?", ["Otter", "Heron", "Badger"]),
+        ].enumerated().map { number, one in
+            Question(
+                id: "\(number)", text: one.0,
+                choices: one.1.map { Choice(id: $0, name: $0, detail: "A few words on it") },
+                many: false, free: true, secret: false)
+        })
+        return ask
+    }
+
     static var release: Ask {
         Ask(
             id: "ask-branch", session: "release", app: "claude", appName: "Claude Code",
@@ -436,13 +451,14 @@ enum FakeData {
                 cards[0].sessions[i].state = .idle
                 for j in cards[0].sessions[i].commands.indices { cards[0].sessions[i].commands[j].icon = "" }
             }
-        case "question", "two-questions", "questions":
+        case "question", "two-questions", "questions", "four-questions":
             cards[0].sessions.insert(
                 session("release", "Claude Code", app: "claude", folder: home + "/work/app",
                         state: .needsYou(since: ago(200)), kind: .agent), at: 0)
             cards[0].asks = switch name {
             case "two-questions": [release, migration]
             case "questions": [twice]
+            case "four-questions": [four]
             default: [release]
             }
         case "nano":
