@@ -86,9 +86,12 @@ pub fn ensure_main() -> anyhow::Result<()> {
     })?;
     // A test has a home of its own, which the installed service doesn't serve.
     let service = std::env::var_os("KR_HOME").is_none();
+    // The system checks a program that it has not run before, which takes seconds. A copy of our
+    // own that started meanwhile would keep the service's one from ever running.
+    let until = Instant::now() + Duration::from_secs(15);
     let started = service
         && if cfg!(target_os = "macos") {
-            launchd_starts()
+            launchd_starts(until)
         } else if cfg!(target_os = "linux") {
             unit().exists() && quiet(Command::new("systemctl").args(["--user", "start", UNIT]))
         } else {
@@ -98,11 +101,9 @@ pub fn ensure_main() -> anyhow::Result<()> {
             let started = false;
             started
         };
-    // The system checks a program that it has not run before, which takes seconds. A copy of our
-    // own that started meanwhile would keep the service's one from ever running.
-    if !started || !wait(Duration::from_secs(15)) {
+    if !started || !answers_by(until) {
         detach().context("KalaReach didn't start")?;
-        if !wait(Duration::from_secs(5)) {
+        if !answers_by(Instant::now() + Duration::from_secs(5)) {
             // Two computers may have started it at once.
             not_elsewhere()?;
             bail!("KalaReach didn't start. Restart this computer. Log: {}", log());
@@ -115,10 +116,31 @@ pub fn ensure_main() -> anyhow::Result<()> {
 /// launchd, which reads its jobs some seconds later, so the job is loaded here then. What the window
 /// started itself would belong to the app of the window, and macOS would ask about the person's
 /// folders in the name of that app.
-fn launchd_starts() -> bool {
-    let kick = || quiet(Command::new("/bin/launchctl").args(["kickstart", &launchd_target()]));
+///
+/// For a program that can't start, a damaged or deleted one for example, `kickstart` waits for ever,
+/// as no other command of `launchctl` does. So it ends at `until`, and has been asked all the same.
+fn launchd_starts(until: Instant) -> bool {
+    let kick = || {
+        let mut command = Command::new("/bin/launchctl");
+        ends_by(until, command.args(["kickstart", &launchd_target()])).unwrap_or(true)
+    };
     // Of two windows only one loads it. The other one is refused, and finds it loaded.
     plist().exists() && (kick() || load_agent() || kick())
+}
+
+/// Whether it did what it was for. One that still runs at `until` is ended, and gives None.
+fn ends_by(until: Instant, command: &mut Command) -> Option<bool> {
+    let Ok(mut runs) = silent(command).spawn() else { return Some(false) };
+    loop {
+        match runs.try_wait() {
+            Ok(Some(status)) => return Some(status.success()),
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(2)),
+            _ => break,
+        }
+    }
+    let _ = runs.kill();
+    let _ = runs.wait();
+    None
 }
 
 /// Gives launchd the job, which starts at once. It fails where the job is loaded or switched off,
@@ -143,15 +165,14 @@ fn log() -> String {
     paths::log().display().to_string()
 }
 
-fn wait(for_at_most: Duration) -> bool {
-    let start = Instant::now();
-    while start.elapsed() < for_at_most {
-        if answers() {
-            return true;
+fn answers_by(until: Instant) -> bool {
+    while !answers() {
+        if Instant::now() >= until {
+            return false;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    false
+    true
 }
 
 pub fn answers() -> bool {
@@ -207,8 +228,11 @@ fn start_main(kr: &std::path::Path, args: &[&str]) -> std::io::Result<()> {
 }
 
 pub(super) fn quiet(command: &mut Command) -> bool {
-    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    command.status().is_ok_and(|status| status.success())
+    silent(command).status().is_ok_and(|status| status.success())
+}
+
+fn silent(command: &mut Command) -> &mut Command {
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
 }
 
 fn remove(file: PathBuf) -> anyhow::Result<()> {
@@ -373,4 +397,20 @@ fn install_systemd() -> anyhow::Result<()> {
         ensure_main()?;
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_that_never_ends_is_ended() {
+        let after = |seconds| Instant::now() + Duration::from_secs(seconds);
+        assert_eq!(ends_by(after(20), &mut Command::new("true")), Some(true));
+        assert_eq!(ends_by(after(20), &mut Command::new("false")), Some(false));
+        assert_eq!(ends_by(after(20), &mut Command::new("/no/such/program")), Some(false));
+        let late = after(30);
+        assert_eq!(ends_by(after(1), Command::new("sleep").arg("60")), None);
+        assert!(Instant::now() < late);
+    }
 }
