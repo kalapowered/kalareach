@@ -156,8 +156,12 @@ final class AppModel {
         self.keeps = keeps
         machines = core.machines()
         #if DEBUG
-        // The stand-in computers have been there for a while.
-        if core is FakeCore { offered = !machines.isEmpty }
+        // The stand-in computers have been there for a while. A new simulator can take minutes to say
+        // whether it was asked about notifications.
+        if core is FakeCore {
+            offered = !machines.isEmpty
+            canOffer = true
+        }
         #endif
         if keeps {
             restore(Kept.read())
