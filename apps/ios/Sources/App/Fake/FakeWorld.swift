@@ -309,11 +309,18 @@ final class FakeWorld {
     func older(_ machine: String, _ session: String) async {
         let key = "\(machine)/\(session)"
         let before = (items[key] ?? []).filter { $0.place < first[key] ?? 0 }
-        // Late, when the finger is off: a page that they move shows it.
-        try? await Task.sleep(for: .seconds(2))
+        // Late, when the finger is off: a page that they move shows it. The agent goes on meanwhile.
+        try? await Task.sleep(for: .seconds(1.5))
+        if scenario == "long-way" {
+            add(machine, session, .wrote(text: "Said while the older rows are on their way.", writing: false))
+        }
+        try? await Task.sleep(for: .seconds(0.5))
         guard let page = before.suffix(60).first else { return }
         first[key] = page.place
         conversations[key]?.items(items: before.suffix(60), fresh: false, older: before.count > 60)
+        guard scenario == "long-way" else { return }
+        try? await Task.sleep(for: .seconds(0.1))
+        add(machine, session, .wrote(text: "Said right after they came.", writing: false))
     }
 
     private func add(_ machine: String, _ session: String, _ what: What) {
@@ -321,7 +328,8 @@ final class FakeWorld {
         let n = (items[key]?.map(\.place).max() ?? 0) + 1
         let item = Item(id: "item-\(n)", rev: 1, place: n, at: Date.now.millis, what: what)
         items[key, default: []].append(item)
-        conversations[key]?.items(items: [item], fresh: false, older: false)
+        let older = first[key] ?? 0 > items[key]?.first?.place ?? 0
+        conversations[key]?.items(items: [item], fresh: false, older: older)
     }
 
     /// A long answer that grows as one item, as an agent's does, also while nobody looks.

@@ -379,6 +379,8 @@ private struct ItemList: View {
     @State private var drawn = 60
     /// Earlier rows are coming in above what is read, which stays where it is.
     @State private var revealing = false
+    /// The first row before they came in.
+    @State private var first: String?
 
     var body: some View {
         ScrollView {
@@ -436,8 +438,10 @@ private struct ItemList: View {
         .onScrollGeometryChange(for: ScrollGeometry.self) { @Sendable scroll in scroll } action: { old, new in
             hand.length = new.contentSize.height
             // Rows came in above somebody who reads there. SwiftUI's anchor only holds a page that is at its end.
+            // Before and after they arrive, only what comes in at the end makes the page longer.
             let grown = new.contentSize.height - old.contentSize.height
-            if revealing, !following, grown > 0, new.below - old.below > grown / 2 {
+            if revealing, !following, tail.rows.first?.id != first, grown > 0, new.below - old.below > grown / 2 {
+                first = tail.rows.first?.id
                 return hand.goesOn(by: grown)
             }
             let resized = new.contentInsets != old.contentInsets || new.containerSize != old.containerSize
@@ -630,6 +634,7 @@ private struct ItemList: View {
         guard !loadingOlder, !revealing else { return }
         loadingOlder = true
         revealing = true
+        first = tail.rows.first?.id
         let ask = !tail.more
         drawn += 60
         Task {

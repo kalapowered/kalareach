@@ -44,8 +44,8 @@ extension Screens {
             XCTAssertGreaterThan(before.number, last - 25, "rows were skipped")
             last = before.number
             if last < 90 { break }
-            // A page of the computer takes two seconds.
-            if n % 4 == 3 {
+            // A page of the computer takes two seconds, and something new comes in at the end before it.
+            if n % 4 == 3 || last < 145 {
                 Thread.sleep(forTimeInterval: 2.5)
                 XCTAssertEqual(tops[before.number] ?? 0, before.top, accuracy: 1, "row \(before.number) moved by itself")
             }
