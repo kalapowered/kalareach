@@ -245,10 +245,6 @@ impl Actor {
                 Err(end) => {
                     if matches!(end, End::Lost) {
                         pause = longer(pause);
-                        // Without a network a new endpoint would only cost the battery.
-                        if self.shared.online() {
-                            self.shared.net.failed();
-                        }
                         self.set_link(MachineLink::Away { since: self.seen() });
                     }
                     end
@@ -312,7 +308,7 @@ impl Actor {
 
     async fn dial(&mut self) -> Result<Line, End> {
         // After a change of the network it goes by a new endpoint, if none is in use.
-        self.shared.net.renew_unused().await;
+        self.shared.net.renew_unused(self.shared.online()).await;
         let mut renewals = self.shared.net.renewals();
         let began = Instant::now();
         // Set by a change of the network that this try outlives.

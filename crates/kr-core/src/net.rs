@@ -29,11 +29,16 @@ const FRESH: Duration = Duration::from_secs(1);
 pub(crate) const GROWN: Duration = Duration::from_secs(2);
 
 /// How long an endpoint has to get onto a relay before another takes its place, while no computer can
-/// be reached. iroh waits up to 16 seconds between its tries, and tells nothing apart from that: its
-/// `network_change` does nothing as long as the phone's own addresses are the same, as they are when
-/// only the router has lost its line. A new endpoint tries at once, and often. A slow line takes
-/// several seconds for one relay, so this must not be shorter.
+/// be reached. iroh waits up to 16 seconds between its tries, and its `network_change` does nothing
+/// as long as the phone's own addresses are the same, as they are when only the router has lost its
+/// line. A new endpoint tries at once, and often.
 const TIRED: Duration = Duration::from_secs(8);
+/// After so many that got onto none, each has as long again: a line can be so slow that one needs
+/// more.
+const TIRES: u32 = 4;
+/// One that has chosen its relay has heard from it, so there is a line. On a slow one it takes up to
+/// 20 seconds more until it is connected, and a new endpoint would only begin anew.
+const SLOW: Duration = Duration::from_secs(24);
 
 pub(crate) struct Net {
     key: SecretKey,
@@ -63,6 +68,8 @@ struct Times {
     made: Option<Instant>,
     /// When the network last changed, or the app came to the front.
     moved: Option<Instant>,
+    /// How many endpoints in a row got onto no relay.
+    tired: u32,
 }
 
 /// An endpoint, which closes once nothing uses it any more.
@@ -135,7 +142,9 @@ impl Net {
     /// The network changed, or the app came to the front. This is noted before anybody is told, so
     /// that an endpoint which is made because of it doesn't count as one from before.
     pub(crate) fn moved(&self) {
-        self.times().moved = Some(Instant::now());
+        let mut times = self.times();
+        times.moved = Some(Instant::now());
+        times.tired = 0;
     }
 
     fn times(&self) -> MutexGuard<'_, Times> {
@@ -160,11 +169,19 @@ impl Net {
         !relays.is_empty() && !relays.iter().any(|relay| relay.is_connected())
     }
 
-    /// Locked, the endpoint is only being made, and that takes no time.
-    fn on_relay(&self) -> bool {
-        let Ok(endpoint) = self.endpoint.try_lock() else { return true };
-        let relays = endpoint.as_ref().map(|endpoint| endpoint.home_relay_status().get());
-        relays.is_some_and(|relays| relays.iter().any(|relay| relay.is_connected()))
+    /// Whether the endpoint has had its time and is on no relay. One that is on a relay is fine, and
+    /// the computer is off.
+    fn is_tired(&self, endpoint: &Bound) -> bool {
+        let relays = endpoint.home_relay_status().get();
+        let mut times = self.times();
+        if relays.iter().any(|relay| relay.is_connected()) {
+            times.tired = 0;
+            return false;
+        }
+        let time = if relays.is_empty() { TIRED * (1 + times.tired / TIRES) } else { SLOW };
+        let tired = times.made.is_some_and(|made| made.elapsed() >= time);
+        times.tired += u32::from(tired);
+        tired
     }
 
     /// On Android only the app hears of a change, so the endpoint is told: it then looks for its
@@ -178,14 +195,21 @@ impl Net {
 
     pub(crate) fn connected(&self) -> Connected {
         self.lines.fetch_add(1, Ordering::SeqCst);
+        self.times().tired = 0;
         Connected(self.lines.clone())
     }
 
     /// Before a computer is dialled: renews only while no other is connected. One that replies
-    /// stays where it is, and one that doesn't renews for all of them.
-    pub(crate) async fn renew_unused(&self) {
-        if self.lines.load(Ordering::SeqCst) == 0 && self.is_old() {
+    /// stays where it is, and one that doesn't renews for all of them. Without a network a new
+    /// endpoint would only cost the battery, unless the old one is from before that.
+    pub(crate) async fn renew_unused(&self, online: bool) {
+        if self.lines.load(Ordering::SeqCst) > 0 {
+            return;
+        }
+        if self.is_old() {
             self.renew().await;
+        } else if online {
+            self.replace(|endpoint| self.is_tired(endpoint)).await;
         }
     }
 
@@ -199,24 +223,19 @@ impl Net {
         }
     }
 
-    /// A dial came to nothing. Has the next one made on a new endpoint, if this one has had its time and
-    /// is on no relay. One that is on a relay is fine, and the computer is off.
-    pub(crate) fn failed(&self) {
-        let tired = self.times().made.is_some_and(|made| made.elapsed() >= TIRED);
-        if tired && self.lines.load(Ordering::SeqCst) == 0 && !self.on_relay() {
-            self.moved();
-        }
-    }
-
     /// Has the next use make a new endpoint, if the network changed since this one was made and
     /// nothing holds it. For a connection that doesn't reply after a change, so its age is no matter.
     pub(crate) async fn renew(&self) {
-        let changed = |_: &mut Arc<Bound>| {
+        self.replace(|_| {
             let times = self.times();
             times.made.zip(times.moved).is_some_and(|(made, moved)| moved > made)
-        };
+        })
+        .await;
+    }
+
+    async fn replace(&self, spent: impl FnOnce(&Bound) -> bool) {
         if let Ok(_free) = self.held.try_write()
-            && let Some(old) = self.endpoint.lock().await.take_if(changed)
+            && let Some(old) = self.endpoint.lock().await.take_if(|endpoint| spent(endpoint))
         {
             old.retired.retire();
             self.renewals.send_modify(|renewals| *renewals += 1);
@@ -289,27 +308,33 @@ mod tests {
     #[tokio::test]
     async fn an_endpoint_that_gets_onto_no_relay_gives_way_after_a_while() {
         kr_net::testing::local();
+        let ago = |time| Instant::now().checked_sub(time).expect("this computer runs for longer");
         let net = Net::new(SecretKey::generate());
         let first = net.endpoint().await.expect("bound");
-        let same = async || {
-            net.failed();
-            net.renew_unused().await;
-            Arc::ptr_eq(&first, &net.endpoint().await.expect("bound"))
-        };
-        assert!(same().await, "it had no time at all");
         // A computer that is off says nothing about it, however long that goes on.
         timeout(Duration::from_secs(20), first.online()).await.expect("on a relay");
-        let long_ago =
-            Instant::now().checked_sub(TIRED * 2).expect("this computer runs for longer");
-        net.times().made = Some(long_ago);
-        assert!(same().await, "it was on its relay");
-        // This one has only begun to look for a relay.
+        net.times().made = Some(ago(TIRED * 9));
+        net.renew_unused(true).await;
+        assert!(Arc::ptr_eq(&first, &net.endpoint().await.expect("bound")), "it was on its relay");
+
+        // From here on each has only begun to look for a relay.
         let net = Net::new(SecretKey::generate());
-        let first = net.endpoint().await.expect("bound");
-        net.times().made = Some(long_ago);
-        net.failed();
-        net.renew_unused().await;
-        assert!(!Arc::ptr_eq(&first, &net.endpoint().await.expect("bound")), "it stayed");
+        let stays = async |age: Duration, online| {
+            let before = net.endpoint().await.expect("bound");
+            net.times().made = Some(ago(age));
+            net.renew_unused(online).await;
+            Arc::ptr_eq(&before, &net.endpoint().await.expect("bound"))
+        };
+        assert!(stays(TIRED / 2, true).await, "it had no time");
+        assert!(stays(TIRED * 9, false).await, "the phone has no network");
+        for _ in 0..TIRES {
+            assert!(!stays(TIRED, true).await, "it had its time");
+        }
+        assert!(stays(TIRED, true).await, "the line is slow, so it has longer");
+        assert!(!stays(TIRED * 2, true).await, "that was longer");
+        net.moved();
+        net.renew().await;
+        assert!(!stays(TIRED, true).await, "another network begins anew");
     }
 
     #[tokio::test]
@@ -319,11 +344,11 @@ mod tests {
         let first = net.endpoint().await.expect("bound");
         // The app hears what network it is on.
         net.moved();
-        net.renew_unused().await;
+        net.renew_unused(true).await;
         assert!(Arc::ptr_eq(&first, &net.endpoint().await.expect("bound")), "it made another");
         // It may have been a real change, so it isn't forgotten.
         sleep(GROWN).await;
-        net.renew_unused().await;
+        net.renew_unused(true).await;
         assert!(!Arc::ptr_eq(&first, &net.endpoint().await.expect("bound")), "it kept an old one");
     }
 }
