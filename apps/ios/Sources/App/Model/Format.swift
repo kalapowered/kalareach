@@ -134,6 +134,16 @@ extension Session {
 
     var isAgent: Bool { kind == .agent }
 
+    /// The last message to an agent that is at rest. Empty for anything else, and from a computer that
+    /// doesn't send it.
+    var lastMessage: String {
+        guard isAgent else { return "" }
+        return switch state {
+        case .idle, .finished: detail
+        default: ""
+        }
+    }
+
     /// What it is called in a list. Where a shell waits for a command, computers up to version 0.1.1968 send
     /// the shell's own name, which says nothing to most people. Once those are gone, the title is enough.
     var displayName: String {

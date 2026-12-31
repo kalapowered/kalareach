@@ -127,16 +127,22 @@ struct SessionRow: View {
             second(lastWords)
         } else if case .working = session.state, !lastWords.isEmpty {
             // The last words of what works now.
-            lastLine.foregroundStyle(.inkSecond)
-        } else if case .idle = session.state, !lastWords.isEmpty {
-            // What an idle one did last, which tells shells in one folder apart.
-            lastLine.foregroundStyle(.inkThird)
+            quiet(lastWords).foregroundStyle(.inkSecond)
+        } else if !atRest.isEmpty {
+            quiet(atRest).foregroundStyle(.inkThird)
         }
     }
 
-    private var lastLine: some View {
+    /// What tells two at rest in one folder apart: the last message to an agent, or what was done last.
+    private var atRest: String {
+        if !session.lastMessage.isEmpty { return session.lastMessage }
+        if case .idle = session.state { return lastWords }
+        return ""
+    }
+
+    private func quiet(_ words: String) -> some View {
         // The end of a command's line says how it went, so a long command loses its middle.
-        Text(lastWords).font(session.kind == .shell ? Type.monoNote : Type.second)
+        Text(words).font(session.kind == .shell ? Type.monoNote : Type.second)
             .asWritten()
             .lineLimit(type.isAccessibilitySize ? 3 : 1)
             .truncationMode(session.kind == .shell ? .middle : .tail)

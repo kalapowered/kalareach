@@ -861,6 +861,20 @@ class Screens: XCTestCase {
         shot("44-line-breaks")
     }
 
+    /// Two agents at rest in one folder read the same but for what each was asked last.
+    func testWhatAnAgentAtRestWasAsked() {
+        open("demo")
+        notNow()
+        let row = app.descendants(matching: .any).matching(identifier: "session-site").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 6))
+        XCTAssertTrue(row.label.contains("Add a pricing page"), "the row says only: \(row.label)")
+        tap("session-claude")
+        tap("session-title")
+        let entry = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Add a pricing page")).firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 6), "the menu doesn't say it")
+        shot("48-asked-menu")
+    }
+
     /// A screen that moved to the session under it, and went back: that session is still followed.
     func testBackFromAMoveStaysFollowed() {
         open("demo")

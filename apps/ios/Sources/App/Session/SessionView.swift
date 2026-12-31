@@ -237,7 +237,11 @@ private struct SessionHeader: View {
                 Section(card.machine.name) {
                     ForEach(sessions) { other in
                         let to = SessionRef(machine: card.machine.id, session: other.id)
-                        let state = card.asks.contains { $0.session == other.id } ? "Needs you" : other.stateWord
+                        let needs = card.asks.contains { $0.session == other.id }
+                        // A menu shows all of a text, however many lines it takes.
+                        let message = other.lastMessage.count > 60 ? other.lastMessage.prefix(59) + "…" : other.lastMessage[...]
+                        let state = needs ? "Needs you"
+                            : [other.stateWord, String(message)].filter { !$0.isEmpty }.joined(separator: " · ")
                         // The system's own tick is on the session one is in, and nowhere else: the state
                         // is in words, because the list's sign for "done" is a tick too.
                         Toggle(isOn: Binding(get: { to == ref }, set: { _ in move(to, after(to)) })) {
