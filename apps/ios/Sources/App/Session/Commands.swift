@@ -278,6 +278,7 @@ enum Picture {
         case "boost": "bolt"
         case "context": "chart.pie"
         case "usage": "chart.bar"
+        case "permissions": "checkmark.shield"
         default: nil
         }
     }
