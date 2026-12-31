@@ -18,6 +18,7 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.waitUntilDoesNotExist
 import androidx.compose.ui.test.waitUntilExactlyOneExists
@@ -33,6 +34,7 @@ import to.kala.reach.fake.FakeData
 import to.kala.reach.model.Go
 import to.kala.reach.model.Prefs
 import to.kala.reach.model.SessionRef
+import uniffi.kr_wire.Ask
 import uniffi.kr_wire.AskWhat
 import uniffi.kr_wire.Question
 
@@ -95,6 +97,27 @@ class QuestionsTest {
         }
     }
 
+    @Test
+    fun whoSaysWhatToDoInsteadInTheSheetReachesSend() = withKeyboard { said("needs-you") }
+
+    @Test
+    fun whoSaysWhatToDoInsteadOnTheCardReachesSend() = withKeyboard { said("ask-card") }
+
+    /** The other field that a card has: what a program is to do instead of what it asked to do. */
+    private fun said(place: String) = shown(place, FakeData.change(false)) { ask ->
+        val model = app.model(null)
+        screen.runOnUiThread { model.work(model.openAsks.first { it.ask.id == ask.id }).say = "" }
+        val send = inside(place, hasTestTag("say-send"))
+        until(send)
+        val field = inside(place, hasTestTag("say"))
+        finger(field)
+        screen.waitUntil("the keyboard didn't come up", 10_000) { keyboard() }
+        for (lines in listOf(1, 4, 8)) {
+            screen.onNode(field).performTextReplacement(List(lines) { "line $it" }.joinToString("\n"))
+            until(send)
+        }
+    }
+
     private fun answered(place: String) = asked(place) { answer(place, it) }
 
     private fun answer(place: String, questions: List<Question>) {
@@ -132,10 +155,13 @@ class QuestionsTest {
         screen.waitUntil("the keyboard is still up", 10_000) { !keyboard() }
     }
 
-    private fun asked(place: String, block: (List<Question>) -> Unit) {
+    private fun asked(place: String, block: (List<Question>) -> Unit) =
+        shown(place, FakeData.four()) { block((it.what as AskWhat.Question).questions) }
+
+    private fun shown(place: String, what: Ask, block: (Ask) -> Unit) {
         Prefs(app).askedNotifications = true
         // What has been answered doesn't come up again.
-        val ask = FakeData.four().copy(id = "$place-${System.nanoTime()}")
+        val ask = what.copy(id = "$place-${System.nanoTime()}")
         ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java).putExtra("fake", "held")).use {
             lateinit var core: FakeCore
             keyboard = {
@@ -150,7 +176,7 @@ class QuestionsTest {
                 core = (app.model(null).core as FakeCore).apply { asks(listOf(ask)) }
             }
             try {
-                block((ask.what as AskWhat.Question).questions)
+                block(ask)
             } finally {
                 it.onActivity {
                     core.asks(emptyList())

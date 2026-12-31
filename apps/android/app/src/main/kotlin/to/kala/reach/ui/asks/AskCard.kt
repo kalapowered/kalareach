@@ -9,15 +9,22 @@ import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import to.kala.reach.design.fadeBottom
 import to.kala.reach.design.fadeTop
@@ -329,12 +336,23 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
     Failure(answering)
     val afterTyping = rememberAfterTyping()
     work.say?.let { text ->
+        // Send stays in reach while the field grows, and while the keyboard comes.
+        val below = remember { BringIntoViewRequester() }
+        var tall by remember { mutableIntStateOf(0) }
+        val keyboard = WindowInsets.ime
+        val density = LocalDensity.current
+        LaunchedEffect(tall) {
+            snapshotFlow { keyboard.getBottom(density) }.collectLatest { below.bringIntoView() }
+        }
         OutlinedTextField(
             text, { work.say = it },
-            Modifier.fillMaxWidth().testTag("say"),
+            Modifier.fillMaxWidth().onSizeChanged { tall = it.height }.testTag("say"),
             placeholder = { Text(stringResource(R.string.tell_instead_hint)) },
         )
-        Row(Modifier.fillMaxWidth().watched(still), horizontalArrangement = Arrangement.End) {
+        Row(
+            Modifier.fillMaxWidth().bringIntoViewRequester(below).watched(still).testTag("say-send"),
+            horizontalArrangement = Arrangement.End,
+        ) {
             TextAction(stringResource(R.string.cancel), { work.say = null })
             // The words stay until they have arrived.
             TextAction(
