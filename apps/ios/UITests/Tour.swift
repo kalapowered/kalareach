@@ -544,6 +544,7 @@ class Screens: XCTestCase {
         XCTAssertTrue(says("Waits until Claude Code is done").waitForExistence(timeout: 6), "it still waits for the person")
         XCTAssertFalse(says(note).exists)
         XCTAssertTrue(says("Waits until").waitForNonExistence(timeout: 10), "it never went")
+        XCTAssertTrue(says("Take the newest one").exists, "it is gone")
     }
 
     func testAliases() {

@@ -74,7 +74,7 @@ struct ItemView: View {
 
     /// Beside a card it is the person that it waits for.
     private var queuedNote: String {
-        switch model.openAsks.first(where: { $0.ref == store.ref })?.ask.what {
+        switch model.openAsks.first(where: { $0.ref == store.ref && !model.isAnswered($0) })?.ask.what {
         case .question: "Waits until you answer the question"
         case .permission: "Waits until you allow or deny"
         default: "Waits until \(session?.displayName ?? "it") is done"

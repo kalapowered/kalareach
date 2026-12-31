@@ -75,6 +75,14 @@ extension AppModel {
         }
     }
 
+    /// The answer is on its way, or there.
+    func isAnswered(_ open: OpenAsk) -> Bool {
+        switch answering[open.id]?.state {
+        case nil, .failed: false
+        default: true
+        }
+    }
+
     /// The cards to draw: what waits or is open to be read, and what is being answered and is about to go.
     func cards(for ref: SessionRef) -> [OpenAsk] {
         var cards = askCards.filter { $0.ref == ref }
