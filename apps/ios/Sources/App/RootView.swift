@@ -17,9 +17,12 @@ struct RootView: View {
             .onChange(of: model.owesOffer) { _, _ in next() }
             .onChange(of: model.accountShown) { _, _ in showAsks() }
             .onChange(of: model.sheetsUp) { _, _ in showAsks() }
-            .onChange(of: model.typing) { _, _ in
-                showAsks()
-                model.offerIfNew()
+            .onChange(of: model.typing) { _, typing in
+                Task {
+                    // A box or a list that the keyboard went for isn't up yet, and comes first.
+                    if !typing { try? await Task.sleep(for: .milliseconds(600)) }
+                    next()
+                }
             }
             .onChange(of: model.onScreen) { _, shown in
                 // Not at a start that nobody sees, which brings the session back to the screen: its

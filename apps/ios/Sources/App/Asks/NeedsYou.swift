@@ -22,7 +22,8 @@ final class NeedsYouPresenter: NSObject, UISheetPresentationControllerDelegate {
 
     private var stands: Bool { sheet?.presentingViewController != nil }
 
-    func update(model: AppModel, active: Bool) {
+    /// `again` a second after it was asked before.
+    func update(model: AppModel, active: Bool, again: Bool = false) {
         // Never in front of pairing or typing, and not for what the session on screen already shows.
         guard active, !stands, model.pairing == nil, !model.typing, !model.comparing,
               // One that is asked for and not up yet would never come: this one is in its way.
@@ -38,8 +39,12 @@ final class NeedsYouPresenter: NSObject, UISheetPresentationControllerDelegate {
         guard let top = Self.top() else { return lookAgain(model) }
         let free = top.presentingViewController == nil
         if asks {
-            // With nothing presented there is nothing left to cover.
-            guard model.covers.isEmpty || free else { return }
+            // What covers the screen may be asked for and not up yet, and would never come with this one in its
+            // way. With nothing presented a second later there is nothing left to cover.
+            guard model.covers.isEmpty || free && again else {
+                if free { lookAgain(model) }
+                return
+            }
             self.model = model
             rise(over: top, model: model) { close, measured in
                 NeedsYouView(close: close, measured: measured, showing: { [weak self] in self?.shown = $0 })
@@ -120,7 +125,7 @@ final class NeedsYouPresenter: NSObject, UISheetPresentationControllerDelegate {
         looking = Task { [weak self] in
             guard (try? await Task.sleep(for: .seconds(1))) != nil, let self, !stands else { return }
             model.askUp = false
-            update(model: model, active: UIApplication.shared.applicationState == .active)
+            update(model: model, active: UIApplication.shared.applicationState == .active, again: true)
         }
     }
 
