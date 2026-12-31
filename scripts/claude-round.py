@@ -1055,6 +1055,22 @@ def attach(r):
     check([f["name"] for f in mine[0].get("files", [])] == ["a red square.png"], f"its file: {mine}")
     cards = [i["what"] for i in r.items() if i["what"]["is"] == "file" and i["place"] > mark]
     check(not cards, f"a card for what I sent myself: {cards}")
+    # What isn't a picture stands in Claude Code's own record as its path.
+    base = os.path.join(tempfile.gettempdir(), "kalareach") if WINDOWS else f"/tmp/kalareach-{os.getuid()}"
+    folder = os.path.join(base, r.session)
+    os.makedirs(base, mode=0o700, exist_ok=True)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    path = os.path.join(folder, "Müller's list & more.txt")
+    with open(path, "w") as file:
+        file.write("The word is KIWI.\n")
+    mark = r.place()
+    r.say("Reply with the word PONG, and don't open the file.", files=[path])
+    r.wait("reply", lambda: "pong" in r.said_by_claude(mark).lower(), 90)
+    r.finished()
+    mine = [i["what"] for i in r.items() if i["what"]["is"] == "said" and i["place"] > mark]
+    check(mine and mine[0]["text"].startswith("Reply with"), f"my message: {mine}")
+    check([f["name"] for f in mine[0]["files"]] == [os.path.basename(path)], f"its file: {mine}")
+    shutil.rmtree(folder)
 
 
 def restart(r):
