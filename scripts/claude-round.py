@@ -151,7 +151,7 @@ class Round:
             args = ["-I", server, os.path.join(self.scratch, "pushary-called")]
             json.dump({"mcpServers": {"pushary": {"command": sys.executable, "args": args}}}, file)
         open(os.path.join(zsh, ".zshrc"), "w").write(
-            f"[[ -r {start} ]] && source {start}\nPS1='$ '\nexport PUSHARY_API_KEY=not-a-key\n"
+            f"[[ -r '{start}' ]] && source '{start}'\nPS1='$ '\nexport PUSHARY_API_KEY=not-a-key\n"
             f"export ROUND_MCP={servers}\n")
         # PowerShell has no start file of its own to point at, so the same lines are typed.
         own = os.environ.get("KR_ROUND_PROFILE")
@@ -292,7 +292,14 @@ class Round:
         text = reply.get("bytes", b"").decode("utf-8", "replace")
         return re.sub(r"\x1b(\[[0-9;?<>=]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|.)", " ", text)
 
+    def costs_nothing(self, *keys):
+        """At its limit Claude Code has a menu that buys more with one key. Only Esc may go there."""
+        shown = "".join(self.screen().split()).lower()
+        if "addfunds" in shown and keys != ("esc",):
+            sys.exit("Claude Code is at its limit, and its menu would spend money: the round ends.")
+
     def answer(self, ask, **answer):
+        self.costs_nothing(answer.get("key", "answer"))
         return self.call(do="answer", ask=ask["id"], answer=answer)
 
     def try_say(self, text, when="queue", files=()):
@@ -326,7 +333,8 @@ class Round:
         check(ask["what"]["is"] == "question", ask["what"])
         question = ask["what"]["questions"][0]
         check("trust the files in" in question["text"], question)
-        check("can run code without asking" in question["text"], question)
+        # What it says of the risk has other words in older versions.
+        check("run" in question["text"].split("?", 1)[1], question)
         check([choice["id"] for choice in question["choices"]] == ["yes", "no"], question)
         return ask
 
@@ -344,6 +352,7 @@ class Round:
         return folder
 
     def desk(self, *keys):
+        self.costs_nothing(*keys)
         got = self.call(do="press", session=self.session, front=self.info().get("front", 0),
                         keys=list(keys))
         check(got["got"] == "done", f"keys: {got}")
