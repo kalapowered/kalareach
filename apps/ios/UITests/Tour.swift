@@ -1273,9 +1273,12 @@ class Screens: XCTestCase {
         return 1
     }
 
-    /// Within the card, which ends above the bar.
+    /// Within the card, which ends above the bar. What only begins to show there counts as in reach too,
+    /// and a tap on it goes past it.
     private func drag(to element: XCUIElement, _ name: String) {
-        for _ in 0..<16 where !inReach(element) {
+        let bar = app.textViews["message-field"].firstMatch
+        let end = bar.exists ? bar.frame.minY : app.frame.maxY
+        for _ in 0..<16 where !inReach(element) || element.frame.maxY > end {
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
                 .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)))
         }
