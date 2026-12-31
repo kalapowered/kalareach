@@ -143,11 +143,13 @@ private struct Rows: Layout {
     private func lay(_ buttons: Subviews, place: (LayoutSubview, CGPoint, CGSize) -> Void) -> CGSize {
         let sizes = buttons.map { $0.sizeThatFits(.unspecified) }
         let high = sizes.map(\.height).max() ?? 0
-        let used = (buttons.map { $0[Row.self] }.max() ?? 0) + 1
+        // While something works, all that is left may be of the lower row: they stand in one row then.
+        let first = buttons.map { $0[Row.self] }.min() ?? 0
+        let used = (buttons.map { $0[Row.self] }.max() ?? 0) + 1 - first
         let top = high * CGFloat(max(0, least - used)) / 2
         var ends = Array(repeating: -gap, count: used)
         for (button, size) in zip(buttons, sizes) {
-            let row = button[Row.self]
+            let row = button[Row.self] - first
             place(button, CGPoint(x: ends[row] + gap, y: top + high * CGFloat(row)), size)
             ends[row] += gap + size.width
         }

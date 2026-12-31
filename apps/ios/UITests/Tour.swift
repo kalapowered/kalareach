@@ -388,6 +388,18 @@ class Screens: XCTestCase {
         let list = ["model", "mode", "effort", "ultracode"].map { at("palette-claude/\($0)").minY }
         XCTAssertEqual(list, list.sorted(), "the list has another order")
         shot("27b-one-list")
+        // At work it offers only the second and the fourth, and leaves no empty row above them.
+        open("stream-pause")
+        tap("session-claude")
+        XCTAssertTrue(exists("command-claude/model"))
+        tap("message-field")
+        app.typeText("Go on")
+        tap("send")
+        XCTAssertTrue(exists("stop"))
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "command-claude/model").firstMatch
+            .waitForNonExistence(timeout: 2))
+        XCTAssertEqual(at("command-claude/mode").midY, at("stop").midY, accuracy: 2, "a row is empty")
+        shot("27c-at-work")
     }
 
     func testOfflineAndNoAgents() {
