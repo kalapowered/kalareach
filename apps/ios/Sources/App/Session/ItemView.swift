@@ -71,7 +71,15 @@ struct ItemView: View {
     }
 
     private var home: String { model.card(store.ref.machine)?.machine.home ?? "" }
-    private var queuedNote: String { "Waits until \(session?.displayName ?? "it") is done" }
+
+    /// Beside a card it is the person that it waits for.
+    private var queuedNote: String {
+        switch model.openAsks.first(where: { $0.ref == store.ref })?.ask.what {
+        case .question: "Waits until you answer the question"
+        case .permission: "Waits until you allow or deny"
+        default: "Waits until \(session?.displayName ?? "it") is done"
+        }
+    }
 }
 
 extension Item {

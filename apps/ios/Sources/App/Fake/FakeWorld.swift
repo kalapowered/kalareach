@@ -472,7 +472,9 @@ final class FakeWorld {
                     took: 40, folder: nil))
                 return
             }
-            add(machine, session, .said(text: text, files: files.map(\.file), queued: false, held: false))
+            let asked = card(machine).map { cards[$0].asks.contains { $0.session == session && $0.page == nil } }
+            add(machine, session, .said(text: text, files: files.map(\.file), queued: asked == true, held: false))
+            if asked == true { return }
             change(machine, session) {
                 $0.state = .working(since: Date.now.millis)
                 $0.canQueue = true
@@ -658,6 +660,15 @@ final class FakeWorld {
             $0.canQueue = true
         }
         publish()
+        // What was written meanwhile goes once the turn is done.
+        let key = "\(machine)/\(ask.session)"
+        after(4_000) { [self] in
+            for var item in items[key] ?? [] {
+                guard case .said(let text, let files, true, false) = item.what else { continue }
+                item.what = .said(text: text, files: files, queued: false, held: false)
+                put(key, item)
+            }
+        }
     }
 
     // MARK: Palette

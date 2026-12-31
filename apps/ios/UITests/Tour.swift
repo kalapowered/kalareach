@@ -501,6 +501,39 @@ class Screens: XCTestCase {
         XCTAssertTrue(unsent.firstMatch.waitForNonExistence(timeout: 6))
     }
 
+    /// What is written beside a card waits for the person, not for the agent, and says so until the card is gone.
+    func testMessageBesideACard() {
+        open("two-questions")
+        notNow()
+        notNow()
+        writesBeside("release", "Waits until you answer the question") {
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'main'")).firstMatch.tap()
+            tap("send-answer")
+        }
+        tap("back")
+        writesBeside("claude", "Waits until you allow or deny") { tap("allow") }
+    }
+
+    private func writesBeside(_ session: String, _ note: String, answers: () -> Void) {
+        let says = { [app] (words: String) in
+            app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
+        }
+        pull("session-\(session)")
+        tap("session-\(session)")
+        tap("message-field")
+        app.typeText("Take the newest one")
+        tap("send")
+        XCTAssertTrue(says(note).waitForExistence(timeout: 6), "it doesn't say what it waits for")
+        XCTAssertFalse(says("Waits until Claude Code is done").exists)
+        tap("show-ask")
+        shot("47-beside-a-card-\(session)")
+        XCTAssertTrue(says(note).exists)
+        answers()
+        XCTAssertTrue(says("Waits until Claude Code is done").waitForExistence(timeout: 6), "it still waits for the person")
+        XCTAssertFalse(says(note).exists)
+        XCTAssertTrue(says("Waits until").waitForNonExistence(timeout: 10), "it never went")
+    }
+
     func testAliases() {
         open("aliases")
         notNow()
