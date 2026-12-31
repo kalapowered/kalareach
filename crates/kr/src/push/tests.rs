@@ -447,6 +447,56 @@ async fn a_word_that_asks_stays_until_somebody_has_seen_it() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_question_makes_no_room_for_the_words_after_it() {
+    let mut test = Test::new(&["p1"]).await;
+    typed_ago(&test, Duration::from_secs(600));
+    let asked = ["May the beta start at noon?", "Or shall it start at one?"];
+    for text in ["The build is ready.", asked[0], asked[1], "One helper is done."] {
+        // Until the clock shows another time.
+        std::thread::sleep(Duration::from_millis(5));
+        says(&test, text);
+        sleep(Duration::from_secs(2)).await;
+    }
+    let mut rang = Vec::new();
+    for _ in 0..4 {
+        let push = test.next().await;
+        rang.push((push.note.body, push.note.asks));
+    }
+    rang.sort();
+    let mut all: Vec<_> = asked.map(|text| (text.to_owned(), true)).into();
+    all.extend(["The build is ready.", "One helper is done."].map(|text| (text.to_owned(), false)));
+    all.sort();
+    assert_eq!(rang, all);
+    test.quiet().await;
+}
+
+/// The agent writes a question, sends the same as a word, and ends without another one.
+#[tokio::test(start_paused = true)]
+async fn a_question_that_came_as_a_word_does_not_ring_again_at_the_end_of_the_turn() {
+    let mut test = Test::new(&["p1"]).await;
+    typed_ago(&test, Duration::from_secs(600));
+    let asks = "May the beta start at noon?";
+    test.pusher.hub.writes("s1", "1", asks);
+    says(&test, asks);
+    let word = test.next().await;
+    assert!(word.loud && word.note.asks);
+    std::thread::sleep(Duration::from_millis(5));
+    turn_ends(&test, asks).await;
+    test.quiet().await;
+    drop(test.pusher.hub.looking("s1", "p1"));
+    let over = test.next().await;
+    assert_eq!((over.loud, over.id), (false, word.id));
+    std::thread::sleep(Duration::from_millis(5));
+    turn_ends(&test, asks).await;
+    test.quiet().await;
+    // The next turn asks the same once more.
+    test.pusher.hub.writes("s1", "2", asks);
+    turn_ends(&test, asks).await;
+    assert!(test.next().await.loud);
+    test.quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_question_from_before_a_restart_stays_until_somebody_has_seen_it() {
     let record = std::env::temp_dir().join(format!("kr-asked-{}.json", std::process::id()));
     let at = now() - 60_000;

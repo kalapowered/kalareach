@@ -44,11 +44,15 @@ impl Live {
         self.note(row.map(|(item, _)| item), words, at);
     }
 
-    /// The same question can come as a word and in the conversation, in any order.
+    /// The same question can come as a word and in the conversation, in any order. After an answer
+    /// the same words ask anew.
     fn note(&mut self, item: Option<String>, words: String, at: u64) {
+        let typed = self.phone_typed.max(self.desk.typed);
         match &mut self.talk.question {
             Some(noted) if item.is_some() && noted.item == item => noted.words = words,
-            Some(noted) if noted.item.is_none() && noted.words == words => noted.item = item,
+            Some(noted) if noted.item.is_none() && noted.words == words && typed <= noted.at => {
+                noted.item = item;
+            }
             noted => *noted = Some(Question { item, words, at, met: false }),
         }
     }
@@ -57,6 +61,13 @@ impl Live {
     pub(super) fn asks(&self) -> Option<String> {
         let open = self.talk.question.as_ref().filter(|question| !question.met)?;
         Some(open.words.clone())
+    }
+
+    /// Since when its last words ask this.
+    pub(super) fn asks_since(&self) -> Option<u64> {
+        let (item, _) = self.last_question()?;
+        let question = self.talk.question.as_ref()?;
+        (question.item == Some(item)).then_some(question.at)
     }
 
     fn last_question(&self) -> Option<(String, String)> {
@@ -119,5 +130,22 @@ mod tests {
         moment();
         drop(hub.looking("s", "p1"));
         assert_eq!(detail(), "Prepare the beta");
+
+        // It has come before its row, and after an answer the same words ask anew.
+        for (typed, asks) in [(false, "Prepare the beta"), (true, "Shall I go on?")] {
+            turn(if typed { "The page is there." } else { "All is well." });
+            let (session, app_name) = ("s".to_owned(), "Claude Code".to_owned());
+            hub.word(Word { session, app_name, text: "Shall I go on?".to_owned(), at: now() });
+            moment();
+            drop(hub.looking("s", "p1"));
+            if typed {
+                hub.typed_on_a_phone("s", None);
+            }
+            moment();
+            turn(if typed { "Now that is done.\n\nShall I go on?" } else { "Shall I go on?" });
+            assert_eq!(detail(), asks, "typed: {typed}");
+            moment();
+            drop(hub.looking("s", "p1"));
+        }
     }
 }

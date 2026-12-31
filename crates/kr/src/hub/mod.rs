@@ -672,6 +672,11 @@ impl Hub {
         self.state().sessions.get(session).is_some_and(|live| live.met_since(at))
     }
 
+    /// Since when its last words ask something, whether as a word or at the end of a turn.
+    pub fn asks_since(&self, session: &str) -> Option<u64> {
+        self.state().sessions.get(session)?.asks_since()
+    }
+
     /// Whether the window of this session was closed since then.
     pub fn closed_since(&self, session: &str, at: u64) -> bool {
         self.state().sessions.get(session).is_some_and(|live| live.closed > at)
@@ -1427,6 +1432,15 @@ impl Hub {
             web_apps: Default::default(),
             info,
         });
+    }
+
+    #[cfg(test)]
+    pub fn writes(&self, session: &str, id: &str, text: &str) {
+        let what = What::Wrote { text: text.to_owned(), writing: false };
+        self.put(
+            session,
+            Item { id: id.to_owned(), rev: 0, place: 0, at: now(), what, from: None },
+        );
     }
 
     #[cfg(test)]

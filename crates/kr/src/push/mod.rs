@@ -21,6 +21,7 @@ use crate::hub::{Hub, Now, Word, now, within};
 use crate::link::Tell;
 use crate::paths;
 use kr_net::IntroError;
+use kr_plugin_api::reply::Reply;
 use kr_wire::push::{Note, NoteWhat};
 use kr_wire::{Ask, AskWhat, Event, Session, SessionKind, SessionState};
 pub use note::in_words;
@@ -46,7 +47,8 @@ const WATCHING: Duration = Duration::from_secs(120);
 const OPENED: Duration = Duration::from_secs(5);
 /// An agent's turn that took longer than this is worth a push when it ends, even then.
 const LONG_TURN: Duration = Duration::from_secs(30);
-/// Of the words that an agent has for the person, at most one rings in this time: the last.
+/// Of the words that an agent has for the person, at most one rings in this time: the last. The same
+/// for its questions, which make no room for other words.
 const BETWEEN: Duration = Duration::from_secs(10);
 /// While an ask is open: who has stopped looking, or has only now given a pass.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
@@ -141,8 +143,8 @@ struct Seen {
     open: HashMap<String, oneshot::Sender<()>>,
     /// Since when each session's turn runs.
     working: HashMap<String, u64>,
-    /// Each session's last word.
-    words: HashMap<String, Telling>,
+    /// Each session's last word, and its last question.
+    words: HashMap<(String, bool), Telling>,
 }
 
 /// A word on its way to the phones.
@@ -239,7 +241,7 @@ impl<O: Out> Pusher<O> {
             Event::Session { session } => self.changed(seen, session),
             Event::Ended { session } => {
                 seen.working.remove(&session);
-                seen.words.remove(&session);
+                seen.words.retain(|(of, _), _| *of != session);
             }
             _ => {}
         }
@@ -502,7 +504,12 @@ impl<O: Out> Pusher<O> {
 
     fn ended(&self, session: &Session, at: u64, failed: bool) -> Note {
         let reply = self.hub.last_wrote(&session.id);
-        note::finished(&self.hub.machine(), session, &reply, at, failed)
+        let mut shown = note::finished(&self.hub.machine(), session, &reply, at, failed);
+        // The phones can have that question already, as a word that nothing was written after.
+        if shown.asks && session.line.trim() == Reply::read(&reply).closing() {
+            shown.at = self.hub.asks_since(&session.id).unwrap_or(at);
+        }
+        shown
     }
 
     /// Takes the notification of a turn off the phones that have it, or are about to, once somebody
@@ -579,7 +586,8 @@ impl<O: Out> Pusher<O> {
         let mut rings = if self.at_desk(&word.session) { now + DESK_WAIT } else { now };
         rings = rings.max(self.rings_from);
         let mut before = None;
-        if let Some(last) = seen.words.remove(&word.session) {
+        let of = (word.session.clone(), Reply::read(&word.text).asks().is_some());
+        if let Some(last) = seen.words.remove(&of) {
             let rang = last.settled.swap(true, Ordering::SeqCst);
             (rings, before) = match rang {
                 true => (rings.max(last.rings + BETWEEN), Some(last.task)),
@@ -587,10 +595,10 @@ impl<O: Out> Pusher<O> {
                 false => (rings.max(last.rings), last.before),
             };
         }
-        let (session, settled) = (word.session.clone(), Arc::default());
+        let settled = Arc::default();
         let tell = self.clone().tell(word, rings, Arc::clone(&settled), before.clone());
         let task = tokio::spawn(tell).abort_handle();
-        seen.words.insert(session, Telling { rings, settled, task, before });
+        seen.words.insert(of, Telling { rings, settled, task, before });
     }
 
     async fn tell(
