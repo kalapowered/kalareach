@@ -39,6 +39,7 @@ import to.kala.reach.design.Type
 import to.kala.reach.design.kala
 import to.kala.reach.design.washBrush
 import to.kala.reach.model.Words
+import to.kala.reach.model.isAgent
 import to.kala.reach.model.needsYou
 import uniffi.kr_wire.Ask
 import uniffi.kr_wire.AskWhat
@@ -60,6 +61,14 @@ val Session.signal: Signal
         is SessionState.Idle, is SessionState.Unknown -> Signal.Idle
     }
 
+/** What tells sessions at rest apart: the command that ran last in a shell, the last words said to an agent. */
+val Session.before: String?
+    get() = when {
+        detail.isBlank() -> null
+        isAgent -> start(detail).takeIf { state is SessionState.Idle || state is SessionState.Finished }
+        else -> detail.takeIf { state is SessionState.Idle }
+    }
+
 @Composable
 fun SessionRow(
     session: Session,
@@ -76,8 +85,7 @@ fun SessionRow(
     val needs = session.needsYou && !faded
     val words = if (faded) "" else Words.state(res, session, now)
     val away = stringResource(R.string.asleep)
-    // Tells idle shells apart: what was last run there.
-    val before = session.detail.takeIf { session.state is SessionState.Idle && it.isNotBlank() }
+    val before = session.before
     // What works says its last words, and what asks for a password, which has no card, says that.
     val says = session.line.isNotBlank() && (session.state is SessionState.Working || session.password != null)
     val oneLine = !needs && before == null && !says
@@ -169,6 +177,9 @@ fun SessionRow(
                 says -> Text(
                     session.line.trim(),
                     style = Type.secondary, color = p.inkSecond, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                before != null && session.isAgent -> Text(
+                    before, style = Type.secondary, color = p.inkSecond, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 // The end of a command often says which one it was, unless the computer has cut that off.
                 before != null -> Text(

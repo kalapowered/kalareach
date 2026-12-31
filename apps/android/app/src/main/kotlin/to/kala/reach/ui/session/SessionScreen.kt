@@ -77,10 +77,10 @@ import to.kala.reach.ui.rememberNow
 import to.kala.reach.ui.cramped
 import to.kala.reach.ui.EndQuestion
 import to.kala.reach.ui.terminal.TerminalPane
+import to.kala.reach.ui.home.before
 import uniffi.kr_core.MachineLink
 import uniffi.kr_wire.Session
 import uniffi.kr_wire.SessionKind
-import uniffi.kr_wire.SessionState
 import uniffi.kr_wire.What
 
 private class OpenSession(val commands: Commands) : ViewModel()
@@ -252,9 +252,8 @@ private fun TopBar(
                         text = {
                             Column(Modifier.padding(vertical = 4.dp)) {
                                 Text(Words.name(res, s), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                // Tells idle shells apart, as in the list.
-                                if (s.state is SessionState.Idle && s.detail.isNotBlank()) {
-                                    Text(s.detail, style = Type.caption, color = p.inkSecond, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                s.before?.let {
+                                    Text(it, style = Type.caption, color = p.inkSecond, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 Text(
                                     model.card(other.machine)?.machine.let {
