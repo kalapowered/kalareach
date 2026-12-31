@@ -148,9 +148,10 @@ extension Session {
 
     var isAgent: Bool { kind == .agent }
 
-    /// What one at rest was last told: the message to an agent, the command in a shell. Empty for anything
-    /// else, and from a computer that doesn't send it.
-    var lastTold: String {
+    /// What tells one at rest from the next in its folder: the last command in a shell, and of an agent the
+    /// question that its reply ended on or the last message to it. Empty for anything else, and from a
+    /// computer that doesn't send it.
+    var quietLine: String {
         switch state {
         case .idle, .finished: detail
         default: ""

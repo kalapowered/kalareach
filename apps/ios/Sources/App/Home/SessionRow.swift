@@ -136,8 +136,8 @@ struct SessionRow: View {
     /// What tells two at rest in one folder apart. A shell's line says more than its command: how that went.
     private var atRest: String {
         let line = session.state == .idle ? lastWords : ""
-        if session.isAgent { return session.lastTold.isEmpty ? line : session.lastTold }
-        return line.isEmpty ? session.lastTold : line
+        if session.isAgent { return session.quietLine.isEmpty ? line : session.quietLine }
+        return line.isEmpty ? session.quietLine : line
     }
 
     private func quiet(_ words: String) -> some View {
