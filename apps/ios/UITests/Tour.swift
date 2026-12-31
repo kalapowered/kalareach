@@ -1066,6 +1066,42 @@ class Screens: XCTestCase {
         }
     }
 
+    /// Somebody types, and a question of another session waits for the end of that.
+    private func typeWhileAQuestionWaits() {
+        open("asks-later")
+        tap("session-shell")
+        write()
+        app.typeText("ls")
+        tap("send")
+        write()
+        // It comes some seven seconds after the message.
+        XCTAssertFalse(exists("allow", timeout: 10), "the question came over the typing")
+    }
+
+    /// A command that asks for a line ends the typing too. Its box comes all the same, and the question that
+    /// waited once that is gone.
+    func testBoxComesBeforeAWaitingQuestion() {
+        typeWhileAQuestionWaits()
+        tap("command-start/less")
+        let box = app.alerts.firstMatch
+        XCTAssertTrue(box.waitForExistence(timeout: 4), "no box")
+        app.typeText("notes")
+        XCTAssertFalse(exists("allow", timeout: 3), "the question came over the box")
+        XCTAssertEqual(box.textFields.firstMatch.value as? String, "notes")
+        box.buttons["Cancel"].tap()
+        XCTAssertTrue(exists("allow"), "the question was lost behind the box")
+    }
+
+    /// The same for the list of all commands.
+    func testListComesBeforeAWaitingQuestion() {
+        typeWhileAQuestionWaits()
+        tap("all-commands")
+        XCTAssertTrue(exists("palette-start/less"), "no list")
+        XCTAssertFalse(exists("allow", timeout: 3), "the question came over the list")
+        app.swipeDown(velocity: .fast)
+        XCTAssertTrue(exists("allow"), "the question was lost behind the list")
+    }
+
     /// What a web page or a rich text app copies comes with more than its words. The words are what
     /// is pasted, and a picture and a file still attach.
     func testPasteKeepsWords() {
