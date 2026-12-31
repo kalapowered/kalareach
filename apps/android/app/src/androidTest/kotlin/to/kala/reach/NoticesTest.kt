@@ -134,6 +134,29 @@ class NoticesTest {
         rings("Claude Code")
     }
 
+    /** Nobody may miss that their answer or their message didn't count. */
+    @Test
+    fun whatDidNotGetThroughRingsAlsoWhileOthersShow() = open {
+        fun rings(title: String) {
+            until { shown(title) != null }
+            Thread.sleep(1_000)
+            assertEquals(title, 0, shown(title)!!.flags and SILENT)
+        }
+        finished("codex", "Codex finished")
+        for (end in listOf(End.REFUSED, End.UNKNOWN)) {
+            val (opened, id) = push("studio", "asked, $end")
+            rings("asked, $end")
+            // As long as a person takes to answer.
+            Thread.sleep(3_000)
+            Notifications.outcome(app, id, opened, Outcome(end.name, end), inFront = false)
+            until { words("asked, $end") == end.name }
+            rings("asked, $end")
+        }
+        val ask = OpenAsk(app.model(null).card("studio")!!.machine, null, FakeData.plan())
+        Notifications.notThrough(app, ask, "not through", "Your answer")
+        rings("not through")
+    }
+
     @Test
     fun aQuestionThatComesUpInTheAppMakesNoBannerOfItsOwn() = open { scenario ->
         push("studio", "while the app is open")
