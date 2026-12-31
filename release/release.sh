@@ -393,14 +393,16 @@ done
 # A new installation has nothing to test it with, so it has to start here. Not from a removable
 # volume, which macOS asks about.
 run_folder=$(mktemp -d /private/tmp/kr-release.XXXXXX)
+# With nothing from the shell around it, which may be in a session of an installed kr.
+starts() { env -i HOME="$run_folder" KR_HOME="$run_folder/home" "$run_folder/kr-$1" "${@:2}"; } # processor, words
 for cpu in aarch64 x86_64; do
     arch=$([ "$cpu" = aarch64 ] && echo arm64 || echo x86_64)
     arch -"$arch" /usr/bin/true 2>/dev/null || die "this Mac can't run $arch programs: they need Rosetta"
     # A name for each: macOS keeps what it knows of a program that ran, by its file.
     cp "$out/bin/macos-$cpu" "$run_folder/kr-$cpu"
-    [ "$(HOME=$run_folder KR_HOME=$run_folder/home "$run_folder/kr-$cpu" --version)" = "kr $version" ] ||
+    [ "$(starts "$cpu" --version)" = "kr $version" ] ||
         die "the program for macOS on $cpu doesn't start"
-    HOME=$run_folder KR_HOME=$run_folder/home "$run_folder/kr-$cpu" plugins --hashes | diff "$out/inside" - >&2 ||
+    starts "$cpu" plugins --hashes | diff "$out/inside" - >&2 ||
         die "the program for macOS on $cpu has other plugins"
 done
 rm -rf "${run_folder:?}"

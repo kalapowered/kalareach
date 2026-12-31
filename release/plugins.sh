@@ -93,8 +93,9 @@ get() { # path to
 }
 sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }
 
-# The newest kr, as its signed list names it. It runs in a home of its own, and from a place that
-# macOS doesn't ask about, as it does for a removable volume.
+# The newest kr, as its signed list names it. It runs in a home of its own, with nothing from the shell
+# around it, which may be in a session of an installed kr. And from a place that macOS doesn't ask about,
+# as it does for a removable volume.
 box=$(mktemp -d /private/tmp/kr-plugins.XXXXXX)
 trap 'rm -rf "${box:?}"' EXIT
 get test.manifest "$box/manifest"
@@ -111,9 +112,9 @@ get "$(file path)" "$box/kr.gz"
 gzip -dc "$box/kr.gz" >"$box/kr"
 chmod 755 "$box/kr"
 cp -R "$out/files" "$box/files"
-kr() { HOME=$box KR_HOME=$box/home "$box/kr" "$@"; }
-kr plugins check "$box/files" || die "the plugins aren't ready"
-kr plugins pack "$box/files" "$box/packed" >"$box/contents" || die "the plugins aren't ready"
+newest() { env -i HOME="$box" KR_HOME="$box/home" "$box/kr" "$@"; }
+newest plugins check "$box/files" || die "the plugins aren't ready"
+newest plugins pack "$box/files" "$box/packed" >"$box/contents" || die "the plugins aren't ready"
 
 # A module that is out already stays as it is there: its name is the hash of what it unpacks to, and
 # a list says how large it is packed.
