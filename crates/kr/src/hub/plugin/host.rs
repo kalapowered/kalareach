@@ -104,11 +104,18 @@ impl kr_engine::Host for Host {
 impl Follower {
     /// This module takes the place of the one that failed.
     pub(super) fn goes_on_with(self: &Arc<Self>, module: Arc<Module>) {
+        // The last one may still read how it ended.
+        if !self.is_there() {
+            return;
+        }
         let newer = if module.is_newer() { "a newer one" } else { "the one in this kr" };
         tracing::info!("the plugin {} goes on as {newer}", module.id);
-        *lock(&self.module) = module;
         // What the one before it could read isn't all for this one, nor is what it saved.
-        self.reads.clear();
+        {
+            let mut current = lock(&self.module);
+            *current = module;
+            self.reads.clear();
+        }
         let was_lost = {
             let mut state = self.state();
             state.saved = None;
