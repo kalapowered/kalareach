@@ -1244,6 +1244,9 @@ async fn a_phone_without_a_network_says_so_at_once_and_goes_on_when_it_is_back()
     wait("what waited", || fake.done(|d| d.said == ["later"])).await;
     assert!(back.elapsed() < at_once(), "took {:?}", back.elapsed());
     wait("connected", || link() == MachineLink::Connected).await;
+    // The conversation hears of it a moment after the list has it.
+    let heard = || screen.links.lock().unwrap().last() == Some(&MachineLink::Connected);
+    wait("the conversation", heard).await;
     let links = screen.links.lock().unwrap().clone();
     let offline = MachineLink::Offline { since };
     let from = links.iter().position(|link| *link == offline).expect("the conversation said so");
