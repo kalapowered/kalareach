@@ -316,6 +316,12 @@ pub async fn forget(session: &str, phone: &str) -> io::Result<()> {
     timeout(ANSWER, replied).await.map_err(|_| io::ErrorKind::TimedOut)?
 }
 
+/// Returns once the holder greets, or can't. One that hangs is waited for with one connection for as
+/// long as it takes: it finds each of them when it goes on, and there is no room for many.
+pub async fn greets(session: &str) {
+    let _ = greet(session, "greets").await;
+}
+
 async fn connect(session: &str, screen: &str) -> io::Result<(Stream, proto::Welcome)> {
     timeout(ANSWER, greet(session, screen)).await.map_err(|_| io::ErrorKind::TimedOut)?
 }

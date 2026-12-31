@@ -210,7 +210,7 @@ async fn ends_now(stop: impl Future<Output = ()>) -> bool {
 }
 
 /// All that a main process does. It returns once a new version is installed and may take over.
-async fn until_new_version(hub: &Arc<Hub>, listener: Listener, due: Vec<list::Entry>) {
+async fn until_new_version(hub: &Arc<Hub>, listener: Listener, mut due: Vec<list::Entry>) {
     tokio::spawn(super::serve::accept(hub.clone(), listener));
     super::guard::start(hub.clone());
 
@@ -225,6 +225,8 @@ async fn until_new_version(hub: &Arc<Hub>, listener: Listener, due: Vec<list::En
 
     for id in attach::all(hub).await {
         hub.keep_silent(&id);
+        // It is there, so it must not start a second time.
+        due.retain(|entry| entry.id != id);
         tokio::spawn(attach::keep_trying(hub.clone(), id));
     }
     // What was open before the computer restarted starts again, without holding up the phones.

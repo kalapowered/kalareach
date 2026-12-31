@@ -5,21 +5,22 @@
 
 use super::session::{Cx, Mail, Start, Task, now};
 use super::{Hub, Live, Owner, stash, talk};
-use crate::hold::{Client, From, Screen};
+use crate::hold::{Client, From, Screen, greets};
 use crate::shells::Shell;
 use crate::term::View;
 use crate::{paths, plugins, system};
 use kr_wire::{Session, SessionKind, SessionState, What};
 use std::collections::HashSet;
+use std::io::{Error, ErrorKind};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinSet;
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{sleep, timeout};
 
 /// A holder that hasn't answered for this long hangs, unless the others are as slow.
-const HANGS: Duration = Duration::from_secs(2);
-/// How long after an answer that a holder can't be taken in it is asked again.
+const HANGS: Duration = Duration::from_secs(5);
+/// One that can't be taken in is asked again less and less often, down to this.
 const AGAIN: Duration = Duration::from_secs(60);
 
 /// What is known about a session before its holder is there.
@@ -80,17 +81,17 @@ pub async fn all(hub: &Arc<Hub>) -> Vec<String> {
 
 /// Tries again to take in a holder that didn't answer, until it does or is gone.
 pub async fn keep_trying(hub: Arc<Hub>, id: String) {
+    let mut pause = HANGS;
     loop {
-        let since = Instant::now();
+        greets(&id).await;
         if attach(&hub, &id).await {
             return;
         }
         if !paths::session_socket(&id).exists() {
             return hub.forget_later(&id);
         }
-        // One that hangs may go on at any moment, and trying takes as long as it is waited for. One
-        // that says at once that it can't be taken in won't change its mind soon.
-        sleep(if since.elapsed() < HANGS { AGAIN } else { HANGS }).await;
+        sleep(pause).await;
+        pause = (pause * 2).min(AGAIN);
     }
 }
 
@@ -128,11 +129,18 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
     let screen = || Screen { id: "main".to_owned(), size: None };
     // Once to ask where to go on, and then from there.
     let (info, left, sent) = {
-        let Ok((client, _)) = Client::attach(id, screen(), From::Now).await else {
-            // It waits for locks, which on a network drive can take a while.
-            let id = id.to_owned();
-            let _ = tokio::task::spawn_blocking(move || forget_dead(&id)).await;
-            return false;
+        let (client, _) = match Client::attach(id, screen(), From::Now).await {
+            Ok(attached) => attached,
+            Err(error) => {
+                let kind = error.downcast_ref::<Error>().map(Error::kind);
+                // It connects again, which a holder that hangs may have no more room for, and waits
+                // for locks, which on a network drive can take a while.
+                if matches!(kind, Some(ErrorKind::ConnectionRefused | ErrorKind::NotFound)) {
+                    let id = id.to_owned();
+                    let _ = tokio::task::spawn_blocking(move || forget_dead(&id)).await;
+                }
+                return false;
+            }
         };
         let Ok(info) = client.info().await else { return false };
         // No answer is not the same as nothing kept: what is kept is not to be written over.

@@ -813,7 +813,7 @@ fn a_session_that_does_not_answer_at_first_stays_in_the_list() {
     let _main = Main::start(&home);
     // This is answered once the phones can get in.
     assert_eq!(status(&home).len(), 0);
-    assert!(began.elapsed() < Duration::from_secs(9), "{:?}", began.elapsed());
+    assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
     let new = start(&home, "three");
     let listed = || {
         let list = home.list();

@@ -1147,6 +1147,8 @@ impl Task {
                 shell.runs_in(info.shell);
                 shell.started_as(&info.started_as);
             }
+            // With the buttons that this shell has of its own.
+            self.shell.shown(&self.cx, &self.view);
             // A question may have been open before this task came, whoever typed before that.
             self.question.over();
             self.question.soon();
