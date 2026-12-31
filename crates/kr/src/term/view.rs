@@ -600,6 +600,18 @@ impl View {
         contained(text).flatten().unwrap_or_default()
     }
 
+    /// The row with the cursor, and before it what the rows above hold of its line.
+    pub fn cursor_line(&self) -> (String, String) {
+        let grid = self.emulator.term.grid();
+        let line = || {
+            let at = grid.cursor.point.line.0;
+            let above = draw::first(grid, at).max(0)..at;
+            let above = above.map(|line| draw::whole(draw::row(grid, line))).collect();
+            (above, draw::plain(draw::row(grid, at)))
+        };
+        contained(line).unwrap_or_default()
+    }
+
     fn each_row(&self, show: fn(&[Cell]) -> String) -> Vec<String> {
         let grid = self.emulator.term.grid();
         let rows =

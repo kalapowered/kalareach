@@ -106,8 +106,15 @@ impl Screen {
     fn can_stop(&self, view: &View) -> bool {
         self.plugin().is_none_or(|plugin| {
             let says = &plugin.screen.stop_while;
-            let row = || view.text_rows().into_iter().nth(usize::from(view.cursor().0));
-            says.is_empty() || row().is_some_and(|row| says.iter().any(|one| row.contains(one)))
+            if says.is_empty() {
+                return true;
+            }
+            let (above, row) = view.cursor_line();
+            let line = above.clone() + &row;
+            // What ends above the cursor is the page, whose last line can run into the row of its own
+            // words below.
+            let last = |one: &String| line.rfind(one).map(|at| at + one.len());
+            says.iter().filter_map(last).any(|end| end > above.len())
         })
     }
 
@@ -516,5 +523,32 @@ fn quit(plugin: Option<&Manifest>, app_cursor: bool) -> Option<Vec<Vec<u8>>> {
     match plugin.and_then(|plugin| plugin.screen.quit.as_ref()) {
         Some(keys) => plugins::key_bytes(keys, "", app_cursor),
         None => Some(vec![b"\x04".to_vec()]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kr_wire::TermSize;
+
+    #[test]
+    fn a_pager_has_a_stop_while_it_waits_however_narrow_the_terminal_is() {
+        let stops = |cols: u16, shown: &str| {
+            let mut view = View::new(TermSize { cols, rows: 24 }, 0, "here");
+            view.output(shown.as_bytes());
+            Screen::new(1, "less").can_stop(&view)
+        };
+        for cols in 10..=80 {
+            for key in ["", "^X or "] {
+                let waits = format!("Waiting for data... ({key}interrupt to abort)");
+                assert!(stops(cols, &format!("one\r\n\r\x1b[K\x1b[7m{waits}\x1b[27m")), "{cols}");
+                // On a terminal that has no such looks.
+                assert!(stops(cols, &format!("one\r\n\r\x1b[K{waits}")), "{cols}");
+            }
+            // A line of the page that goes on below the last row.
+            let wide = usize::from(cols) * 2;
+            let page = format!("{:>wide$} \x08", "(interrupt to abort)");
+            assert!(!stops(cols, &format!("{page}\r\x1b[K:")), "{cols}");
+        }
     }
 }

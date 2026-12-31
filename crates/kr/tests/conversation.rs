@@ -4427,6 +4427,40 @@ async fn a_line_goes_to_a_shell_behind_sudo() {
     }
 }
 
+/// Its words about the key that ends a wait go over several rows there, and the page above them can
+/// say the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pager_in_a_narrow_terminal_shows_stop_only_while_it_waits() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    machine.restart();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    let (id, session, phone) = (shell.machine.clone(), shell.session.clone(), shell.phone.clone());
+    let _terminal = shell.core.terminal(id, session, TermSize { cols: 30, rows: 24 }, phone);
+    wait("the width", || (shell.now().size.cols == 30).then_some(())).await;
+    let stops = || shell.now().commands.iter().any(|command| command.id == "screen/stop");
+    let work = machine.home.join("work");
+    std::fs::write(work.join("grows"), "one\ntwo\n").unwrap();
+    shell.start_program("less +F grows").await;
+    shell.offers("screen/stop").await;
+    shell.button("screen/stop", None).await;
+    wait("no Stop", || (!stops()).then_some(())).await;
+    shell.button("screen/quit", None).await;
+    shell.back().await;
+
+    // The last line that fits goes on below, so the pager's own words come right behind it.
+    let last = format!("{:>60} and more", "(interrupt to abort)");
+    std::fs::write(work.join("page"), format!("{}{last}\nend\n", "\n".repeat(21))).unwrap();
+    shell.start_program("less page").await;
+    shell.shows("abort").await;
+    wait("no Stop", || (!stops()).then_some(())).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!stops(), "{:?}", shell.now());
+    shell.button("screen/quit", None).await;
+    shell.back().await;
+}
+
 /// A question comes up just as a phone sends something, so nobody knows whether that is the answer.
 /// It isn't typed as a command later unless the person says so.
 #[tokio::test(flavor = "multi_thread")]

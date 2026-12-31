@@ -214,9 +214,18 @@ pub fn styled(row: &[Cell]) -> String {
 
 /// A row as plain text, one character for each cell it fills.
 pub fn plain(row: &[Cell]) -> String {
+    before(row, used(row, false))
+}
+
+/// The same with the spaces at its end, for a row that goes on in the next one.
+pub fn whole(row: &[Cell]) -> String {
+    before(row, row.len())
+}
+
+fn before(row: &[Cell], end: usize) -> String {
     let mut out = String::new();
     let mut at = 0;
-    while at < used(row, false) {
+    while at < end {
         at += shown(&mut out, row, at);
     }
     out
