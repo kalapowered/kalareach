@@ -417,6 +417,27 @@ async fn a_question_that_was_seen_takes_no_later_one_with_it() {
     test.quiet().await;
 }
 
+/// While a helper in the background still works, the end of a turn is only a word.
+#[tokio::test(start_paused = true)]
+async fn a_word_that_asks_stays_until_somebody_has_seen_it() {
+    let mut test = Test::new(&["p1", "p2"]).await;
+    typed_ago(&test, Duration::from_secs(600));
+    says(&test, "The tests are green. May the beta start at noon?");
+    let (one, two) = (test.next().await, test.next().await);
+    assert_eq!(one.note.title, "Claude Code asks on Studio Mac");
+    assert!(one.note.asks && one.id == two.id);
+    std::thread::sleep(Duration::from_millis(5));
+    turn_ends(&test, "The helper has read all files.").await;
+    assert_ne!(test.next().await.id, one.id);
+    assert!(test.next().await.loud);
+    test.quiet().await;
+    drop(test.pusher.hub.looking("s1", "p1"));
+    for _ in 0..4 {
+        assert!(!test.next().await.loud);
+    }
+    test.quiet().await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_question_from_before_a_restart_stays_until_somebody_has_seen_it() {
     let record = std::env::temp_dir().join(format!("kr-asked-{}.json", std::process::id()));

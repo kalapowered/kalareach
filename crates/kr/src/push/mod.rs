@@ -615,6 +615,11 @@ impl<O: Out> Pusher<O> {
         }
         let folder = self.hub.session(session).map(|session| session.folder).unwrap_or_default();
         let shown = Arc::new(note::word(&self.hub.machine(), &word, &folder));
+        if shown.asks {
+            // It stays until somebody has seen it, whatever is said after it.
+            tokio::spawn(self.clone().rings(shown));
+            return;
+        }
         // Dropped with this task.
         let mut out = JoinSet::new();
         for phone in self.phones().into_iter().filter(|phone| !read.contains(phone)) {

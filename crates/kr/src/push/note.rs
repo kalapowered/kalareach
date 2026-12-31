@@ -510,11 +510,13 @@ pub fn finished(machine: &Machine, session: &Session, reply: &str, at: u64, fail
 
 /// Words that an agent has for the person.
 pub fn word(machine: &Machine, word: &Word, folder: &str) -> Note {
+    let asks = Reply::read(&word.text).asks().is_some();
+    let who = if asks { format!("{} asks", word.app_name) } else { word.app_name.clone() };
     Note {
         machine: machine.id.clone(),
         session: word.session.clone(),
         at: word.at,
-        title: clip(&format!("{} on {}", word.app_name, machine.name), TITLE),
+        title: clip(&format!("{who} on {}", machine.name), TITLE),
         folder: folder_name(folder, &machine.home),
         body: clip(&each_line(&word.text), WORDS),
         // Every app shows it, with no button and nothing to answer.
@@ -523,7 +525,7 @@ pub fn word(machine: &Machine, word: &Word, folder: &str) -> Note {
         open: None,
         cut_ok: false,
         whole: None,
-        asks: false,
+        asks,
     }
 }
 
