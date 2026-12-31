@@ -326,17 +326,27 @@ pub fn starts_at_login() -> bool {
     quiet(Command::new("systemctl").args(["--user", "is-enabled", "--quiet", UNIT]))
 }
 
+/// systemd refuses a program with a quote or a backslash in its path, as below `/home/o'brien`, but
+/// takes such a path as a word that it hands on.
+fn unit_command(kr: &str) -> String {
+    let kr = kr.replace('%', "%%");
+    if !kr.contains(['\'', '"', '\\']) {
+        return format!("\"{kr}\" main");
+    }
+    let kr = kr.replace('\\', r"\\").replace('"', "\\\"").replace('$', "$$");
+    format!("/usr/bin/env \"{kr}\" main")
+}
+
 fn install_systemd() -> anyhow::Result<()> {
     // Containers, WSL and Alpine have no systemd for the user. There `kr` starts it itself.
     if !quiet(Command::new("systemctl").args(["--user", "show-environment"])) {
         return ensure_main();
     }
-    let bin = paths::this_kr();
+    let run = unit_command(&paths::this_kr().display().to_string());
     // KillMode=process: stopping or updating the main process never ends a session.
     let content = format!(
-        "[Unit]\nDescription=KalaReach\n\n[Service]\nExecStart=\"{}\" main\nRestart=on-failure\n\
-         RestartSec=2\nKillMode=process\n\n[Install]\nWantedBy=default.target\n",
-        bin.display()
+        "[Unit]\nDescription=KalaReach\n\n[Service]\nExecStart={run}\nRestart=on-failure\n\
+         RestartSec=2\nKillMode=process\n\n[Install]\nWantedBy=default.target\n"
     );
     write(&unit(), &content)?;
     let _ = quiet(Command::new("systemctl").args(["--user", "daemon-reload"]));
