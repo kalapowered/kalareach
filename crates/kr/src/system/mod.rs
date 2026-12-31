@@ -284,6 +284,7 @@ pub fn boot_id() -> String {
 #[cfg(test)]
 mod tests {
     use std::net::TcpListener;
+    use std::time::Duration;
 
     #[test]
     fn sees_who_listens_without_a_connection() {
@@ -296,7 +297,12 @@ mod tests {
             let port = socket.local_addr().expect("an address").port();
             assert!(super::local_ports().contains(&port), "{address}");
             drop(socket);
-            assert!(!super::local_ports().contains(&port), "{address} is closed");
+            // A program that another test starts just then has it too, until it runs.
+            let closed = (0..100).any(|_| {
+                std::thread::sleep(Duration::from_millis(20));
+                !super::local_ports().contains(&port)
+            });
+            assert!(closed, "{address} is closed");
         }
     }
 }
