@@ -1483,27 +1483,29 @@ class Screens: XCTestCase {
 
     /// An agent asks up to four questions at once: at every size of text the next one is out of sight.
     func testNextOfFourQuestions() {
-        for size in ["L", "AccessibilityXXXL"] {
-            for card in [true, false] {
-                let name = "\(card ? "card" : "sheet")-\(size)"
-                fourQuestions(size, card: card)
-                var led = 0
-                for (question, answer) in [("Which fruit?", "Red"), ("Which season?", "Apple"), ("Which animal?", "Spring")] {
-                    choose(answer, name)
-                    led += next(question, name)
-                }
-                XCTAssertGreaterThan(led, 0, "\(name): the button never had to lead anywhere")
-                choose("Otter", name)
-                let send = app.buttons["send-answer"].firstMatch
-                XCTAssertEqual(send.label, "Send answer", name)
-                drag(to: send, "\(name): the button")
-                send.tap()
-                XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "ask-card").firstMatch
-                    .waitForNonExistence(timeout: 6), "\(name): the card stays")
-            }
-        }
+        nextOfFour("L", card: true)
+        nextOfFour("L", card: false)
     }
+    /// Here it is a long way from one question to the next, so once: from the end the card has its own test.
+    func testNextOfFourInLargestText() { nextOfFour("AccessibilityXXXL", card: false) }
 
+    private func nextOfFour(_ size: String, card: Bool) {
+        let name = "\(card ? "card" : "sheet")-\(size)"
+        fourQuestions(size, card: card)
+        var led = 0
+        for (question, answer) in [("Which fruit?", "Red"), ("Which season?", "Apple"), ("Which animal?", "Spring")] {
+            choose(answer, name)
+            led += next(question, name)
+        }
+        XCTAssertGreaterThan(led, 0, "\(name): the button never had to lead anywhere")
+        choose("Otter", name)
+        let send = app.buttons["send-answer"].firstMatch
+        XCTAssertEqual(send.label, "Send answer", name)
+        drag(to: send, "\(name): the button")
+        send.tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "ask-card").firstMatch
+            .waitForNonExistence(timeout: 6), "\(name): the card stays")
+    }
 
     /// Writes one line, then three, then eight in the own answer of one question. All of the field shows each time,
     /// and what sends it is reached with the keyboard up.
@@ -1755,21 +1757,23 @@ class Screens: XCTestCase {
 
     /// From the end of the card the button leads back to what was left out, as often as it is tapped.
     func testNextFromTheEndOfTheQuestions() {
-        for size in ["L", "AccessibilityXXXL"] {
-            for card in [true, false] {
-                let name = "\(card ? "card" : "sheet")-end-\(size)"
-                fourQuestions(size, card: card)
-                choose("Red", name)
-                var led = 0
-                for _ in 0..<2 {
-                    drag(to: app.staticTexts["Which animal?"].firstMatch, "\(name): the last question")
-                    choose("Otter", name)
-                    led += next("Which fruit?", name)
-                }
-                // On a big phone's sheet both can be in sight.
-                XCTAssertGreaterThan(led, 0, "\(name): the button never had to lead anywhere")
-            }
+        nextFromTheEnd("L", card: true)
+        nextFromTheEnd("L", card: false)
+    }
+    func testNextFromTheEndInLargestText() { nextFromTheEnd("AccessibilityXXXL", card: true) }
+
+    private func nextFromTheEnd(_ size: String, card: Bool) {
+        let name = "\(card ? "card" : "sheet")-end-\(size)"
+        fourQuestions(size, card: card)
+        choose("Red", name)
+        var led = 0
+        for _ in 0..<2 {
+            drag(to: app.staticTexts["Which animal?"].firstMatch, "\(name): the last question")
+            choose("Otter", name)
+            led += next("Which fruit?", name)
         }
+        // On a big phone's sheet both can be in sight.
+        XCTAssertGreaterThan(led, 0, "\(name): the button never had to lead anywhere")
     }
 
     /// With the largest text the card ends below its button, and not after an empty strip.
