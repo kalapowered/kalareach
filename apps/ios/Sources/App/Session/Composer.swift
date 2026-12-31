@@ -77,7 +77,9 @@ struct Composer: View {
             }
         }
         .padding(.horizontal, Space.s)
-        .holdsBackSheet(choosingPhotos || choosingFiles || takingPhoto)
+        .holdsBackSheet(choosingPhotos || choosingFiles || takingPhoto) {
+            (choosingPhotos, choosingFiles, takingPhoto) = (false, false, false)
+        }
         .photosPicker(isPresented: $choosingPhotos, selection: $photos, maxSelectionCount: 8, matching: .images)
         // Text that was set from outside, such as a draft coming back, has the cursor at its end.
         .onAppear { cursor = (store.draft as NSString).length }

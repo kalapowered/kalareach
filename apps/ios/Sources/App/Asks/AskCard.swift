@@ -89,6 +89,8 @@ struct AskCard: View {
                             open: open, title: wants(title), detail: detail, plan: plan, why: why, diff: diff,
                             always: always, allows: !hidden)
                     }
+                    // Not when it is this one's notification: it shows all of it already.
+                    .clears { if model.openedAsk != open.id { whole = false } }
             case .question(let questions):
                 // In the sheet, one question is the headline itself.
                 let large = roomy && questions.count == 1

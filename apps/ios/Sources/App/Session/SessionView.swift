@@ -123,6 +123,7 @@ struct SessionView: View {
         } message: { warning in
             if !warning.isEmpty { Text(warning) }
         }
+        .clears { closing = nil }
     }
 
     /// The conversation stays behind the terminal, and what is typed there must not go into a field of it.

@@ -52,8 +52,15 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
                 Task {
                     while !model.askUp { try? await Task.sleep(for: .seconds(1)) }
                     try? await Task.sleep(for: .seconds(4))
-                    let (machine, ask) = (model.machines[0].machine.id, FakeData.migration)
-                    model.openAsk(OpenAsk.key(machine, ask.id), of: SessionRef(machine: machine, session: ask.session))
+                    await follow(FakeData.notification, model)
+                }
+            }
+            // The same, tapped while the app is away.
+            if ProcessInfo.processInfo.arguments.contains("-tapped-outside") {
+                Task {
+                    for await _ in NotificationCenter.default.notifications(named: UIApplication.willEnterForegroundNotification) {
+                        return await follow(FakeData.notification, model)
+                    }
                 }
             }
             return
@@ -167,10 +174,14 @@ extension AppDelegate: @preconcurrency UNUserNotificationCenterDelegate {
             await PushHooks.handle(response, model)
             return
         }
-        let info = response.notification.request.content.userInfo
-        // The tap says where to go, so the pairing screen, which may have come back with the app, goes.
-        if case .ready(let model) = launch { model.pairing = nil }
-        if info["kr_joined"] != nil, case .ready(let model) = launch {
+        guard case .ready(let model) = launch else { return }
+        await follow(response.notification.request.content.userInfo, model)
+    }
+
+    /// The tap says where to go.
+    private func follow(_ info: [AnyHashable: Any], _ model: AppModel) async {
+        model.clearAway()
+        if info["kr_joined"] != nil {
             if info["kr_joined"] as? String == "phone", !model.accountShown {
                 // Its card rises with the numbers on it, once the account says that it is there.
                 model.askAgain()
@@ -184,7 +195,7 @@ extension AppDelegate: @preconcurrency UNUserNotificationCenterDelegate {
             try? await model.core.refreshAccount()
             return
         }
-        guard case .ready(let model) = launch, let machine = info["machine"] as? String else { return }
+        guard let machine = info["machine"] as? String else { return }
         if let session = info["session"] as? String, !session.isEmpty {
             let ref = SessionRef(machine: machine, session: session)
             if let ask = info["ask"] as? String {

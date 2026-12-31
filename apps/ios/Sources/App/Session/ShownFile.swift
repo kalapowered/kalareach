@@ -16,7 +16,7 @@ private struct Showing: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .holdsBackSheet(file != nil)
+            .holdsBackSheet(file != nil) { file = nil }
             .quickLookPreview(Binding(get: { file.flatMap { isPage($0) ? nil : $0 } }, set: { file = $0 }))
             .fullScreenCover(isPresented: Binding(get: { file.map(isPage) ?? false }, set: { if !$0 { file = nil } })) {
                 if let file { FilePreview(url: file, name: file.lastPathComponent) }
@@ -60,5 +60,7 @@ struct LinkedFile: ViewModifier {
                 if !Task.isCancelled { self.path = nil }
             }
             .shows($shown)
+            // One that is still on its way would open over what the tap has led to.
+            .clears { path = nil }
     }
 }

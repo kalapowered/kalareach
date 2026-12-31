@@ -20,8 +20,8 @@ final class Commands {
     var fill = ""
     /// The program in front when the line was asked for. It is the one the line is for.
     @ObservationIgnored private var fillingFor: UInt64?
-    /// A line that the computer refused, kept for the next try of its command.
-    @ObservationIgnored private var refused: (command: String, line: String)?
+    /// A line that the computer refused, or that a tapped notification put away, for the next try of its command.
+    @ObservationIgnored private var unsent: (command: String, line: String)?
 
     @ObservationIgnored private let model: AppModel
 
@@ -40,6 +40,13 @@ final class Commands {
     func openList() {
         Self.putKeyboardAway()
         listOpen = true
+    }
+
+    /// The list and the box for a line go. What was typed there comes back with the command.
+    func close() {
+        if let filling { unsent = (filling.id, fill) }
+        filling = nil
+        listOpen = false
     }
 
     /// A field gives up the keyboard before the list, a box or the terminal comes over it: the list needs
@@ -94,7 +101,7 @@ final class Commands {
         if case .fill = command.does {
             guard value != nil else {
                 Self.putKeyboardAway()
-                fill = refused?.command == command.id ? refused?.line ?? "" : ""
+                fill = unsent?.command == command.id ? unsent?.line ?? "" : ""
                 fillingFor = front
                 filling = command
                 return
@@ -124,12 +131,12 @@ final class Commands {
                 try? await Task.sleep(until: tapped + .seconds(1))
                 // What was said about one that failed is over.
                 model.problem = nil
-                if self.refused?.command == command.id { self.refused = nil }
+                if self.unsent?.command == command.id { self.unsent = nil }
                 self.reload()
                 self.taken += 1
             } catch {
                 model.problem = Trouble.words(error)
-                if case .fill = command.does, let value { self.refused = (command.id, value) }
+                if case .fill = command.does, let value { self.unsent = (command.id, value) }
             }
             self.free(tap)
         }

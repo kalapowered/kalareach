@@ -261,6 +261,7 @@ private struct HeldView: View {
         } message: {
             Text(waits ? "It won't run." : "It wasn't sent, and its words can't be brought back.")
         }
+        .clears { deleting = false }
     }
 
     private func run(_ command: String) {
@@ -428,7 +429,7 @@ private struct ToolLine: View {
         }
         .modifier(OpensInPlace(open: open))
         .sheet(isPresented: $full) { OutputSheet(title: title, item: item, store: store) }
-        .holdsBackSheet(full)
+        .holdsBackSheet(full) { full = false }
     }
 
     /// The command of a step whose title says what it is for, as its first line.
@@ -574,7 +575,7 @@ private struct CommandBlockItem: View {
         }
         .hairline(.bottom, color: .line)
         .sheet(isPresented: $full) { OutputSheet(title: title, item: item, store: store) }
-        .holdsBackSheet(full)
+        .holdsBackSheet(full) { full = false }
         .accessibilityElement(children: .contain)
     }
 

@@ -116,6 +116,7 @@ struct MachinesList: View {
         } message: {
             Text($0.warning)
         }
+        .clears { ending = nil }
     }
 
     private func row(_ card: MachineCard, _ session: Session) -> some View {

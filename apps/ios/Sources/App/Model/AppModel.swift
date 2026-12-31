@@ -79,6 +79,8 @@ final class AppModel {
     private var unseen: Set<String> = []
     /// What the person has opened over a screen: a file, a page, a picker. The sheet waits.
     var covers: Set<UUID> = []
+    /// Counts the notifications that were tapped, each of which closes what lies over the pages.
+    private(set) var cleared = 0
     /// Asks that are answered or void, until the machine takes them off its list.
     var withdrawn: Set<String> = []
     /// Answers on their way, or confirmed a moment ago.
@@ -300,6 +302,13 @@ final class AppModel {
     }
     /// The app was opened again.
     func bringBackUnseen() { unseen = [] }
+
+    /// A notification was tapped, and what it leads to must not come up behind something. Only comparing numbers
+    /// and signing in stay. A code is typed again in ten seconds.
+    func clearAway() {
+        pairing = nil
+        cleared += 1
+    }
 
     /// The notification of an ask was tapped.
     func openAsk(_ ask: String, of ref: SessionRef) {

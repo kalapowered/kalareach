@@ -65,6 +65,11 @@ struct AccountView: View {
         }
         // A sheet that asks for something doesn't rise over the keyboard.
         .onChange(of: typing) { _, typing in model.typing = typing }
+        // Not while somebody signs in or lets something in.
+        .clears {
+            removing = nil
+            if join == nil, mailed == nil, email.isEmpty { model.accountSheet = false }
+        }
         .onAppear { model.accountShown = true }
         .onDisappear {
             model.typing = false
@@ -303,6 +308,7 @@ struct AccountEnd: View {
             ) {
                 Button("Delete account", role: .destructive) { run { try await model.core.deleteAccount() } }
             }
+            .clears { deleting = false }
         if let problem { Text(problem).font(Type.note).foregroundStyle(.danger) }
     }
 

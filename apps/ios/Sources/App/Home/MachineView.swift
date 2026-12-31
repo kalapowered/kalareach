@@ -216,6 +216,7 @@ struct MachineView: View {
         ) { phone in
             Button("Remove \(phone.name)", role: .destructive) { remove(phone) }
         }
+        .clears { (adding, renaming, removing, removingPhone) = (false, false, false, nil) }
     }
 
     private func phoneRow(_ phone: Phone) -> some View {

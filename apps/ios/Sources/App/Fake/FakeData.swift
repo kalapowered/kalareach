@@ -164,6 +164,11 @@ enum FakeData {
         InstalledApp(id: "docker", name: "Docker", new: false, agent: false),
     ]
 
+    /// What the notification of `migration` carries.
+    static var notification: [String: String] {
+        ["machine": demo()[0].machine.id, "session": migration.session, "ask": migration.id]
+    }
+
     static var migration: Ask {
         Ask(
             id: "ask-migrate", session: "claude", app: "claude", appName: "Claude Code",

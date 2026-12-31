@@ -88,7 +88,7 @@ extension View {
             return other(url)
         })
         .fullScreenCover(item: web) { WebAppView(machine: machine, port: $0.port, address: $0.address) }
-        .holdsBackSheet(web.wrappedValue != nil)
+        .holdsBackSheet(web.wrappedValue != nil) { web.wrappedValue = nil }
     }
 }
 

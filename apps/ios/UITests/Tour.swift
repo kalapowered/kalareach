@@ -837,6 +837,46 @@ class Screens: XCTestCase {
         XCTAssertTrue(exists("not-now", timeout: 20), "the other question waits for one that is over")
     }
 
+    /// Somebody leaves the app with the list of commands or the photos open over a session, or in the middle of
+    /// pairing. The session asks for something, its notification is tapped, and the question is what they see.
+    func testATappedNotificationClosesWhatIsOpen() {
+        for open in ["commands", "photos", "pairing"] {
+            self.open("asks-over", extra: ["-tapped-outside"])
+            tap("session-claude")
+            if open == "commands" {
+                tap("all-commands")
+                XCTAssertTrue(exists("palette-claude/model"), "no list")
+            } else if open == "pairing" {
+                tap("back")
+                reach("add-machine")
+                tap("add-machine")
+                XCTAssertTrue(exists("close-pairing"), "no pairing screen")
+            } else {
+                tap("attach")
+                button("Photo Library")
+                // They come from the system, which names them differently in each version.
+                Thread.sleep(forTimeInterval: 4)
+                let field = app.descendants(matching: .any).matching(identifier: "message-field").firstMatch
+                XCTAssertFalse(field.exists && field.isHittable, "no photos")
+            }
+            shot("17-open-\(open)")
+            XCUIDevice.shared.press(.home)
+            // The question comes 20 seconds after the session was opened.
+            Thread.sleep(forTimeInterval: 20)
+            app.activate()
+            XCTAssertTrue(exists("allow", timeout: 10), "the question never came: \(open)")
+            Thread.sleep(forTimeInterval: 2)
+            shot("17-tapped-over-\(open)")
+            let allow = app.descendants(matching: .any).matching(identifier: "allow").firstMatch
+            guard allow.isHittable else {
+                XCTFail("the question is out of sight: \(open)")
+                continue
+            }
+            tap("allow")
+            XCTAssertTrue(allow.waitForNonExistence(timeout: 6), "Allow did nothing: \(open)")
+        }
+    }
+
     /// The sheet waits under a file, and comes once that is closed.
     func testSheetWaitsUnderAFile() {
         open("asks-over")

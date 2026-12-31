@@ -20,7 +20,7 @@ struct FileCard: View {
     @State private var shown: URL?
     @State private var failure: String?
     @State private var relay: TransferRelay?
-    /// Tapped while it was coming by itself, so it opens when it is here.
+    /// It was tapped, so it opens when it is here.
     @State private var wanted = false
 
     /// Small pictures come by themselves, so they show where they are talked about.
@@ -76,6 +76,8 @@ struct FileCard: View {
         }
         .buttonStyle(PressStyle(scale: 0.99))
         .shows($shown)
+        // Nor does one open that is still on its way.
+        .clears { wanted = false }
         .onAppear {
             if picture, local == nil, progress == nil, file.size > 0, file.size <= Self.shownBySelf {
                 fetch(thenShow: false)
@@ -115,6 +117,7 @@ struct FileCard: View {
         guard progress == nil else { return }
         failure = nil
         progress = 0
+        wanted = thenShow
         let relay = TransferRelay(limit: thenShow ? .max : Self.shownBySelf) { progress = $0 }
         self.relay = relay
         Task {
@@ -122,10 +125,10 @@ struct FileCard: View {
                 let path = try await model.core.download(machine: machine, path: file.path, progress: relay)
                 let url = URL(fileURLWithPath: path)
                 local = url
-                if thenShow || wanted { shown = url }
+                if wanted { shown = url }
             } catch {
                 // What nobody asked for fails without a word.
-                if thenShow || wanted { failure = Trouble.words(error) }
+                if wanted { failure = Trouble.words(error) }
             }
             wanted = false
             progress = nil
@@ -182,7 +185,7 @@ struct WebCard: View {
         .buttonStyle(PressStyle(scale: 0.99))
         .disabled(!up)
         .fullScreenCover(isPresented: $open) { WebAppView(machine: machine, port: port, address: url) }
-        .holdsBackSheet(open)
+        .holdsBackSheet(open) { open = false }
         .accessibilityIdentifier("web-card")
     }
 }

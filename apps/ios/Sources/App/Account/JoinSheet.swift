@@ -60,6 +60,8 @@ struct JoinSheet: View {
             if request.asksFirst || request.kind == .letIn { return }
             start()
         }
+        // A computer that rose by itself, before anybody said yes to it. It comes again the next time.
+        .clears { if request.asksFirst, step == nil { dismiss() } }
         .onDisappear {
             joining?.stop()
             model.comparing = false

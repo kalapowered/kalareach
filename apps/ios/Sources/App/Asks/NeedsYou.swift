@@ -305,8 +305,23 @@ private struct NeedsYouView: View {
 }
 
 extension View {
-    /// While this is up, "Needs you" doesn't rise: never over a file, a page or a picker.
-    func holdsBackSheet(_ up: Bool) -> some View { modifier(HoldingBack(up: up)) }
+    /// While this is up, "Needs you" doesn't rise: never over a file, a page or a picker. A tapped notification
+    /// closes it.
+    func holdsBackSheet(_ up: Bool, close: @escaping () -> Void) -> some View {
+        modifier(HoldingBack(up: up)).clears(close)
+    }
+
+    /// Closes what this has opened over its page when a notification is tapped.
+    func clears(_ close: @escaping () -> Void) -> some View { modifier(Clearing(close: close)) }
+}
+
+private struct Clearing: ViewModifier {
+    let close: () -> Void
+    @Environment(AppModel.self) private var model
+
+    func body(content: Content) -> some View {
+        content.onChange(of: model.cleared) { _, _ in close() }
+    }
 }
 
 private struct HoldingBack: ViewModifier {
