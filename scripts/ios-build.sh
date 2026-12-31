@@ -27,8 +27,21 @@ if [ "$(uname -m)" = x86_64 ]; then
     metal=$!
 fi
 
+# Before it builds, Xcode fetches the app's packages and compiles what they say of themselves. On a
+# slow Mac that takes a minute, so it does it now, beside the core. The project is written anew once
+# the core's Swift files are there. If a package doesn't come now, the build asks for it again.
+(
+    mkdir -p apps/ios/Core/Swift
+    cd apps/ios
+    xcodegen generate
+    xcodebuild -resolvePackageDependencies -project KalaReach.xcodeproj -scheme KalaReach \
+        -derivedDataPath "$derived" -skipPackagePluginValidation
+) >"$derived/packages.log" 2>&1 &
+packages=$!
+
 scripts/core-ios.sh check
 [ -z "$metal" ] || wait "$metal"
+wait "$packages" || tail -5 "$derived/packages.log"
 cd apps/ios
 xcodegen generate
 # The project builds for Apple silicon only, so an Intel Mac has to say that it is one. A build
