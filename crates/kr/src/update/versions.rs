@@ -13,6 +13,8 @@ use std::cmp::Ordering;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
 use std::time::{Duration, Instant};
 
 pub const PROGRAM: &str = if cfg!(windows) { "kr.exe" } else { "kr" };
@@ -102,11 +104,20 @@ pub fn place_main() -> io::Result<PathBuf> {
     let main = paths::main_kr();
     let folder = main.parent().ok_or(io::ErrorKind::NotFound)?;
     std::fs::create_dir_all(folder)?;
-    let new = folder.join(".kr.new");
+    // Two threads may do this at once, and half a program here would never start again. So each has
+    // a file of its own until it is whole.
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let number = COUNT.fetch_add(1, AtomicOrdering::Relaxed);
+    let new = folder.join(format!(".kr.new-{}-{number}", std::process::id()));
     // On a Mac's own disk both share their blocks. The one that runs keeps its file.
-    std::fs::copy(program(&version), &new)?;
-    make_runnable(&new)?;
-    std::fs::rename(&new, &main)?;
+    let made = std::fs::copy(program(&version), &new)
+        .and_then(|_| make_runnable(&new))
+        .and_then(|()| File::options().write(true).open(&new)?.sync_all())
+        .and_then(|()| std::fs::rename(&new, &main));
+    if let Err(error) = made {
+        let _ = std::fs::remove_file(&new);
+        return Err(error);
+    }
     sync_folder(folder);
     Ok(main)
 }
