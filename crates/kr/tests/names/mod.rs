@@ -64,8 +64,15 @@ async fn names_as_people_have_them() {
     shell.stands_in(home.join("work").to_str().unwrap()).await;
     shell.button("shell/folder", Some(at)).await;
     shell.stands_in(at).await;
-    // Its row has the names as people read them.
-    shell.done(&format!("cd '{}'", at.replace('\'', r"'\''"))).await;
+    // Its row and the list have the names as people read them.
+    let line = format!("cd '{}'", at.replace('\'', r"'\''"));
+    shell.done(&line).await;
+    let start = |detail: &str| line.starts_with(detail.trim_end_matches('…'));
+    wait("the line in the list", || {
+        let detail = shell.now().detail;
+        (detail.contains(HOME) && start(&detail)).then_some(())
+    })
+    .await;
     // It is noted a moment after the prompt.
     tokio::time::sleep(Duration::from_secs(1)).await;
     let offered = shell.core.folders(shell.machine.clone(), String::new()).await.expect("folders");

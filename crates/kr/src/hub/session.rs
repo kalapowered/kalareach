@@ -1429,17 +1429,18 @@ impl Task {
                     // Something else was run first, so that prompt is past.
                     self.cx.forget_reopen();
                     let whole = line.as_deref().unwrap_or_default();
-                    let line = whole.lines().next().unwrap_or_default().trim().to_owned();
+                    let line = first_line(whole);
                     self.arriving.take_if(|(ours, _)| *ours != line);
                     let split = self.reads().split(whole);
                     let starts = split.programs();
+                    let people = self.reads().shown(whole);
                     let since = now();
                     self.cx.hub.update(&self.cx.session, |live| {
                         live.state = SessionState::Working { since };
-                        live.line.clone_from(&line);
+                        live.line = first_line(&people);
                         live.starts.clone_from(&starts);
                         if !ran::leaves(whole) {
-                            live.ran = ran::shown(whole);
+                            live.ran = ran::shown(&people);
                         }
                         live.info.active = since;
                         if let Some(agent) = &mut live.agent {
@@ -1575,10 +1576,11 @@ impl Task {
     fn command_ended(&mut self, command: &Running, failed: bool, stopped: bool) {
         let quiet = command.interactive || self.view.full_screen();
         let long = command.since.elapsed() >= FINISHED;
+        let line = || short(&self.reads().shown(&command.line));
         let line = match (quiet, failed, long) {
-            (false, true, _) => format!("{} failed", short(&command.line)),
-            (false, false, true) if stopped => format!("{} stopped", short(&command.line)),
-            (false, false, true) => format!("{} finished", short(&command.line)),
+            (false, true, _) => format!("{} failed", line()),
+            (false, false, true) if stopped => format!("{} stopped", line()),
+            (false, false, true) => format!("{} finished", line()),
             _ => String::new(),
         };
         let at = now();
@@ -2510,7 +2512,9 @@ impl Task {
         };
         let title = match (known, &self.command, &self.program) {
             (Some(app), ..) => app.name.clone(),
-            (None, Some(command), _) if !command.line.is_empty() => short(&command.line),
+            (None, Some(command), _) if !command.line.is_empty() => {
+                short(&self.reads().shown(&command.line))
+            }
             (None, _, Some(program)) => program.name.clone(),
             // The name of a shell says nothing to most people.
             _ => "Terminal".to_owned(),
@@ -3183,6 +3187,10 @@ fn is(kept: hold::Program, now: hold::Program) -> bool {
 fn one_program(one: &Option<Program>, other: &Option<Program>) -> bool {
     let known = |program: &Option<Program>| program.as_ref().map(|it| (it.id(), it.name.clone()));
     known(one) == known(other)
+}
+
+fn first_line(command: &str) -> String {
+    command.lines().next().unwrap_or_default().trim().to_owned()
 }
 
 /// The start of a command line, short enough for a list.

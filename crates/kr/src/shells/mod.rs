@@ -202,9 +202,12 @@ impl Shell {
         self.text(Call::GoTo { shell: self.kind.clone(), folder: folder.to_owned() })
     }
 
-    /// The line for the row of its command, with the names in it as people read them.
-    pub fn shown(&self, line: &str) -> Option<String> {
-        self.text(Call::Shown { shell: self.kind.clone(), line: line.to_owned() })
+    /// The line with the names in it as people read them.
+    pub fn shown(&self, line: &str) -> String {
+        let call = || Call::Shown { shell: self.kind.clone(), line: line.to_owned() };
+        // Without one, no name is written in numbers.
+        let shown = line.contains('$').then(|| self.text(call())).flatten();
+        shown.unwrap_or_else(|| line.to_owned())
     }
 
     /// What it says of a line that it didn't run.
