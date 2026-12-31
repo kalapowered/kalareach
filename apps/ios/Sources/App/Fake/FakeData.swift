@@ -846,7 +846,7 @@ enum FakeData {
         // An empty shell, where the big buttons are.
         if scenario == "aliases", session == "shell" { return [] }
         // A long conversation: a hundred things, with code, tables and two very long answers.
-        if scenario == "long-way", session == "claude" {
+        if scenario.hasPrefix("long-way"), session == "claude" {
             return (1...220).map { item($0, .wrote(text: "Row \($0). " + String(repeating: "It has a few words. ", count: Int($0) % 5 * 2), writing: false)) }
         }
         if scenario == "long-talk", session == "claude" {

@@ -695,10 +695,12 @@ private struct ItemList: View {
     private var tail: (rows: ArraySlice<Row>, more: Bool, new: Int) {
         let all = rows
         var left = drawn
-        let start = all.lastIndex { row in
+        let counted = all.lastIndex { row in
             if row.isItem { left -= 1 }
             return left == 0
         } ?? 0
+        // Never below the row that holds the page: once a card has gone, the row that it stood for comes back.
+        let start = min(counted, all.firstIndex { $0.id == first } ?? counted)
         let new = all.firstIndex(where: \.isFirstNew).map { all[$0...].count(where: \.isItem) } ?? 0
         return (all[start...], start > 0, new)
     }

@@ -31,13 +31,18 @@ extension Screens {
                    withVelocity: speed, thenHoldForDuration: 0.3)
     }
 
-    /// By hand past the rows that are drawn at first, and on to this one.
+    /// From the end past the rows that are drawn at first, and on to this one.
     private func readsBack(to end: Int, _ extra: [String] = []) {
         open("long-way", extra: extra)
         tap("session-claude")
         XCTAssertTrue(exists("message-field"))
         Thread.sleep(forTimeInterval: 1)
-        var last = 221
+        readsOn(from: 221, to: end)
+    }
+
+    /// By hand from below this row to the other one.
+    private func readsOn(from start: Int, to end: Int) {
+        var last = start
         for n in 0..<60 {
             guard let before = read else { return XCTFail("no row on the screen") }
             XCTAssertLessThan(before.number, last + 1, "the page went back")
@@ -59,6 +64,26 @@ extension Screens {
 
     func testOlderRowsComeInAboveTheLargestText() {
         readsBack(to: 150, ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+    }
+
+    /// A card is answered while somebody reads further up, and the row that it stood for comes back at the end. They
+    /// stay where they are, then and as they read on past the rows that are drawn.
+    func testReadsOnAfterAnAnswer() {
+        open("long-way-asked")
+        notNow()
+        tap("session-claude")
+        XCTAssertTrue(exists("allow"), "no card")
+        Thread.sleep(forTimeInterval: 1)
+        // Further up than the card is high: from less, the page is at its end again once the card has gone.
+        for _ in 0..<2 { drag(350) }
+        Thread.sleep(forTimeInterval: 2)
+        guard let before = read else { return XCTFail("no row on the screen") }
+        XCTAssertLessThan(before.number, 212, "not further up")
+        tap("allow")
+        XCTAssertTrue(app.buttons["allow"].waitForNonExistence(timeout: 8), "the card stays")
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(tops[before.number] ?? 0, before.top, accuracy: 1, "the answer moved the page")
+        readsOn(from: before.number + 1, to: 130)
     }
 
     /// The finger is on the page while they come, for four seconds each time. The page goes as far as it does.
