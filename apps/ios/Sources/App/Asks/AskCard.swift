@@ -344,8 +344,10 @@ private struct PermissionAnswer: View {
             if telling {
                 let asks = "What should \(open.ask.appName) do instead?"
                 if type.isAccessibilitySize { FieldName(asks) }
-                TextField(asks, text: $say, prompt: type.isAccessibilitySize ? Text("") : nil, axis: .vertical)
+                // A title that wraps counts in the height of what scrolls, also where it isn't drawn.
+                TextField(type.isAccessibilitySize ? "" : asks, text: $say, axis: .vertical)
                     .lineLimit(1...4)
+                    .accessibilityLabel(asks)
                     .focused($focused)
                     .disabled(busy)
                     .padding(.horizontal, Space.s)
@@ -638,16 +640,20 @@ private struct QuestionAnswer: View {
             if !new.isEmpty, !question.many { picked[question.id] = [] }
         }
         let placeholder = question.choices.isEmpty ? "Your answer" : "Or write your own"
-        let prompt = Text(type.isAccessibilitySize ? "" : placeholder).foregroundStyle(Color.inkThird)
+        // Above the field where it is large. A title that wraps counts in the height of what scrolls, also
+        // where it isn't drawn.
+        let title = type.isAccessibilitySize ? "" : placeholder
+        let prompt = Text(title).foregroundStyle(Color.inkThird)
         let shape = RoundedRectangle(cornerRadius: Radius.small, style: .continuous)
         if type.isAccessibilitySize { FieldName(placeholder) }
         Group {
             if question.secret {
-                SecureField(placeholder, text: text, prompt: prompt)
+                SecureField(title, text: text, prompt: prompt)
             } else {
-                TextField(placeholder, text: text, prompt: prompt, axis: .vertical).lineLimit(1...4)
+                TextField(title, text: text, prompt: prompt, axis: .vertical).lineLimit(1...4)
             }
         }
+        .accessibilityLabel(placeholder)
         .padding(.horizontal, Space.s)
         .frame(minHeight: 44)
         // A field to write in, not one more choice.

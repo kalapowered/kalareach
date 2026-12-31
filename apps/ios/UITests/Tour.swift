@@ -1208,6 +1208,20 @@ class Screens: XCTestCase {
         }
     }
 
+    /// With the largest text the card ends below its button, and not after an empty strip.
+    func testCardEndsBelowItsButton() {
+        fourQuestions("AccessibilityXXXL", card: true)
+        let send = app.buttons["send-answer"].firstMatch
+        drag(to: send, "the button")
+        for _ in 0..<2 {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)))
+        }
+        shot("89-end-of-a-card")
+        let card = app.scrollViews.containing(.button, identifier: "send-answer").firstMatch.frame
+        XCTAssertLessThan(card.maxY - send.frame.maxY, 24, "an empty strip")
+    }
+
     private func fourQuestions(_ size: String, card: Bool) {
         open("four-questions", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory\(size)"])
         XCTAssertTrue(exists("ask-card"))
