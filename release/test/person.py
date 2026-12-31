@@ -230,6 +230,13 @@ def pair(name):
     window(f"pair-{name}", KR, "pair")
     code = must("a code", lambda: re.search(r"Code: *([^\s]+(?: [0-9A-Za-z]+)*)", screen(f"pair-{name}")))
     said = phone(name, "pair", code.group(1).strip())
+    # Our server takes only so many phones in a minute from one address, and all these computers and
+    # phones share one.
+    for _ in range(6):
+        if "Too many" not in str(error(said)):
+            break
+        time.sleep(20)
+        said = phone(name, "pair", code.group(1).strip())
     ok = expect(f"{name}: pairs with kr {main_runs()}", any("paired" in one for one in said),
                 [said, screen(f"pair-{name}")])
     tmux("kill-window", "-t", f"pair-{name}")
