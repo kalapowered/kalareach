@@ -96,9 +96,11 @@ struct MachinesList: View {
                 }
                 .font(Type.secondStrong)
                 .foregroundStyle(.sageText)
-                .frame(minHeight: 44)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .buttonStyle(PressStyle())
+            .buttonStyle(PressStyle(scale: 0.99))
+            .accessibilityIdentifier("add-machine")
             .padding(.horizontal, Space.page)
             .plainRow(top: Space.l, bottom: Space.m)
         }

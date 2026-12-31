@@ -129,6 +129,7 @@ struct NewSessionSheet: View {
                         .font(Type.secondStrong)
                         .foregroundStyle(.sageText)
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(PressStyle(scale: 0.99))
                 .accessibilityIdentifier("another-folder")

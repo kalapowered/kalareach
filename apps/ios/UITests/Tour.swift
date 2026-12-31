@@ -1096,6 +1096,25 @@ class Screens: XCTestCase {
         pull(app.descendants(matching: .any).matching(identifier: "session-e7").firstMatch, "session-e7")
     }
 
+    /// A row that is a button takes a tap also where it is empty.
+    func testRowsTakeATapInTheirMiddle() {
+        open("quiet")
+        let add = app.buttons["add-machine"].firstMatch
+        pull(add, "Add a machine")
+        XCTAssertGreaterThan(add.frame.width, app.frame.width * 0.8)
+        add.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5)).tap()
+        XCTAssertTrue(exists("code-field") || app.textFields.firstMatch.exists, "Add a machine")
+        shot("88-add-a-machine")
+        open("quiet")
+        tap("new-session")
+        let folder = app.buttons["another-folder"].firstMatch
+        XCTAssertTrue(folder.waitForExistence(timeout: 6))
+        pull(folder, "Another folder")
+        folder.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5)).tap()
+        XCTAssertTrue(folder.waitForNonExistence(timeout: 3), "Another folder")
+        shot("88-another-folder")
+    }
+
     /// Where no command has a picture, their names stand at the edge like everything else.
     func testCommandsWithoutPictures() {
         open("older")
