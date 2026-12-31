@@ -138,8 +138,8 @@ pub enum Mail {
         id: String,
         told: agents::Told,
     },
-    /// Save now, the main process is about to end.
-    Save(oneshot::Sender<()>),
+    /// Save now, the main process is about to end. It hears whether that worked.
+    Save(oneshot::Sender<bool>),
 }
 
 pub type Done = oneshot::Sender<Got>;
@@ -2724,8 +2724,7 @@ impl Task {
                     shell.restarts();
                     shell.go_on(&self.cx, &self.view).await;
                 }
-                self.save().await;
-                let _ = done.send(());
+                let _ = done.send(self.save().await);
             }
         }
     }

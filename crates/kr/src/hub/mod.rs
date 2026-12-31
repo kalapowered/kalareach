@@ -62,7 +62,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::Duration;
 use talk::Talk;
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, timeout_at};
 
 /// Who does something: a phone, or somebody at this machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,6 +128,10 @@ struct State {
 /// that window waits at most: its shell shows no prompt meanwhile.
 const SETTLED: Duration = Duration::from_millis(1500);
 const SETTLE_AT_MOST: Duration = Duration::from_secs(3);
+
+/// How long the sessions may take for their last save. Whoever wants the main process to end waits
+/// for longer than that, see `lock`.
+const SAVES: Duration = Duration::from_secs(10);
 
 impl State {
     /// The sessions that a person is shown.
@@ -635,21 +639,29 @@ impl Hub {
 
     /// Saves every session with its holder, before the main process ends on purpose.
     pub async fn save_all(&self) {
-        let sessions: Vec<_> =
-            self.state().sessions.values().map(|live| live.mail.clone()).collect();
-        let mut saved = Vec::new();
-        for mail in sessions {
-            let (done, got) = oneshot::channel();
-            if mail.try_send(Mail::Save(done)).is_ok() {
-                saved.push(got);
+        let until = Instant::now() + SAVES;
+        let save = |(id, live): (&String, &Live)| {
+            let mail = live.mail.clone();
+            let save = async move {
+                let (done, got) = oneshot::channel();
+                // Nobody is there to save one that has ended.
+                mail.send(Mail::Save(done)).await.is_err() || got.await.unwrap_or(true)
+            };
+            (id.clone(), tokio::spawn(timeout_at(until, save)))
+        };
+        let saves: Vec<_> = self.state().sessions.iter().map(save).collect();
+        let mut missed = Vec::new();
+        for (id, saved) in saves {
+            if !matches!(saved.await, Ok(Ok(true))) {
+                missed.push(id);
             }
         }
-        let all = async {
-            for got in saved {
-                let _ = got.await;
-            }
-        };
-        let _ = timeout(Duration::from_secs(2), all).await;
+        if !missed.is_empty() {
+            let missed = missed.join(", ");
+            tracing::warn!(
+                "couldn't save these sessions, what they showed last may be lost: {missed}"
+            );
+        }
     }
 
     fn set_link(&self, link: Link) {
@@ -1409,6 +1421,28 @@ mod tests {
         hub.kind("s", SessionKind::Screen);
         hub.put_screen("s", screen.clone());
         assert_eq!(shown(&mut events), Some(screen));
+    }
+
+    /// The last save before an update. An earlier one would do only if nothing was shown since.
+    #[tokio::test(start_paused = true)]
+    async fn a_busy_session_is_saved_before_the_main_process_ends() {
+        let hub = Hub::new(machine());
+        hub.typed_at_desk(nano(), 0);
+        let (mail, mut letters) = mpsc::channel(1);
+        mail.try_send(Mail::Apps).expect("room for one");
+        hub.live("s", |live| live.mail = mail);
+        let busy = tokio::spawn(async move {
+            for _ in 0..2 {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                if let Some(Mail::Save(done)) = letters.recv().await {
+                    return done.send(true).is_ok();
+                }
+            }
+            false
+        });
+        hub.save_all().await;
+        let saved = tokio::time::timeout(SAVES, busy).await;
+        assert!(matches!(saved, Ok(Ok(true))), "nobody waited for it");
     }
 
     #[test]
