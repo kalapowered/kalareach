@@ -2378,7 +2378,9 @@ impl Task {
     async fn reads_first(&mut self) -> Option<(hold::Program, Option<hold::Reads>)> {
         self.look_in_front().await;
         let edits = system::edits(&self.tty);
-        let reader = match self.program.as_ref().filter(|_| !self.marked) {
+        // The marks may be those of a shell inside the session's, in which the start file has ended.
+        let inner = |program: &&Program| !self.marked || plugins::is_shell(&program.name);
+        let reader = match self.program.as_ref().filter(inner) {
             None => {
                 let started = hold::started(self.shell_pid)?;
                 hold::Program { pid: self.shell_pid, started }

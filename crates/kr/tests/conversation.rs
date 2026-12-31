@@ -3411,6 +3411,32 @@ async fn a_program_starts_behind_a_password_of_the_start_file() {
     shell.shows(">>>").await;
 }
 
+/// The start file ends in another shell, which has our lines too and tells of its own prompts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_starts_in_a_shell_that_the_start_file_ends_in() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    for (file, lines) in [
+        (".zshrc", "fish\n"),
+        (".bashrc", "[ -n \"$INNER\" ] || fish\n"),
+        (".config/fish/config.fish", "if string match -q '*fish' $SHELL; INNER=1 bash; end\n"),
+    ] {
+        let file = machine.home.join(file);
+        let rest = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, rest + lines).unwrap();
+    }
+    let (shell, _talk, _watch) = start_app(&mut machine, Some("python")).await;
+    shell.shows(">>>").await;
+    // So does what a phone sends before the first prompt, and what it sends later.
+    let (shell, _talk, _watch) = start_app(&mut machine, None).await;
+    for file in ["first", "second"] {
+        shell.say(&format!("touch {file}"), Vec::new());
+        let file = machine.home.join("work").join(file);
+        wait("the file", || file.exists().then_some(())).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
 /// Some themes draw the prompt in a way that keeps our lines from telling of it. What the session is
 /// started with starts all the same.
 #[tokio::test(flavor = "multi_thread")]
