@@ -50,8 +50,9 @@ fn signed_in(email: Option<String>, setup: bool) -> anyhow::Result<bool> {
         return Ok(true);
     }
     let question = if setup {
-        "\nSign in with your email address, so that your phone finds this computer.\n\
-         Your address, or just Enter to skip: "
+        "\nYou don't need an account. If you sign in, all your computers show up on\n\
+         your phone by themselves.\n\
+         Your email address, or just Enter to skip: "
     } else {
         "Your email address: "
     };

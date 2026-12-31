@@ -27,7 +27,7 @@ Open source. End-to-end encrypted. No SSH, no VPN, no account.
   kr status              what runs here, and which phones can get in
   kr status --details    the same, with ids, sizes and where the log is
   kr pair                add a phone
-  kr sign-in             sign in, so that your phone finds this computer
+  kr sign-in             sign in, and this computer shows up on your phone
   kr sign-out            sign this computer out
   kr remove <phone>      remove a phone
   kr open <session>      show a running session in this terminal
