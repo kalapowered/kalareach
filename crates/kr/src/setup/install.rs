@@ -103,6 +103,11 @@ pub fn run(args: &[String]) -> ExitCode {
     }
     interrupt::release();
     drop(lock);
+    // One that was running already moves to the installed version. A new one looks for plugins as it
+    // starts, and may have found the lock taken.
+    if let Some(main) = update::main_process() {
+        update::ask(main);
+    }
     let found = programs();
     if !found.is_empty() {
         println!("Your phone can start {} here.", next::list(&found));
@@ -241,10 +246,6 @@ fn start() {
     let started = crate::system::install_service().and_then(|()| crate::system::ensure_main());
     if !lingered && traces::lingers() {
         traces::note_linger();
-    }
-    // One that was running already moves to the installed version.
-    if let Some(main) = update::main_process() {
-        update::ask(main);
     }
     match started {
         // Installing again doesn't switch it on.

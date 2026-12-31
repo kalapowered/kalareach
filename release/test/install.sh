@@ -96,12 +96,21 @@ while ! grep -q "$shown" /tmp/install.log 2>/dev/null; do
 done
 echo "\"$shown\" shows after $(($(date +%s) - started))s"
 sed -n 's/\r$//; /^Downloading/,/^It runs now/p' /tmp/install.log | sed 's/^/  | /'
+# "It runs now" isn't the last that setup does.
+[ -z "$KR_OFFLINE" ] || sleep 1
 # The person closes the window.
 kill $terminal
 exec 3>&-
 sleep 1
 [ -z "$(find . -maxdepth 1 -name '.kalareach-install.*')" ] || { echo "the download stayed behind"; exit 1; }
 $get "$KR_INSTALL" >/tmp/install.sh
+# Before the first new window, which would have it look too.
+waited=0
+until grep -q '"tried": *[1-9]' .kalareach/update.json; do
+    [ $waited -lt 10 ] || { echo "the first look for newer plugins didn't come"; exit 1; }
+    waited=$((waited + 1))
+    sleep 1
+done
 
 interactive() { "$SHELL" -i -c "$1" 2>/dev/null </dev/null; }
 case $SHELL in
