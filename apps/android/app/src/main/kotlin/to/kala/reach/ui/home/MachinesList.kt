@@ -94,7 +94,8 @@ import uniffi.kr_wire.SessionState
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 
-private const val FOLD_OVER = 5
+/** So many of the sessions used last always stand there. Behind them only what is quiet folds. */
+private const val ALWAYS = 5
 
 private fun quiet(session: Session) = session.state is SessionState.Idle || session.state is SessionState.Finished
 
@@ -118,9 +119,11 @@ fun MachinesList(model: AppModel, modifier: Modifier) {
             } else if (fresh != null && card.link == MachineLink.Connected) {
                 item("n-$id") { NewApp(model, card, fresh) }
             }
-            val fold = card.sessions.size > FOLD_OVER && card.sessions.count(::quiet) > 1
+            val rest = card.sessions.drop(ALWAYS).filter(::quiet)
+            // A row that says "1 more" takes the place of the one.
+            val fold = rest.size > 1
             val open = id in opened
-            val shown = if (fold && !open) card.sessions.filterNot(::quiet) else card.sessions
+            val shown = if (fold && !open) card.sessions - rest.toSet() else card.sessions
             if (card.sessions.isEmpty() && card.link == MachineLink.Connected) {
                 item("e-$id") {
                     Text(
@@ -147,7 +150,7 @@ fun MachinesList(model: AppModel, modifier: Modifier) {
             }
             if (fold) {
                 item("f-$id") {
-                    val count = card.sessions.count(::quiet)
+                    val count = rest.size
                     Row(
                         Modifier
                             .fillMaxWidth()

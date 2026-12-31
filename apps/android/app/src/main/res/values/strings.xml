@@ -328,8 +328,8 @@
         <item quantity="other">%1$d hours ago</item>
     </plurals>
     <plurals name="idle_or_finished">
-        <item quantity="one">%1$d idle or finished</item>
-        <item quantity="other">%1$d idle or finished</item>
+        <item quantity="one">%1$d more, idle or finished</item>
+        <item quantity="other">%1$d more, idle or finished</item>
     </plurals>
     <plurals name="lines_show_all">
         <item quantity="one">%1$d line, show all</item>
