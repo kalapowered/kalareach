@@ -18,7 +18,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 [[package]]
 name = "kr-plugin-api"
 version = "0.1.0"
-source = "git+https://github.com/kalapowered/kalareach-plugins?rev=49668597ddc3ea55fae56dfffd9aca86572de1df#49668597ddc3ea55fae56dfffd9aca86572de1df"
+source = "git+https://github.com/kalapowered/kalareach-plugins?rev=768832ea2ec719d3170a03875e5ebb083a968a04#768832ea2ec719d3170a03875e5ebb083a968a04"
 dependencies = [
  "serde",
  "serde_json",
