@@ -2009,7 +2009,6 @@ dependencies = [
  "rustls-native-certs",
  "serde",
  "serde_json",
- "shlex",
  "socket2",
  "tokio",
  "tokio-websockets",
