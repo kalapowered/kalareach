@@ -45,7 +45,7 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-24.04, do: lint }
-          - { os: ubuntu-24.04, do: test, tests: "--lib --bins --test '[!acm]*'" }
+          - { os: ubuntu-24.04, do: test, tests: "--lib --bins --test 'p*' --test '[!acmp]*'" }
           - { os: ubuntu-24.04, do: integration-tests, tests: "--test 'con*'" }
           - { os: ubuntu-24.04, do: main-process-tests, tests: "--test '[am]*' --test 'c[!o]*' --test 'co[!n]*'" }
           # The conversations' tests run in the account's own shell: bash above, and zsh on the Mac.
@@ -56,7 +56,7 @@ jobs:
           # The Intel Mac: releases are built for both kinds, and jobs for the other kind waited
           # up to a quarter of an hour for a runner and were then dropped.
           - { os: macos-26-intel, do: lint }
-          - { os: macos-26-intel, do: test, tests: "--exclude kr-engine --lib --bins --test '[!acm]*'" }
+          - { os: macos-26-intel, do: test, tests: "--exclude kr-engine --lib --bins --test 'p*' --test '[!acmp]*'" }
           - { os: macos-26-intel, do: integration-tests, tests: "--test 'con*'" }
           - { os: macos-26-intel, do: main-process-tests, tests: "--test '[am]*' --test 'c[!o]*' --test 'co[!n]*'" }
     steps:
@@ -110,7 +110,8 @@ jobs:
       - if: matrix.tests
         run: cargo test --workspace --locked --no-run ${{ matrix.tests }}
       # The long ones wait for a shell or a program most of the time, so there are twice as many at a
-      # time as processors. If a few fail, they run once more alone, before this is red.
+      # time as processors, and what follows one `--test` runs beside what follows the next. If a few
+      # fail, they run once more alone, before this is red.
       - if: matrix.tests && runner.os != 'Windows'
         timeout-minutes: 10
         run: scripts/ci-tests.sh ${{ matrix.tests }}
