@@ -202,6 +202,11 @@ impl Shell {
         self.text(Call::GoTo { shell: self.kind.clone(), folder: folder.to_owned() })
     }
 
+    /// The line for the row of its command, with the names in it as people read them.
+    pub fn shown(&self, line: &str) -> Option<String> {
+        self.text(Call::Shown { shell: self.kind.clone(), line: line.to_owned() })
+    }
+
     /// What it says of a line that it didn't run.
     pub fn refused(&self, printed: &str) -> Option<String> {
         let call = Call::Refused { shell: self.kind.clone(), printed: printed.to_owned() };

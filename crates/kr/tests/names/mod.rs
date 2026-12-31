@@ -64,6 +64,10 @@ async fn names_as_people_have_them() {
     shell.stands_in(home.join("work").to_str().unwrap()).await;
     shell.button("shell/folder", Some(at)).await;
     shell.stands_in(at).await;
+    // Its row has the names as people read them.
+    shell.done(&format!("cd '{}'", at.replace('\'', r"'\''"))).await;
+    // It is noted a moment after the prompt.
+    tokio::time::sleep(Duration::from_secs(1)).await;
     let offered = shell.core.folders(shell.machine.clone(), String::new()).await.expect("folders");
     assert!(offered.iter().any(|one| one == at), "{offered:?}");
     let like = format!("{}/work/it's a c", home.display());

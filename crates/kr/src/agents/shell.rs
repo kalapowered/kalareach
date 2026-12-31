@@ -507,7 +507,9 @@ impl Shell {
         if cfg!(windows) {
             output.place = Some(Place { rows: size.rows, row: view.began });
         }
-        let mut command = run::Command::new(id, title, output);
+        let shown = Some(&title).filter(|title| title.contains('$'));
+        let shown = shown.and_then(|title| self.reads().shown(title)).unwrap_or(title);
+        let mut command = run::Command::new(id, shown, output);
         command.agent = agent;
         if !self.folder.is_empty() && self.folder != self.told {
             self.told.clone_from(&self.folder);
