@@ -326,6 +326,12 @@ class Round:
         )
         assert got["got"] == "done", got
 
+    def starts_new(self):
+        # It asks first where something was said in this conversation.
+        button = wait("the button", lambda: self.button("opencode/new"), 30)
+        choices = button["does"].get("choices")
+        self.press("opencode/new", choices[0]["id"] if choices else None)
+
     def button(self, command):
         return next((c for c in self.session()["commands"] if c["id"] == command), None)
 
@@ -665,7 +671,7 @@ def restart_while_asked(r):
 
 
 def new_and_resume(r):
-    r.press("opencode/new")
+    r.starts_new()
     wait("the note", lambda: r.find("note", lambda i: i["text"] == "New conversation"), 30)
     r.say("Reply with exactly one word: GUAVA")
     r.wrote("GUAVA")
