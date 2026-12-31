@@ -206,6 +206,11 @@ impl<O: Out> Pusher<O> {
     }
 
     fn asked(self: &Arc<Self>, seen: &mut Seen, ask: Ask) {
+        // Nobody has to hear of what they opened themselves. It may stand where a dialog stood.
+        if ask.what.is_page() {
+            seen.open.remove(&ask.id);
+            return;
+        }
         if seen.open.contains_key(&ask.id) {
             return;
         }

@@ -76,6 +76,20 @@ def works(words):
         while not typed.endswith(b"\r"):
             typed += os.read(0, 100)
         write("chose with " + repr(typed))
+    elif words == "pages":
+        # Two to read, side by side.
+        pages, at, keys = ["Usage", "Status"], 0, b""
+        while keys != b"\x1b":
+            if keys == b"d":
+                show("\x1b[?25lWhich tea?\r\n  black\r\n  green")
+                keys = os.read(0, 100)
+                continue
+            show("\x1b[?25l" + pages[at] + " page\r\n  3 of 5   1 of 9\r\n  buy credits: b")
+            while (keys := os.read(0, 100)) == b"q":
+                pass
+            at = {b"\x1b[C": 1, b"\x1b[D": 0}.get(keys, at)
+        write("closed " + pages[at])
+        sys.stdout.write("\x1b[?25h")
     elif words == "swap":
         # Another dialog takes the place of this one, a moment after something else has moved.
         show("Which tea?\r\n  black\r\n  green")

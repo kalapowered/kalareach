@@ -165,7 +165,7 @@ impl Asks {
         self.open
             .values()
             .map(|open| &open.ask)
-            .filter(|ask| ask.session == session)
+            .filter(|ask| ask.session == session && !ask.what.is_page())
             .min_by_key(|ask| ask.since)
     }
 
@@ -243,7 +243,8 @@ impl Hub {
     /// The ids of what waits for a person, and when that was so.
     pub fn open_asks(&self) -> (u64, Vec<String>) {
         let state = self.state();
-        (now(), state.asks.open.keys().cloned().collect())
+        let waits = state.asks.open.iter().filter(|(_, open)| !open.ask.what.is_page());
+        (now(), waits.map(|(id, _)| id.clone()).collect())
     }
 
     /// The ask about a change to these files as a phone will show it, still without an id: also

@@ -80,6 +80,7 @@ impl Follower {
         };
         let only_back = asks.only_back || terminal_card::buys(&rows, Some(&self.module().manifest));
         (card.given, card.says, card.types) = (asks.keys, asks.says, asks.types);
+        card.page = asks.page;
         (card.typed, card.stands_since) = (typed, stands_since);
         let module = self.module();
         let name = module.name();

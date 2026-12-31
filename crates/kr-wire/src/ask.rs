@@ -104,6 +104,11 @@ pub enum DetailIs {
 }
 
 impl AskWhat {
+    /// Something that the person opened to read, which waits for nothing.
+    pub fn is_page(&self) -> bool {
+        matches!(self, AskWhat::InTerminal { page: Some(_), .. })
+    }
+
     /// One that only the terminal can answer.
     pub fn in_terminal(text: impl Into<String>) -> AskWhat {
         let text = text.into();

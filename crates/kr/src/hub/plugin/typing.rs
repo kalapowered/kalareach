@@ -132,16 +132,23 @@ impl Follower {
             return Typed::No { why: Not::Late };
         };
         // What was typed right before, at the computer or on a phone, may be the answer as well.
-        let last = self.state().desk.last;
-        let first = || self.cx.typed_below() == key.typed.below;
-        if last.is_some_and(|last| within(SHOWS, last)) || !first() {
+        let desk = self.state().desk;
+        let just = desk.last.is_some_and(|last| within(SHOWS, last));
+        // A page waits for no answer, so what was typed before doesn't matter there. Only a key right
+        // after it came may be closing it, and then this one is for what comes next.
+        let (held, keys) = match key.on_a_page {
+            true => (just && desk.keys != key.typed.terminal, desk.keys),
+            false => (just, key.typed.terminal),
+        };
+        let first = || key.on_a_page || self.cx.typed_below() == key.typed.below;
+        if held || !first() {
             return Typed::No { why: Not::Desk };
         }
         // Its answer is noted before it goes in: the main process after this one would take another.
         if key.answers && timeout_at(until, self.keeps()).await != Ok(true) {
             return Typed::No { why: Not::Late };
         }
-        let only = Only { rows, desk: Some(key.typed.terminal), ..Only::default() };
+        let only = Only { rows, desk: Some(keys), ..Only::default() };
         let what = Type { only, ..Type::default() };
         let lasts = || !self.cx.stopped_since(since) && first();
         match self.types_pieces(&what, &key.bytes, until, &lasts).await {

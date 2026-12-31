@@ -6,6 +6,7 @@ mod between;
 mod clock;
 mod left;
 mod news;
+mod page;
 mod sent;
 
 use super::*;

@@ -25,7 +25,13 @@ const WAITS: Duration = Duration::from_millis(1200);
 /// two phones would answer two dialogs with what one of them saw.
 const SHOWS: Duration = Duration::from_secs(2);
 /// The keys that only move, on what they are pressed on.
-const MOVES: [&str; 4] = ["up", "down", "left", "right"];
+const MOVES: [&str; 6] = ["up", "down", "left", "right", "pageup", "pagedown"];
+/// Who opens a page waits for it, so it comes sooner.
+const PAGE_WAITS: Duration = Duration::from_millis(300);
+/// The keys that a page may have: they show more of it or close it. None says yes to anything,
+/// whatever stands there, so what is read on a page needs no care about money or terms.
+const ON_A_PAGE: [&str; 5] = ["esc", "left", "right", "pageup", "pagedown"];
+const PAGE_LINES: usize = 500;
 /// The lines that fit on a phone's card, and how much of a row goes on one of them. A card with more
 /// holds its buttons back until the person has scrolled to the top.
 const LINES: usize = 7;
@@ -71,6 +77,8 @@ pub struct TerminalCard {
     pub says: Vec<String>,
     /// The keys that go in for one of `given`, where that isn't the key itself.
     pub types: BTreeMap<String, Vec<String>>,
+    /// The name of what the person opened to read, where nothing waits. See [`AskWhat::is_page`].
+    pub page: Option<String>,
     /// How often somebody had typed when the screen came to read as it does. A key after that may
     /// have answered it.
     pub typed: Keys,
@@ -139,6 +147,8 @@ struct Up {
     typed: Keys,
     /// Only Esc is offered and taken: the rest is for the terminal.
     back_only: bool,
+    /// It is a page, see [`TerminalCard::page`].
+    page: bool,
     /// The last key of a phone that went in.
     pressed: Option<Pressed>,
     /// A key that `tapped` has taken in and `look` has not.
@@ -165,6 +175,8 @@ pub struct Key {
     pub answers: bool,
     /// See [`TerminalCard::typed`].
     pub typed: Keys,
+    /// Nothing is answered by it, whatever was typed before.
+    pub on_a_page: bool,
     done: oneshot::Sender<Got>,
     refused: Arc<AtomicBool>,
 }
@@ -304,7 +316,22 @@ impl TerminalCard {
             self.close();
             return None;
         };
+        let page = self.page.is_some();
+        // A phone that has put a dialog away would ring for no other with its id.
+        if self.up.as_ref().is_some_and(|up| up.page != page) {
+            self.close();
+        }
         let since = *self.since.get_or_insert_with(Instant::now);
+        let on_a_page = |key: &String| ON_A_PAGE.contains(&key.as_str());
+        if page {
+            self.given.retain(on_a_page);
+            self.types.retain(|_, keys| keys.iter().all(on_a_page));
+            // However it was made, it can be closed.
+            if !self.given.iter().any(|key| key == "esc") {
+                self.given.push("esc".to_owned());
+            }
+        }
+        let back_only = back_only && !page;
         let offer = self.offer.as_ref();
         let near = offer.map(|offer| near(rows, offer.from));
         let rows = piece(rows);
@@ -314,10 +341,16 @@ impl TerminalCard {
             None => {
                 let mut hasher = DefaultHasher::new();
                 (&rows, headline, &self.says, &self.given, &self.types).hash(&mut hasher);
+                // Only there: an earlier version has kept this of what else was answered.
+                if page {
+                    self.page.hash(&mut hasher);
+                }
                 hasher.finish()
             }
         };
-        let says: Vec<String> = self.says.iter().take(rows.len()).cloned().collect();
+        // A page is told whole, with more lines than its rows where two of them share one.
+        let most = if page { PAGE_LINES } else { rows.len() };
+        let says: Vec<String> = self.says.iter().take(most).cloned().collect();
         let keys: Vec<String> = match offer {
             // Only where the program knows of Esc: elsewhere it may be "any key".
             Some(offer) if back_only => {
@@ -343,12 +376,14 @@ impl TerminalCard {
                 keys: keys.clone(),
                 rows,
                 seen,
-                page: None,
+                page: self.page.clone(),
             }
         };
         let mut key = None;
         match &mut self.up {
-            None if since.elapsed() >= WAITS && !rows.is_empty() => {
+            None if since.elapsed() >= if page { PAGE_WAITS } else { WAITS }
+                && !rows.is_empty() =>
+            {
                 let same =
                     |known: &Known| known.seen == seen && self.stands_since <= known.stands_since;
                 let known = self.known.take().filter(same);
@@ -366,7 +401,8 @@ impl TerminalCard {
                 let ticket = cx.ask(id.clone(), app_name, shown(rows));
                 let headline = headline.to_owned();
                 let next = None;
-                self.up = Some(Up { id, ticket, headline, seen, typed, back_only, pressed, next });
+                let up = Up { id, ticket, headline, seen, typed, back_only, page, pressed, next };
+                self.up = Some(up);
             }
             None => {}
             Some(up) => {
@@ -393,12 +429,18 @@ impl TerminalCard {
                         None => key_bytes(&tap.key, app_cursor),
                     };
                     match bytes {
-                        _ if tap.seen != seen => {
+                        // A page may count while it is read, and its keys do the same on each.
+                        _ if tap.seen != seen && !page => {
                             let text = "The screen changed. Look again.";
                             let _ = tap.done.send(no(Why::NotNow, text));
                         }
                         None => {
                             let _ = tap.done.send(no(Why::Unsupported, "That isn't a key."));
+                        }
+                        // One at a time, also on a page.
+                        Some(_) if key.is_some() => {
+                            let text = "A key was just pressed. Look again.";
+                            let _ = tap.done.send(no(Why::NotNow, text));
                         }
                         Some(_) if offer.is_none() && !keys.contains(&tap.key) => {
                             let text = "This key isn't on the card. Look again.";
@@ -410,13 +452,18 @@ impl TerminalCard {
                         }
                         Some(_)
                             if up.pressed.as_ref().is_some_and(|pressed| {
-                                pressed.on == seen
+                                // A page may count on while it closes.
+                                (page || pressed.on == seen)
                                     && !pressed.refused.load(Ordering::Relaxed)
-                                    && (pressed.answers || pressed.at.elapsed() < SHOWS)
+                                    && match page {
+                                        true => pressed.answers && pressed.at.elapsed() < SHOWS,
+                                        false => pressed.answers || pressed.at.elapsed() < SHOWS,
+                                    }
                             }) =>
                         {
                             let text = match offer {
                                 Some(_) => "A key was just pressed. Look again.",
+                                None if page => "It was closed just now.",
                                 // Until its rows change, however long that takes.
                                 None => "It was answered just now. If it still asks, use Terminal.",
                             };
@@ -443,7 +490,8 @@ impl TerminalCard {
                             });
                             // Whatever else was pressed on this picture is refused above.
                             let (done, typed) = (tap.done, up.typed);
-                            key = Some(Key { bytes, answers, typed, done, refused });
+                            let on_a_page = page;
+                            key = Some(Key { bytes, answers, typed, on_a_page, done, refused });
                         }
                     }
                 }

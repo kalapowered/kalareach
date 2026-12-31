@@ -14,7 +14,7 @@ use kr_plugin::api::{
 use kr_plugin::fs::{Batch, Follow};
 use kr_plugin::sync::mpsc;
 use kr_plugin::time::{Duration, now, sleep, sleep_until, timeout};
-use kr_plugin::{Cx, Done, Event, Hook, Parcel, Started, no, path, process, select, spawn};
+use kr_plugin::{Cx, Done, Event, Hook, Parcel, Started, no, page, path, process, select, spawn};
 use serde_json::Value;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -384,8 +384,17 @@ fn dialog(cx: &Cx) {
                 ]
                 .into(),
                 only_back: false,
+                page: None,
             });
-            cx.card(card);
+            // Its pages, which wait for nothing.
+            let page = screen.row(0).strip_suffix(" page").map(|name| {
+                let lines = ["3 of 5", "1 of 9", "", "buy credits: b"].map(str::to_owned).to_vec();
+                let mut card = page::card(screen.picture(), name, vec![0, 1, 2], lines, &["right"]);
+                // `kr` offers no such key on a page, and always one that closes it.
+                card.keys = ["right", "enter"].map(str::to_owned).to_vec();
+                card
+            });
+            cx.card(page.or(card));
             if screens.changed().await.is_err() {
                 return;
             }

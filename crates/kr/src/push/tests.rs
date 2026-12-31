@@ -602,6 +602,20 @@ fn own_screen(id: &str) -> Ask {
     Ask { what, ..ask(id) }
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_page_rings_nobody_and_a_dialog_in_its_place_does() {
+    let mut test = Test::new(&["p1"]).await;
+    let dialog = own_screen("a1");
+    let mut page = dialog.clone();
+    if let AskWhat::InTerminal { page, .. } = &mut page.what {
+        *page = Some("Usage".to_owned());
+    }
+    let ticket = test.pusher.hub.ask(page);
+    test.quiet().await;
+    ticket.show(dialog.what);
+    assert_eq!(test.next().await.note.what, NoteWhat::NeedsYou { ask: "a1".to_owned() });
+}
+
 /// Session "s1", with the last key at its desk this long ago.
 fn typed_ago(test: &Test, time: Duration) {
     let info = session(SessionKind::Agent, SessionState::Idle);
