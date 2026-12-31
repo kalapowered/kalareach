@@ -248,13 +248,8 @@ is_whole() { # system, what `kr plugins --hashes` and then `kr selftest` said th
     echo "  $1: the plugins of set $plugins_serial, and its own check is fine"
 }
 
-build() {
-    say "Building the plugins"
-    "$repo/release/plugin-modules.sh" "$plugins" "$plugins_commit" "$out/plugins"
-    (cd "$out/plugins" && shasum -a 256 -- *.wasm) | diff "$out/plugins.sums" - >&2 ||
-        die "the modules aren't the ones in crates/kr/plugins.sums"
-    echo "$plugins_serial" >"$out/plugins/SERIAL"
-
+# Each of these three builds on another computer, and leaves its programs in $out/bin.
+build_macos() {
     # The source as it was committed, so nothing of this checkout gets in.
     rm -rf "${WORK:?}/src"
     mkdir -p "$WORK/src"
@@ -262,8 +257,6 @@ build() {
     # the time of the commit can well be older than that.
     git -C "$repo" archive "$commit" | tar -xm -C "$WORK/src"
     cargo_home=${CARGO_HOME:-$HOME/.cargo}
-
-    say "Building for macOS"
     target=${RELEASE_TARGET:-$WORK/target}
     (
         cd "$WORK/src"
@@ -282,8 +275,9 @@ build() {
     )
     cp "$target/aarch64-apple-darwin/release/kr" "$out/bin/macos-aarch64"
     cp "$target/x86_64-apple-darwin/release/kr" "$out/bin/macos-x86_64"
+}
 
-    say "Building for Linux"
+build_linux() {
     # The settings are of this computer, so they are filled in here.
     # shellcheck disable=SC2029,SC2087
     git -C "$repo" archive "$commit" |
@@ -319,16 +313,44 @@ EOF
         is_whole "linux-$cpu" "$said"
         scp -q "$BUILD_HOST:$BUILD_DIR/target/$cpu-unknown-linux-musl/release/kr" "$out/bin/linux-$cpu"
     done
-    if [ -n "${WINDOWS_HOST:-}" ]; then
-        say "Building for Windows"
-        export WINDOWS_HOST WINDOWS_DIR WINDOWS_SETUP WINDOWS_PAUSE
-        KR_PLUGINS=$out/plugins "$repo/release/windows-host.sh" "$commit" "$version" "$out/windows"
-        cp "$out/windows/kr.exe" "$out/bin/windows-x86_64"
-        # Its first line says which kr.exe the rest is about.
-        [ "$(head -1 "$out/windows/said")" = "$(sha256 "$out/bin/windows-x86_64")  kr.exe" ] ||
-            die "what the Windows computer says is about another kr.exe"
-        is_whole windows-x86_64 "$(tail -n +2 "$out/windows/said")"
-    fi
+}
+
+build_windows() {
+    export WINDOWS_HOST WINDOWS_DIR WINDOWS_SETUP WINDOWS_PAUSE
+    KR_PLUGINS=$out/plugins "$repo/release/windows-host.sh" "$commit" "$version" "$out/windows"
+    cp "$out/windows/kr.exe" "$out/bin/windows-x86_64"
+    # Its first line says which kr.exe the rest is about.
+    [ "$(head -1 "$out/windows/said")" = "$(sha256 "$out/bin/windows-x86_64")  kr.exe" ] ||
+        die "what the Windows computer says is about another kr.exe"
+    is_whole windows-x86_64 "$(tail -n +2 "$out/windows/said")"
+}
+
+build() {
+    say "Building the plugins"
+    "$repo/release/plugin-modules.sh" "$plugins" "$plugins_commit" "$out/plugins"
+    (cd "$out/plugins" && shasum -a 256 -- *.wasm) | diff "$out/plugins.sums" - >&2 ||
+        die "the modules aren't the ones in crates/kr/plugins.sums"
+    echo "$plugins_serial" >"$out/plugins/SERIAL"
+
+    local systems=(macos linux) jobs=() failed='' i system
+    [ -z "${WINDOWS_HOST:-}" ] || systems+=(windows)
+    say "Building for ${systems[*]} at the same time. What each says is in $out/<system>.log"
+    for system in "${systems[@]}"; do
+        "build_$system" >"$out/$system.log" 2>&1 &
+        jobs+=("$!")
+    done
+    # All of them end before this does, so that nothing builds on behind the next run's back.
+    for i in "${!systems[@]}"; do
+        system=${systems[$i]}
+        if wait "${jobs[$i]}"; then
+            echo "  $system is built"
+            grep 'its own check is fine$' "$out/$system.log" || :
+        else
+            tail -20 "$out/$system.log" >&2
+            failed="$failed $system"
+        fi
+    done
+    [ -z "$failed" ] || die "it didn't build for$failed"
 }
 
 if [ -n "$reuse" ]; then
