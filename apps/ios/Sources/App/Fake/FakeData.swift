@@ -66,44 +66,203 @@ enum FakeData {
         Session(
             id: id, title: title, app: app, front: 1, folder: folder, state: state, line: line, kind: kind,
             window: false, size: TermSize(cols: 96, rows: 30), started: ago(3600), active: ago(30),
-            commands: commands(app, kind: kind), canQueue: canQueue, takesFiles: kind == .agent)
+            commands: [], canQueue: canQueue, takesFiles: kind == .agent)
     }
 
-    static func command(
-        _ id: String, _ name: String, _ hint: String, _ icon: String, _ does: Does = .run, order: UInt32 = 0
+    private static func command(
+        _ id: String, _ name: String, _ hint: String, _ icon: String, _ does: Does = .run
     ) -> PaletteCommand {
-        PaletteCommand(id: id, name: name, hint: hint, icon: icon, does: does, order: order)
+        PaletteCommand(id: id, name: name, hint: hint, icon: icon, does: does, order: 0)
     }
 
-    static func commands(_ app: String?, kind: SessionKind) -> [PaletteCommand] {
-        switch app {
-        case "claude":
-            [command("claude/model", "Model", "/model", "model",
-                     .pick(choices: [PickChoice(id: "opus", name: "Opus", detail: "Most capable"),
-                                     PickChoice(id: "sonnet", name: "Sonnet", detail: "Faster")], now: "opus")),
-             command("claude/compact", "Summarise", "/compact", "compact"),
-             command("claude/review", "Review", "/review", "review"),
-             command("claude/plan", "Plan first", "shift+tab", "plan"),
-             command("claude/resume", "Resume", "/resume", "resume"),
-             command("claude/clear", "Clear", "/clear", "clear"),
-             command("claude/rename", "Rename", "/rename", "", .fill(hint: "New name"))]
-        case "codex":
-            [command("codex/model", "Model", "/model", "model",
-                     .pick(choices: [PickChoice(id: "a", name: "gpt-5.4-codex", detail: "")], now: "a")),
-             command("codex/review", "Review", "/review", "review"),
-             command("codex/new", "New conversation", "/new", "new")]
-        case "nano":
-            [command("nano/save", "Save", "^O", "save"), command("nano/exit", "Exit", "^X", "exit"),
-             command("nano/search", "Search", "^W", "search"), command("nano/undo", "Undo", "M-U", "undo")]
+    private static func choice(_ id: String, _ name: String, _ detail: String = "") -> PickChoice {
+        PickChoice(id: id, name: name, detail: detail)
+    }
+
+    /// A choice whose button says what is on.
+    private static func setting(
+        _ id: String, _ name: String, _ hint: String, _ icon: String, _ now: String, _ choices: [PickChoice]
+    ) -> PaletteCommand {
+        let on = choices.first { $0.id == now }.map { "\(name): \($0.name)" }
+        return command(id, on ?? name, hint, icon, .pick(choices: choices, now: now))
+    }
+
+    /// What `kr` and its plugins offer in a session at this moment, by their own names and in their order. The
+    /// pictures in the stores show these buttons, so there is none here that a real session doesn't have. FakeData.kt
+    /// has the same.
+    static func commands(_ session: Session, on card: MachineCard, scenario: String) -> [PaletteCommand] {
+        let asks = card.asks.contains { $0.session == session.id }
+        let works = if case .working = session.state { true } else { false }
+        let all = switch session.app {
+        case "claude": claude(asks: asks, works: works)
+        case "codex": codex(busy: asks || works)
+        case "opencode": opencode(busy: asks || works, new: session.state == .idle)
+        case "nano": nano
         default:
-            [command("start/claude", "Start Claude Code", "claude", "start"),
-             command("start/codex", "Start Codex", "codex", "start"),
-             command("start/nano", "Open nano", "nano", "file", .fill(hint: "File name")),
-             command("start/docker", "Docker", "docker", "start", .pick(
-                 choices: [PickChoice(id: "ps", name: "ps", detail: "What runs"),
-                           PickChoice(id: "compose up", name: "compose up", detail: "")], now: nil)),
-             command("shell/status", "git status", "git status", "run")]
+            session.password != nil ? [command("shell/stop", "Stop", "^C", "stop")]
+                : works ? running : prompt(card.apps, scenario == "aliases" ? aliases : [])
         }
+        // A computer from before the pictures of an agent's commands.
+        guard scenario == "older" else { return all }
+        return all.map { command($0.id, $0.name, $0.hint, "", $0.does) }
+    }
+
+    private static func claude(asks: Bool, works: Bool) -> [PaletteCommand] {
+        let stop = command("claude/stop", "Stop", "Esc", "stop")
+        if asks { return [stop] }
+        let mode = setting("claude/mode", "Mode", "", "plan", "default", [
+            choice("default", "Ask first", "Asks before it changes or runs something"),
+            choice("acceptEdits", "Accept edits", "Changes files itself, asks before commands"),
+            choice("plan", "Plan", "Only plans, changes nothing"),
+            choice("auto", "Auto", "Decides itself, asks rarely"),
+        ])
+        let ultracode = command("claude/ultracode", "Turn on Ultracode", "/effort ultracode, uses more tokens", "boost")
+        if works { return [stop, mode, ultracode] }
+        return [
+            setting("claude/model", "Model", "/model", "model", "opus", [
+                choice("opus", "Opus", "Opus 5.6 · For complex work and everyday tasks"),
+                choice("fable", "Fable", "Fable 5.2 · For your toughest challenges"),
+                choice("sonnet", "Sonnet", "Sonnet 5.6 · Most efficient for simpler tasks"),
+                choice("haiku", "Haiku", "Haiku 5.5 · Fastest for quick answers"),
+            ]),
+            mode,
+            setting("claude/effort", "Effort", "/effort", "effort", "medium", [
+                choice("low", "Low"), choice("medium", "Medium"), choice("high", "High"),
+                choice("xhigh", "Very high"), choice("max", "Maximum"),
+            ]),
+            ultracode,
+            command("claude/new", "New conversation", "/clear", "new"),
+            command("claude/compact", "Summarise", "/compact", "compact"),
+            command("claude/review", "Review changes", "/review", "review"),
+            command("claude/context", "Context", "/context", "context"),
+            command("claude/usage", "Usage", "/usage", "usage"),
+            command("claude/resume", "Resume", "/resume", "resume", .pick(choices: [
+                choice("past-1", "Explain the shipping rates", "2 h ago"),
+                choice("past-2", "Fix the test of the cart", "yesterday"),
+            ], now: nil)),
+            command("claude/init", "Set up CLAUDE.md", "/init", "file"),
+            // One that the person wrote.
+            command("claude/cmd/release", "release", "/release", "run", .fill(hint: "[version]")),
+        ]
+    }
+
+    private static func codex(busy: Bool) -> [PaletteCommand] {
+        let settings = [
+            setting("codex/model", "Model", "/model", "model", "gpt-6.3-astra", [
+                choice("gpt-6.3-astra", "GPT-6.3-Astra", "Our most capable and intuitive model."),
+                choice("gpt-6.2-sol", "GPT-6.2-Sol", "Fast, go-to model for coding and everyday work."),
+            ]),
+            setting("codex/effort", "Effort", "/model", "effort", "medium", [
+                choice("low", "Low", "Fast responses with lighter reasoning"),
+                choice("medium", "Medium", "Balances speed and reasoning depth for everyday tasks"),
+                choice("high", "High", "Greater reasoning depth for complex problems"),
+            ]),
+            setting("codex/permissions", "Permissions", "/permissions", "permissions", "default", [
+                choice("read-only", "Read Only"), choice("default", "Ask for approval"),
+                choice("auto-review", "Approve for me"), choice("full", "Full Access"),
+            ]),
+            setting("codex/plan", "Plan mode", "/plan", "plan", "default", [
+                choice("default", "Off"), choice("plan", "On"),
+            ]),
+        ]
+        let quit = command("codex/quit", "Quit", "/quit", "exit")
+        if busy { return [command("codex/stop", "Stop", "Esc", "stop")] + settings + [quit] }
+        return [
+            command("codex/new", "New conversation", "/new", "new"),
+            command("codex/resume", "Resume", "/resume", "resume", .pick(choices: [
+                choice("past-1", "Why do the uploads time out?", "3 h ago"),
+            ], now: nil)),
+        ] + settings + [
+            command("codex/compact", "Summarise", "/compact", "compact"),
+            command("codex/review", "Review changes", "/review", "review"),
+            command("codex/init", "Set up AGENTS.md", "/init", "file"),
+            quit,
+        ]
+    }
+
+    /// Until the first message nothing says which model and mode it takes.
+    private static func opencode(busy: Bool, new: Bool) -> [PaletteCommand] {
+        let settings = [
+            setting("opencode/model", "Model", "/models", "model", new ? "" : "opencode/crux-alpha", [
+                choice("opencode/crux-alpha", "Crux-Alpha Free", "opencode"),
+                choice("opencode/flint", "Flint 1.1 Free", "opencode"),
+            ]),
+            setting("opencode/agent", new ? "Plan or build" : "Mode", "/agents", "plan", new ? "" : "build", [
+                choice("build", "Build"), choice("plan", "Plan"),
+            ]),
+        ]
+        let quit = command("opencode/quit", "Quit", "/quit", "exit")
+        if busy { return [command("opencode/stop", "Stop", "Esc", "stop")] + settings + [quit] }
+        return (new ? [] : [command("opencode/new", "New conversation", "/new", "new")]) + [
+            command("opencode/resume", "Resume", "/sessions", "resume", .pick(choices: [
+                choice("past-1", "Write the notes", "4 h ago"),
+            ], now: nil)),
+        ] + settings + (new ? [] : [command("opencode/compact", "Summarise", "/compact", "compact")]) + [
+            command("opencode/command/init", "Set up AGENTS.md", "/init", "file"),
+            command("opencode/command/review", "Review changes", "/review", "review"),
+            command("opencode/command/goal", "Set a goal", "/goal", "run",
+                    .fill(hint: "The goal, or pause, resume or clear")),
+            command("opencode/command/automation", "Set an automation", "/automation", "run",
+                    .fill(hint: "What to do and when, or list")),
+            quit,
+        ]
+    }
+
+    private static let nano = [
+        command("nano/save", "Save", "^O", "save"), command("nano/exit", "Exit", "^X", "exit"),
+        command("nano/find", "Find", "^W", "search", .fill(hint: "Text to find")),
+        command("nano/cut", "Cut line", "^K", ""), command("nano/paste", "Paste", "^U", "paste"),
+        command("nano/page-up", "Page up", "^Y", ""), command("nano/page-down", "Page down", "^V", ""),
+        command("nano/line", "Go to line", "^_", "", .fill(hint: "Line number")),
+        command("nano/justify", "Justify", "^J", ""),
+        command("nano/insert", "Read file", "^R", "", .fill(hint: "File name")),
+        command("nano/position", "Cursor position", "^C", ""), command("nano/spell", "Check spelling", "^T", ""),
+        command("nano/help", "Help", "^G", "help"), command("nano/up", "Up", "↑", ""),
+        command("nano/down", "Down", "↓", ""), command("nano/left", "Left", "←", ""),
+        command("nano/right", "Right", "→", ""), command("nano/word-left", "Word left", "^←", ""),
+        command("nano/word-right", "Word right", "^→", ""),
+    ]
+
+    /// A shell that waits for a command.
+    private static func prompt(_ apps: [InstalledApp], _ aliases: [PaletteCommand]) -> [PaletteCommand] {
+        let starts = apps.filter { !$0.id.hasPrefix("alias/") }.map { app in
+            switch app.id {
+            case "docker":
+                command("start/docker", "Docker", "docker", "start", .pick(
+                    choices: ["ps", "ps -a", "images", "compose up", "compose up -d", "compose down", "compose logs -f"]
+                        .map { choice($0, $0) }, now: nil))
+            case "less": command("start/less", "Start less", "less", "start", .fill(hint: "File to read"))
+            default: command("start/\(app.id)", "Start \(app.name)", app.id, "start")
+            }
+        }
+        return starts + aliases + [
+            command("shell/history", "Past commands", "↑", "resume", .pick(
+                choices: ["npm test", "cd ~/work/shop", "git status"].map { choice($0, $0) }, now: nil)),
+            command("shell/folder", "Go to folder", "cd", "folder", .pick(
+                choices: [choice(home + "/Downloads", home + "/Downloads")], now: nil)),
+            command("shell/clear", "Clear", "^L", "clear"),
+        ]
+    }
+
+    /// While a command runs in a shell. The app has its own Stop there.
+    private static let running = [
+        command("shell/up", "Up", "↑", ""), command("shell/down", "Down", "↓", ""),
+        command("shell/enter", "Enter", "⏎", ""), command("shell/yes", "y", "y", ""),
+        command("shell/no", "n", "n", ""), command("shell/tab", "Tab", "⇥", ""),
+        command("shell/escape", "Esc", "Esc", ""),
+    ]
+
+    /// Shell aliases of the person's: one that starts an agent, one that is used often, and so many plain ones that the
+    /// whole list gets a search field.
+    private static var aliases: [PaletteCommand] {
+        let started = [("work", "codex --profile work"), ("gst", "git status")]
+        let plain = [("gs", "git status"), ("gd", "git diff"), ("gl", "git log --oneline"), ("ll", "ls -lah"),
+                     ("k", "kubectl"), ("dc", "docker compose"), ("t", "tmux attach")]
+        return started.map { name, means in
+            var alias = command("alias/\(name)", name, means, "")
+            alias.start = true
+            return alias
+        } + plain.map { command("alias/\($0.0)", $0.0, $0.1, "") }
     }
 
     static let apps = [
@@ -338,23 +497,14 @@ enum FakeData {
         case "empty", "first-ask", "broken":
             return []
         case "aliases":
-            // Shell aliases of the person's: one that starts an agent, and a plain one.
             cards[0].apps.append(InstalledApp(
                 id: "alias/work", name: "work", new: false, agent: true, hint: "codex --profile work"))
-            if let i = cards[0].sessions.firstIndex(where: { $0.id == "shell" }) {
-                var work = command("alias/work", "work", "codex --profile work", "start")
-                work.start = true
-                // One that is used often without starting an agent.
-                var status = command("alias/gst", "gst", "git status", "")
-                status.start = true
-                // Enough of them that the whole list gets a search field.
-                let plain = [("gs", "git status"), ("gd", "git diff"), ("gl", "git log --oneline"), ("ll", "ls -lah"),
-                             ("k", "kubectl"), ("dc", "docker compose"), ("t", "tmux attach")]
-                    .map { command("alias/\($0.0)", $0.0, $0.1, "") }
-                cards[0].sessions[i].commands += [work, status] + plain
-            }
-        case "long-talk", "new-phone", "added-late", "asks-later":
+        case "long-talk", "new-phone", "added-late":
             cards[0].asks = []
+        case "asks-later":
+            cards[0].asks = []
+            // Its button asks for a line.
+            cards[0].apps.insert(InstalledApp(id: "less", name: "less", new: false, agent: false), at: 4)
         case "stream", "stream-long", "stream-pause":
             cards[0].asks = []
             if let i = cards[0].sessions.firstIndex(where: { $0.id == "claude" }) { cards[0].sessions[i].state = .idle }
@@ -444,13 +594,9 @@ enum FakeData {
         case "dialog-list":
             cards[0].asks = [list]
         case "older":
-            // A computer from before the pictures of an agent's commands. Nothing works, or Stop would
-            // have its square.
+            // Nothing works, or Stop would have its square.
             cards[0].asks = []
-            for i in cards[0].sessions.indices {
-                cards[0].sessions[i].state = .idle
-                for j in cards[0].sessions[i].commands.indices { cards[0].sessions[i].commands[j].icon = "" }
-            }
+            for i in cards[0].sessions.indices { cards[0].sessions[i].state = .idle }
         case "question", "two-questions", "questions", "four-questions":
             cards[0].sessions.insert(
                 session("release", "Claude Code", app: "claude", folder: home + "/work/app",

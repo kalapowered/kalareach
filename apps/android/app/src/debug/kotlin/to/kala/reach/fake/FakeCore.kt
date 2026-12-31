@@ -46,6 +46,7 @@ import uniffi.kr_wire.Ask
 import uniffi.kr_wire.Answer
 import uniffi.kr_core.Attachment
 import uniffi.kr_wire.FileRef
+import uniffi.kr_wire.InstalledApp
 import uniffi.kr_wire.Item
 import uniffi.kr_wire.MachineSettings
 import uniffi.kr_wire.PaletteCommand
@@ -68,12 +69,15 @@ import kotlin.concurrent.thread
 
 class FakeCore(private val context: Context, private val scenario: String) : CoreInterface {
     private val main = Handler(Looper.getMainLooper())
-    private var cards = FakeData.scenario(scenario)
+    private var cards = FakeData.scenario(scenario).map(FakeData::sent)
+        set(value) {
+            field = value.map(FakeData::sent)
+        }
     private val machinesListeners = mutableListOf<MachinesListener>()
     private val items = HashMap<String, MutableList<Item>>()
     private val conversations = HashMap<String, MutableList<ConversationListener>>()
     private var screen: ScreenText = FakeData.screen()
-    private val pinned = mutableListOf("claude/model")
+    private val pinned = mutableListOf<String>()
     private val hidden = mutableSetOf<String>()
     private var made = 0
     private var account = FakeData.account(scenario)
@@ -93,7 +97,7 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
     }
 
     private fun session(machine: String, id: String, edit: (Session) -> Session) {
-        change(machine) { card -> card.copy(sessions = card.sessions.map { if (it.id == id) FakeData.stoppable(edit(it)) else it }) }
+        change(machine) { card -> card.copy(sessions = card.sessions.map { if (it.id == id) edit(it) else it }) }
         later {
             val now = cards.firstOrNull { it.machine.id == machine }?.sessions?.firstOrNull { it.id == id } ?: return@later
             for (listener in conversations["$machine/$id"].orEmpty()) listener.session(now)
@@ -421,33 +425,35 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
         if (app == "held") return held(machine, session, command, value)
         if (command.endsWith("/stop")) return press(machine, session, front, listOf("ctrl+c"))
         if (app == "start") {
-            val started = command.substringAfter('/')
-            val name = mapOf("claude" to "Claude Code", "codex" to "Codex", "nano" to "nano", "docker" to "")[started] ?: started
-            val kind = if (started == "nano") SessionKind.SCREEN else if (started == "docker") SessionKind.SHELL else SessionKind.AGENT
-            session(machine, session) {
-                it.copy(
-                    title = name, app = started.takeIf { s -> s != "docker" }, commands = FakeData.commands(started),
-                    kind = kind, takesFiles = kind == SessionKind.AGENT,
-                )
+            val started = cards.first { it.machine.id == machine }.apps.first { "start/${it.id}" == command }
+            val kind = kind(started)
+            if (kind != SessionKind.SHELL) {
+                session(machine, session) {
+                    it.copy(title = started.name, app = started.id, kind = kind, takesFiles = kind == SessionKind.AGENT)
+                }
+                return
             }
+            // The shell runs it, and has its prompt back.
+            val line = listOfNotNull(started.id, value).joinToString(" ")
+            add(machine, session, What.Ran(line, "", uniffi.kr_wire.RunState.GOOD, "", false, 0, 300uL, null))
             return
         }
         add(machine, session, What.Note(command.substringAfter('/') + (value?.let { " $it" } ?: ""), false))
     }
 
+    private fun kind(app: InstalledApp?) = when {
+        app?.agent == true -> SessionKind.AGENT
+        app?.id == "nano" -> SessionKind.SCREEN
+        else -> SessionKind.SHELL
+    }
+
     override suspend fun start(machine: String, app: String?, folder: String?, window: Boolean): String {
         delay(500)
         val id = "new-${++made}"
-        val name = when (app) {
-            "claude" -> "Claude Code"
-            "codex" -> "Codex"
-            null -> ""
-            else -> app
-        }
         val card = cards.first { it.machine.id == machine }
-        val kind = if (app == null) SessionKind.SHELL else if (app == "nano") SessionKind.SCREEN else SessionKind.AGENT
+        val installed = card.apps.firstOrNull { it.id == app }
         val new = FakeData.session(
-            id, name, app, folder ?: card.machine.home, SessionState.Idle, kind = kind)
+            id, installed?.name ?: "", app, folder ?: card.machine.home, SessionState.Idle, kind = kind(installed))
         change(machine) { it.copy(sessions = listOf(new) + it.sessions) }
         return id
     }

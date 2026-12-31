@@ -368,10 +368,11 @@ class Screens: XCTestCase {
     /// The commands go down and then to the right, and the list has them in the same order.
     func testCommandsInTwoRows() {
         open("quiet")
-        tap("session-claude")
+        // One that is done has more to offer than one that works.
+        tap("session-site")
         XCTAssertTrue(exists("command-claude/model"))
         let at = { self.app.descendants(matching: .any).matching(identifier: $0).firstMatch.frame }
-        let row = ["model", "compact", "review", "plan"].map { at("command-claude/\($0)") }
+        let row = ["model", "mode", "effort", "ultracode"].map { at("command-claude/\($0)") }
         XCTAssertEqual(row[0].minX, row[1].minX, accuracy: 1, "the second isn't under the first")
         XCTAssertEqual(row[0].minY, row[2].minY, accuracy: 1, "the third isn't beside the first")
         XCTAssertEqual(row[1].minY, row[3].minY, accuracy: 1, "the fourth isn't beside the second")
@@ -379,7 +380,7 @@ class Screens: XCTestCase {
         shot("27a-two-rows")
         tap("all-commands")
         XCTAssertTrue(exists("palette-claude/model"))
-        let list = ["model", "compact", "review", "plan"].map { at("palette-claude/\($0)").minY }
+        let list = ["model", "mode", "effort", "ultracode"].map { at("palette-claude/\($0)").minY }
         XCTAssertEqual(list, list.sorted(), "the list has another order")
         shot("27b-one-list")
     }
@@ -738,12 +739,12 @@ class Screens: XCTestCase {
     func testQuestionComesAfterABox() {
         open("asks-later")
         tap("session-shell")
-        for button in ["Cancel", "Open nano"] {
+        for button in ["Cancel", "Start less"] {
             tap("message-field")
             app.typeText("ls")
             tap("send")
             tap("message-field")
-            tap("command-start/nano")
+            tap("command-start/less")
             let box = app.alerts.firstMatch
             XCTAssertTrue(box.waitForExistence(timeout: 4), "no box")
             app.typeText("notes")
@@ -900,8 +901,8 @@ class Screens: XCTestCase {
     func testLateAnswerSaysSo() {
         open("late")
         notNow()
-        tap("session-codex")
-        tap("command-codex/review")
+        tap("session-site")
+        tap("command-claude/ultracode")
         let line = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "answered yet")).firstMatch
         XCTAssertTrue(line.waitForExistence(timeout: 8), "nothing was said")
         // A failure's line goes after four seconds. This one is true for longer than that.
@@ -1137,7 +1138,7 @@ class Screens: XCTestCase {
         tap("all-commands")
         XCTAssertTrue(exists("palette-codex/review"))
         // The same word is on a button behind the list.
-        let name = app.buttons["palette-codex/review"].staticTexts["Review"].firstMatch
+        let name = app.buttons["palette-codex/review"].staticTexts["Review changes"].firstMatch
         XCTAssertTrue(name.exists)
         // The list's own margin and the row's, 41 points together. The column would make it 77.
         XCTAssertLessThan(name.frame.minX, 50, "there is an empty column")

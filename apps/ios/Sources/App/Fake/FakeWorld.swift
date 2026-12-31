@@ -148,8 +148,17 @@ final class FakeWorld {
         publish()
     }
 
+    /// The card as its computer sends it, with what each session offers at this moment.
+    private func sent(_ card: MachineCard) -> MachineCard {
+        var sent = card
+        for i in card.sessions.indices {
+            sent.sessions[i].commands = FakeData.commands(card.sessions[i], on: card, scenario: scenario)
+        }
+        return sent
+    }
+
     private func publish() {
-        listener?.machines(machines: cards)
+        listener?.machines(machines: cards.map(sent))
         for (key, conversation) in conversations {
             let parts = key.split(separator: "/").map(String.init)
             if let session = session(parts[0], parts[1]) {
@@ -164,7 +173,7 @@ final class FakeWorld {
     private func card(_ machine: String) -> Int? { cards.firstIndex { $0.machine.id == machine } }
 
     private func session(_ machine: String, _ id: String) -> Session? {
-        card(machine).flatMap { cards[$0].sessions.first { $0.id == id } }
+        card(machine).flatMap { sent(cards[$0]).sessions.first { $0.id == id } }
     }
 
     private func change(_ machine: String, _ id: String, _ edit: (inout Session) -> Void) {
@@ -410,11 +419,17 @@ final class FakeWorld {
             throw Trouble.NoAnswer(text: "\(name) didn't answer. Try again.")
         }
         if command.hasPrefix("start/") {
-            let app = String(command.dropFirst(6))
+            let id = String(command.dropFirst(6))
+            let app = card(machine).flatMap { cards[$0].apps.first { $0.id == id } }
+            guard let app, app.agent || id == "nano" else {
+                // The shell runs it, and has its prompt back.
+                let line = [id, value].compactMap(\.self).joined(separator: " ")
+                return add(machine, session, .ran(
+                    title: line, detail: "", state: .good, output: "", more: false, exit: 0, took: 300, folder: nil))
+            }
             change(machine, session) {
                 $0 = FakeData.session(
-                    session, app == "claude" ? "Claude Code" : app == "codex" ? "Codex" : app, app: app,
-                    folder: $0.folder, state: .idle, kind: app == "nano" ? .screen : .agent)
+                    session, app.name, app: id, folder: $0.folder, state: .idle, kind: app.agent ? .agent : .screen)
             }
             return
         }
@@ -517,11 +532,7 @@ final class FakeWorld {
     // MARK: Palette
 
     func palette(_ machine: String, _ session: String) -> [PaletteEntry] {
-        var commands = self.session(machine, session)?.commands ?? []
-        // An agent offers its Stop while it works.
-        if let session = self.session(machine, session), let app = session.app, case .working = session.state {
-            commands.insert(FakeData.command("\(app)/stop", "Stop", "Esc", "stop"), at: 0)
-        }
+        let commands = self.session(machine, session)?.commands ?? []
         let entries = commands.map {
             PaletteEntry(
                 command: $0, pinned: pinned.contains($0.id), hidden: hidden.contains($0.id),

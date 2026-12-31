@@ -36,8 +36,8 @@ class PaletteTest {
         activity.onActivity { core.reaches(false) }
         try {
             openList()
-            screen.waitUntilAtLeastOneExists(inList("Model"), 10_000)
-            screen.onNode(inList("Model")).performTouchInput { longClick() }
+            screen.waitUntilAtLeastOneExists(inList("Model: Opus"), 10_000)
+            screen.onNode(inList("Model: Opus")).performTouchInput { longClick() }
             screen.waitUntilAtLeastOneExists(hasText("Hide"), 5_000)
         } finally {
             activity.onActivity { core.reaches(true) }
@@ -47,16 +47,22 @@ class PaletteTest {
     /** Two rows, read downwards, and the list has the same order. A new pin comes after the older one in both. */
     @Test
     fun theRowsAndTheListHaveOneOrder() = inClaudeCode { activity, core ->
-        assertOrder("Model" to "model", "Summarise" to "compact", "Review" to "review", "Plan first" to "plan")
+        val (model, mode, effort) = listOf("Model: Opus" to "model", "Mode: Ask first" to "mode", "Effort: Medium" to "effort")
+        val ultracode = "Turn on Ultracode" to "ultracode"
+        assertOrder(model, mode, effort, ultracode)
         try {
+            activity.onActivity { core.pin("claude/model", true) }
             openList()
-            screen.waitUntilAtLeastOneExists(inList("Plan first"), 10_000)
-            screen.onNode(inList("Plan first")).performTouchInput { longClick() }
+            screen.waitUntilAtLeastOneExists(inList(ultracode.first), 10_000)
+            screen.onNode(inList(ultracode.first)).performTouchInput { longClick() }
             screen.waitUntilAtLeastOneExists(hasText("Pin"), 5_000)
             screen.onNode(hasText("Pin")).performClick()
-            assertOrder("Model" to "model", "Plan first" to "plan", "Summarise" to "compact", "Review" to "review")
+            assertOrder(model, ultracode, mode, effort)
         } finally {
-            activity.onActivity { core.pin("claude/plan", false) }
+            activity.onActivity {
+                core.pin("claude/model", false)
+                core.pin("claude/ultracode", false)
+            }
         }
     }
 
