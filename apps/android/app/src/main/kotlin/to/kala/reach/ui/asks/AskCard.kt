@@ -118,6 +118,7 @@ import uniffi.kr_wire.DetailIs
 import uniffi.kr_wire.Os
 import uniffi.kr_wire.Question
 import uniffi.kr_wire.QuestionReply
+import to.kala.reach.design.MakesWay
 
 /** Whether the card can show a question as its headline, which has no place to scroll. */
 private fun headline(text: String) = text.length <= 140 && text.count { it == '\n' } < 3
@@ -418,6 +419,7 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
                 ground = p.fillStrong, size = 48.dp, enabled = !sending && !done,
             )
             DropdownMenu(more, { more = false }) {
+                MakesWay { more = false }
                 for (choice in if (read && !cut) what.always else emptyList()) {
                     // The detail says for how long and where, which the name alone may not.
                     DropdownMenuItem({

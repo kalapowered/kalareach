@@ -36,10 +36,12 @@ import to.kala.reach.design.Type
 import to.kala.reach.design.kala
 import to.kala.reach.ui.session.DiffView
 import to.kala.reach.ui.session.reachedEnd
+import to.kala.reach.design.MakesWay
 
 @Composable
 fun FullChange(file: String, diff: String, cut: Boolean, seen: () -> Unit, close: () -> Unit) {
     val reached by rememberUpdatedState(seen)
+    MakesWay(close)
     Dialog(close, DialogProperties(usePlatformDefaultWidth = false)) {
         // Where it was scrolled to at one width says nothing at another: see the card.
         val shape = LocalConfiguration.current.let { Triple(it.screenWidthDp, it.screenHeightDp, it.fontScale) }

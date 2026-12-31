@@ -41,6 +41,7 @@ import to.kala.reach.design.TextAction
 import to.kala.reach.design.Type
 import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
+import to.kala.reach.design.MakesWay
 
 /** The time now, moving on every [step] milliseconds, so that "waiting 40 s" counts. */
 @Composable
@@ -98,6 +99,7 @@ fun ProblemLine(model: AppModel, modifier: Modifier = Modifier) {
 /** Ask once before something that can't be taken back. */
 @Composable
 fun Confirm(title: String, body: String?, action: String, onDismiss: () -> Unit, onAction: () -> Unit) {
+    MakesWay(onDismiss)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },

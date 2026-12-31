@@ -67,6 +67,7 @@ import to.kala.reach.design.kala
 import to.kala.reach.design.sign
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.SessionRef
+import to.kala.reach.design.MakesWay
 import to.kala.reach.ui.rememberAfterTyping
 import uniffi.kr_core.Trouble
 import kotlinx.coroutines.delay
@@ -91,6 +92,9 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
     var entries by mutableStateOf(once(model.core.openPalette(ref.machine, ref.session)))
         private set
 
+    /** The sheet with all of them is up. */
+    var palette by mutableStateOf(false)
+
     /** The command waiting for its line of text, or for one of its choices. */
     var filling by mutableStateOf<PaletteCommand?>(null)
     var picking by mutableStateOf<PaletteCommand?>(null)
@@ -98,8 +102,13 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
     /** The program that was in front when that was asked: the answer is for it and no other. */
     private var askedOf: ULong? = null
 
-    /** The line that didn't go, and its command, for the field that asks for it again. */
+    /** The line that didn't go or wasn't finished, and its command, for the field that asks for it again. */
     private var refused: Pair<String, String>? = null
+
+    /** Keeps a line that was being typed for the next time its field is up. */
+    fun keep(command: PaletteCommand, text: String) {
+        refused = command.id to text
+    }
 
     fun typed(command: PaletteCommand) = refused?.takeIf { it.first == command.id }?.second.orEmpty()
 
@@ -431,6 +440,10 @@ fun CommandQuestions(commands: Commands) {
         var text by remember(command.id) { mutableStateOf(commands.typed(command)) }
         val field = remember { FocusRequester() }
         val afterTyping = rememberAfterTyping()
+        MakesWay {
+            commands.keep(command, text)
+            commands.filling = null
+        }
         fun submit() {
             val value = text.trim()
             commands.filling = null

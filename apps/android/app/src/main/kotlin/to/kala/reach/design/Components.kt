@@ -46,6 +46,7 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -401,9 +402,21 @@ fun SwitchRow(title: String, note: String?, on: Boolean, change: (Boolean) -> Un
     }
 }
 
+/** Stands in what lies over a page: a tap on a notification closes it, as the page is what it opened. */
+@Composable
+fun MakesWay(close: () -> Unit) {
+    val arrival = LocalArrival.current
+    val first = remember { arrival }
+    LaunchedEffect(arrival) { if (arrival != first) close() }
+}
+
+/** How many notifications were tapped. */
+val LocalArrival = compositionLocalOf { 0 }
+
 /**
  * A sheet from the bottom with a plain handle. The sheet itself takes the focus as it opens, so that
- * neither the handle nor a button looks picked out; a keyboard's Tab moves on from there.
+ * neither the handle nor a button looks picked out; a keyboard's Tab moves on from there. One that
+ * [stays] is not closed by a tap on a notification, as to close it would be an answer.
  */
 @Composable
 fun KalaSheet(
@@ -411,9 +424,11 @@ fun KalaSheet(
     modifier: Modifier = Modifier,
     state: SheetState = rememberModalBottomSheetState(),
     wash: Brush? = null,
+    stays: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val p = kala
+    if (!stays) MakesWay(onDismiss)
     val own = remember { FocusRequester() }
     ModalBottomSheet(
         onDismissRequest = onDismiss, sheetState = state, containerColor = p.sheet, dragHandle = null,

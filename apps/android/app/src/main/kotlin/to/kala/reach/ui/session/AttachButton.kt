@@ -39,6 +39,7 @@ import to.kala.reach.R
 import to.kala.reach.design.IconAction
 import to.kala.reach.design.kala
 import to.kala.reach.model.ConversationStore
+import to.kala.reach.design.MakesWay
 
 @Composable
 fun AttachButton(store: ConversationStore, problem: (String) -> Unit) {
@@ -91,6 +92,7 @@ fun AttachButton(store: ConversationStore, problem: (String) -> Unit) {
     Box {
         IconAction(Icons.Rounded.AttachFile, stringResource(R.string.attach), { menu = true }, ground = kala.fill)
         DropdownMenu(menu, { menu = false }) {
+            MakesWay { menu = false }
             @Composable
             fun item(words: Int, icon: ImageVector, act: () -> Unit) = DropdownMenuItem(
                 { Text(stringResource(words)) }, { menu = false; act() }, leadingIcon = { Icon(icon, null) },

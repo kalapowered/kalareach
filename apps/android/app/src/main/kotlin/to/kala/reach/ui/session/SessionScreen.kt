@@ -83,6 +83,8 @@ import uniffi.kr_core.MachineLink
 import uniffi.kr_wire.Session
 import uniffi.kr_wire.SessionKind
 import uniffi.kr_wire.What
+import to.kala.reach.design.MakesWay
+import androidx.compose.ui.platform.LocalFocusManager
 
 private class OpenSession(val commands: Commands) : ViewModel()
 
@@ -100,9 +102,12 @@ fun SessionScreen(model: AppModel, ref: SessionRef) {
         }
     }
     var toEnd by remember { mutableIntStateOf(0) }
+    val focus = LocalFocusManager.current
     LaunchedEffect(model.wantEnd) {
         if (model.wantEnd == ref) {
             terminal = false
+            // The keyboard makes way too. What was typed stays in the field.
+            focus.clearFocus()
             toEnd++
             model.wantEnd = null
         }
@@ -151,17 +156,16 @@ fun SessionScreen(model: AppModel, ref: SessionRef) {
         // closed again doesn't open the session anew, so the buttons keep their places.
         val commands = viewModel { OpenSession(Commands(model, ref)) }.commands
         LaunchedEffect(session.commands, session.front) { commands.reload() }
-        var palette by rememberSaveable { mutableStateOf(false) }
         Crossfade(terminal, Modifier.weight(1f), animationSpec = tween(Motion.SWAP_MS), label = "view") { shown ->
             val fill = Modifier.fillMaxSize()
             when {
                 shown -> TerminalPane(model, ref, session, commands, fill)
                 // Not while what was started is still on its way: the conversation says that it is.
-                session.kind == SessionKind.SCREEN && model.wayIn(ref) == null -> ScreenPane(model, store, session, commands, { palette = true }, fill)
-                else -> ConversationPane(model, store, session, commands, { palette = true }, card?.machine?.home.orEmpty(), toEnd, fill)
+                session.kind == SessionKind.SCREEN && model.wayIn(ref) == null -> ScreenPane(model, store, session, commands, { commands.palette = true }, fill)
+                else -> ConversationPane(model, store, session, commands, { commands.palette = true }, card?.machine?.home.orEmpty(), toEnd, fill)
             }
         }
-        if (palette) PaletteSheet(commands) { palette = false }
+        if (commands.palette) PaletteSheet(commands) { commands.palette = false }
         CommandQuestions(commands)
     }
 }
@@ -248,6 +252,7 @@ private fun TopBar(
                 Text(note, style = Type.caption, color = p.inkThird, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             DropdownMenu(menu, { menu = false }) {
+                MakesWay { menu = false }
                 for (other in others.filter { it != ref }.take(12)) {
                     val s = model.session(other) ?: continue
                     DropdownMenuItem(

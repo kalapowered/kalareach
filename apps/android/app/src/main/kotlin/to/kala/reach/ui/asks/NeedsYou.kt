@@ -83,6 +83,7 @@ private fun NeedsYouSheet(model: AppModel, open: OpenAsk, others: Int) {
         state = sheet,
         wash = sheetWash(),
         modifier = Modifier.semantics { paneTitle = title },
+        stays = true,
     ) {
         Column(Modifier.navigationBarsPadding().padding(horizontal = Space.page).testTag("needs-you")) {
             // Another question of a screen starts at its top again. A moved cursor keeps the place.

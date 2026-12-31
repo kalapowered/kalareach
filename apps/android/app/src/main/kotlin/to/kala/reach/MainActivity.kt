@@ -7,6 +7,7 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -19,6 +20,7 @@ import to.kala.reach.model.UnsentFile
 import to.kala.reach.model.WantedAsk
 import to.kala.reach.model.askAgain
 import to.kala.reach.model.offerIfNew
+import to.kala.reach.design.LocalArrival
 import to.kala.reach.ui.Root
 import to.kala.reach.ui.Failed
 import to.kala.reach.ui.terminal.KeysFirst
@@ -49,7 +51,11 @@ class MainActivity : ComponentActivity() {
         screens = ComposeView(this).apply {
             setContent {
                 val model = model
-                if (model != null) Root(model) else Failed(failed?.let(::troubleWords), ::begin)
+                if (model != null) {
+                    CompositionLocalProvider(LocalArrival provides model.arrival) { Root(model) }
+                } else {
+                    Failed(failed?.let(::troubleWords), ::begin)
+                }
             }
         }
         page = KeysFirst(this)
@@ -193,6 +199,9 @@ class MainActivity : ComponentActivity() {
         val machine = intent.getStringExtra(OPEN_MACHINE)
         val session = intent.getStringExtra(OPEN_SESSION)
         val ask = intent.getStringExtra(OPEN_ASK)
+        // The app's own icon brings back what was left, as it was.
+        val opens = listOf(OPEN_MACHINE, OPEN_ACCOUNT, OPEN_NEW_PHONE, "kr_joined")
+        if (link != null || opens.any(intent::hasExtra)) model.makeWay()
         // A new phone's card rises with the numbers on it. For anything else that happened on the
         // account, its page has it.
         if (intent.getBooleanExtra(OPEN_NEW_PHONE, false) || intent.getStringExtra("kr_joined") == "phone") {

@@ -67,7 +67,7 @@ fun NotificationOffer(model: AppModel) {
         PushSetup.refresh(context, model)
     }
     // Open in full: with large text half a screen would hide the way to say no.
-    KalaSheet(onDismiss = ::notNow, state = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    KalaSheet(onDismiss = ::notNow, state = rememberModalBottomSheetState(skipPartiallyExpanded = true), stays = true) {
         Column(
             Modifier.navigationBarsPadding().fillMaxWidth().padding(horizontal = Space.page).testTag("notification-offer"),
             horizontalAlignment = Alignment.CenterHorizontally,

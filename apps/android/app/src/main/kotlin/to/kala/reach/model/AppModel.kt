@@ -225,6 +225,24 @@ class AppModel(
     /** Asks that somebody else answered a moment ago. */
     val overtaken = mutableStateMapOf<String, Overtaken>()
 
+    /** Counts the notifications that were tapped: see [makeWay]. */
+    var arrival by mutableIntStateOf(0)
+        private set
+
+    /**
+     * A tapped notification opens its page, and nothing that was left open may lie over it. Put away is
+     * not answered: an offer comes again. The numbers of a new device stay until they are answered.
+     */
+    fun makeWay() {
+        arrival++
+        newSession = null
+        offerNotifications = false
+        join?.takeIf { it.asksFirst }?.let {
+            (it.kind as? JoinKind.Computer)?.let { new -> offeredNow -= new.device.id }
+            join = null
+        }
+    }
+
     /** A session to show in its terminal view when it opens. */
     var wantTerminal by mutableStateOf<SessionRef?>(null)
 

@@ -192,7 +192,7 @@ fun JoinSheet(model: AppModel, request: JoinRequest) {
         it != SheetValue.Hidden || !newPhone || model.account.letIn == null
     }
     // Back asks to close even when the sheet may not.
-    KalaSheet(onDismiss = { if (!newPhone || model.account.letIn == null) close() }, state = state) {
+    KalaSheet(onDismiss = { if (!newPhone || model.account.letIn == null) close() }, state = state, stays = true) {
         Column(
             Modifier.navigationBarsPadding().fillMaxWidth()
                 .then(if (whole) Modifier.fillMaxHeight() else Modifier)
