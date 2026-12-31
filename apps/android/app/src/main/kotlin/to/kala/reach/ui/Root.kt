@@ -139,6 +139,11 @@ fun Root(model: AppModel) {
             Notifications.inApp = shown
             onPauseOrDispose { Notifications.inApp = emptySet() }
         }
+        val looked = model.onScreen?.takeIf { model.card(it.machine)?.link == MachineLink.Connected }
+        LifecycleResumeEffect(looked) {
+            Notifications.looked = looked
+            onPauseOrDispose { Notifications.looked = null }
+        }
         join?.let { JoinSheet(model, it) }
         model.newSession?.let { NewSessionSheet(model, it) }
         if (model.offerNotifications) NotificationOffer(model)

@@ -50,6 +50,10 @@ object Notifications {
     @Volatile
     var inApp: Set<String> = emptySet()
 
+    /** The session that somebody looks at, while its computer is there: what is done in it shows there. */
+    @Volatile
+    var looked: SessionRef? = null
+
     fun channels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
@@ -159,7 +163,7 @@ object Notifications {
                 if (memory.getString("ask.$push", null) == ask) cancel(context, push)
                 return
             }
-            is NoteWhat.Finished -> if (!prefs.notifyFinished) return
+            is NoteWhat.Finished -> if (!prefs.notifyFinished || SessionRef(note.machine, note.session) == looked) return
             is NoteWhat.Paired, NoteWhat.CodeUsed, is NoteWhat.Removed -> {}
             else -> if (!prefs.notifyNeeds) return
         }

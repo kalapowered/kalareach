@@ -54,11 +54,15 @@ class NoticesTest {
 
     /** The word that a session of that computer is done. */
     private fun finished(session: String, title: String) {
+        done(session, title)
+        until { shown(title) != null }
+        assertNotNull(shown(title))
+    }
+
+    private fun done(session: String, title: String) {
         val id = "$title-${System.nanoTime()}"
         val note = Note("studio", session, System.currentTimeMillis().toULong(), title, "All done.", NoteWhat.Finished)
         Notifications.shows(app, OpenedNote(note, "Studio Mac"), sealed = id, push = id, loud = true, handed = 0)
-        until { shown(title) != null }
-        assertNotNull(shown(title))
     }
 
     /** An Allow from the notification, with what became of it. */
@@ -176,6 +180,16 @@ class NoticesTest {
         until { shown("the new question") != null }
         assertNotNull(shown("the new question"))
         scenario.moveToState(Lifecycle.State.RESUMED)
+    }
+
+    /** Google may bring the word only once somebody has opened the session by hand. */
+    @Test
+    fun whatIsDoneInTheSessionThatIsLookedAtNeedsNoNotification() = open {
+        tap(Notifications.open(app, "studio", "codex"))
+        page { Notifications.looked == SessionRef("studio", "codex") }
+        done("codex", "done before their eyes")
+        finished("claude", "done elsewhere")
+        assertNull(shown("done before their eyes"))
     }
 
     /** The app was left with one session open, and another one is done too. */
