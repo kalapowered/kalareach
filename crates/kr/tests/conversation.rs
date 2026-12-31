@@ -301,7 +301,10 @@ impl Shell {
         wait(typed, || {
             let drawn = self.phone.drawn.lock().unwrap();
             let drawn = String::from_utf8_lossy(&drawn);
-            (drawn.rfind(below)? < drawn.rfind(typed)?).then_some(())
+            let stands = drawn.rfind(typed)?;
+            // zsh draws it before our hook runs, and what is typed until then isn't added to it.
+            let ready = self.name != "zsh" || drawn[stands..].contains("\x1b]133;B;");
+            (drawn.rfind(below)? < stands && ready).then_some(())
         })
         .await;
     }
