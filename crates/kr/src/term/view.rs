@@ -50,8 +50,8 @@ pub struct Extra {
     pub keys: [Vec<u16>; 2],
     /// Between a command's start and its end.
     pub running: bool,
-    /// Bracketed paste may be on from before the command started: nothing has set it since. fish 3
-    /// turns it off just after the mark, and an ssh that was lost leaves it on.
+    /// Bracketed paste may be on from before the command started: nothing has set it since. A shell
+    /// may turn it off just after the mark, and a connection that was lost leaves it on.
     paste_before: bool,
     /// The kind of string that the next byte belongs to, when that string is too long to be read
     /// again from its start.
@@ -277,8 +277,8 @@ impl View {
         })
     }
 
-    /// Something has been shown since the prompt: cmd shows each line of a batch file behind its
-    /// prompt, and then works or asks there.
+    /// Something has been shown since the prompt: a shell without marks can show each line of a
+    /// script behind its prompt, and then work or ask there.
     pub fn left_prompt(&self) -> bool {
         self.prompt_end.is_some() && !self.at_prompt()
     }
@@ -314,19 +314,19 @@ impl View {
                             self.prompt_end = None;
                         }
                         Mark::Ready { .. } => {
-                            // The person's own settings may have left out bash's marks for the end
-                            // of a command and for a new prompt.
+                            // The person's own settings may have left out the marks for the end of a
+                            // command and for a new prompt.
                             if shell.ps1 && self.extra.running {
                                 self.extra.running = false;
                                 self.prompt_end = None;
                                 mark(Mark::Prompt);
                             }
                             let (row, cells, shown) = self.around_cursor();
-                            // Without a new prompt, bash draws the same one again, also in front of
+                            // Without a new prompt, the same one is drawn again, also in front of
                             // what is typed there.
                             let shown = self.prompt_end.take().map_or(shown, |first| first.2);
                             self.prompt_end = (!shell.typed).then_some((row, cells, shown));
-                            // cmd says nothing of its commands, so it is not followed as a shell
+                            // It says nothing of its commands, so it is not followed as a shell
                             // that does.
                             if shell.silent {
                                 return;
@@ -380,7 +380,7 @@ impl View {
         };
         let line: String = line.chars().filter(|c| !c.is_whitespace()).collect();
         match &self.prompt_end {
-            // For `!!`, bash shows the line that it stands for in a row of its own.
+            // For `!!`, a shell shows the line that it stands for in a row of its own.
             Some((_, prompt, _)) => shown(*prompt) == line || shown(0) == line,
             None => shown(0).ends_with(&line),
         }

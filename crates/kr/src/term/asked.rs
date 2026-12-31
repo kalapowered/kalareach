@@ -245,7 +245,7 @@ fn answered(text: &str) -> Option<&str> {
 /// The words alone, without the mark that some put before a question and what a program says
 /// about its keys behind it.
 fn headline(text: &str) -> String {
-    // The terminal shows Ctrl+C where it was pressed, as before cmd's "Terminate batch job (Y/N)?".
+    // The terminal shows Ctrl+C where it was pressed, in front of what is asked then.
     let mut text = text.trim_start_matches("^C").trim_start_matches(['?', '◆', ' ']);
     // What starts with "[" is a list of answers, with nothing to cut behind it.
     let hint = if text.starts_with('[') { "" } else { "  [" };
@@ -265,8 +265,8 @@ fn presses(text: &str, previous: Option<&str>) -> bool {
 }
 
 /// Yes or no with the default marked, or spelled out. Such a question is read as a line, so it gets
-/// its Enter also where the terminal can't tell: on Windows, and where sudo and its like give what
-/// they run a terminal of its own.
+/// its Enter also where the terminal can't tell: on Windows, and where a program gives what it runs
+/// a terminal of its own.
 pub fn read_as_line(text: &str) -> bool {
     // cmd asks "(Y/N)" after Ctrl+C in a batch file.
     let forms = ["[Y/n]", "[y/N]", "(Y/n)", "(y/N)", "(Y/N)", "yes/no", "[default="];
@@ -346,7 +346,7 @@ fn choices(text: &str) -> Vec<String> {
         },
     };
     let parts: Vec<&str> = inside
-        // git's list has "/" for one of its answers.
+        // A list with commas can have "/" for one of its answers.
         .split(if inside.contains(',') { ',' } else { '/' })
         .map(str::trim)
         // "[fingerprint]" stands for something to type.

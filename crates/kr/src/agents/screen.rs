@@ -21,7 +21,8 @@ use way::{Next, Way};
 
 /// How long after typed words their Enter follows.
 pub const BEFORE_ENTER: Duration = Duration::from_millis(200);
-/// A `<pause>` in a button's keys: enough for tmux, which takes keys a millisecond apart for a paste.
+/// A `<pause>` in a button's keys: enough for a program that takes keys right behind each other for
+/// a paste.
 const PAUSE: Duration = Duration::from_millis(30);
 
 pub struct Screen {
@@ -102,7 +103,7 @@ impl Screen {
         }
     }
 
-    /// `less` listens to Ctrl+C only while it waits for more, and says so.
+    /// A pager listens to Ctrl+C only while it waits for more, and says so.
     fn can_stop(&self, view: &View) -> bool {
         self.plugin().is_none_or(|plugin| {
             let says = &plugin.screen.stop_while;
@@ -203,7 +204,7 @@ impl Screen {
         // comes with the words for a line of a paste.
         sleep(BEFORE_ENTER).await;
         let got = agents::type_in(cx, b"\r").await;
-        // A word such as less's "q" ends the program by itself: it was read, and nobody is left to
+        // A word such as "q" can end the program by itself: it was read, and nobody is left to
         // take Enter.
         let ended = each_key && got != Got::Done && !system::alive(self.pid);
         if ended { Got::Done } else { got }
@@ -309,7 +310,7 @@ impl Screen {
     async fn edit_at(&mut self, cx: &Cx, view: &View, to: Spot) -> Got {
         let last = view.dimensions().rows.saturating_sub(1);
         let row = u16::try_from(to.row).unwrap_or(u16::MAX);
-        // Helix draws its cursor itself, and the terminal's is hidden somewhere.
+        // Some editors draw their cursor themselves, and the terminal's is hidden somewhere.
         let cursor = view.cursor_shown().then(|| view.cursor());
         // Editors talk on the last row, and while the cursor is there, arrows bring back what was
         // typed there before.

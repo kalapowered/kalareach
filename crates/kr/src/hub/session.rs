@@ -1521,11 +1521,11 @@ impl Task {
                 }
                 Mark::Ready { .. } => {
                     self.marked = true;
-                    // A program that the first prompt runs, as Git's does, was taken for work: no
+                    // A program that the first prompt itself runs was taken for work: no
                     // mark had said yet that this shell has any.
                     self.at_rest();
-                    // fish drops what it prints when a signal comes at that moment, such as the one for
-                    // another size of the window. That may have been the mark for this prompt.
+                    // A shell can lose what it prints when a signal comes at that moment, such as
+                    // one for another size of the window. That may have been this prompt's mark.
                     self.describe();
                     if self.startup.is_some() {
                         // The line editor reads in a moment.
@@ -1724,7 +1724,7 @@ impl Task {
         let front = if info.front == 0 { info.shell } else { info.front };
         // Key by key is also how a shell reads at its prompt, and much else.
         let asks =
-            takes == system::Unshown::Lines || front != info.shell && system::sudo_asks(front);
+            takes == system::Unshown::Lines || front != info.shell && system::password_asked(front);
         asks.then(|| Asker { front, prompt: password::prompt(&self.view) })
     }
 
@@ -1805,7 +1805,7 @@ impl Task {
         // Stop on the card means Stop: what waits for the command's end doesn't run by itself.
         if self.waits.take_stopped() {
             self.shell.hold_waiting(&self.cx);
-            // fish drops an unfinished line without drawing a new prompt, which would say so.
+            // A shell may drop an unfinished line without a new prompt, which would say so.
             self.shell.taken_over(true);
             self.waits.overtaken();
         }
@@ -2019,10 +2019,10 @@ impl Task {
         let says = self.marked
             && shell.as_ref().and_then(Shell::of).is_some_and(|it| it.marks() == Marks::Commands);
         let typed = desk_typed.max(self.cx.hub.phone_typed(&self.cx.session));
-        // Where cmd's screen can tell, it says more than when something was typed last: a terminal
-        // sends bytes of its own just after a prompt is drawn, and cmd shows each line of a batch
-        // file behind its prompt and then works or asks there. So it rests only where nothing
-        // follows the prompt, and that isn't new.
+        // Where the screen of a shell without marks can tell, it says more than when something was
+        // typed last: a terminal sends bytes of its own just after a prompt is drawn, and such a
+        // shell shows each line of a script behind its prompt and then works or asks there. So it
+        // rests only where nothing follows the prompt, and that isn't new.
         let at_work = match self.view.prompt_end {
             Some(_) => self.view.left_prompt() || now() < self.prompted_at + NEW_PROMPT,
             None => typed > self.prompted_at,
@@ -2081,8 +2081,8 @@ impl Task {
         self.has_our_lines()
     }
 
-    /// Whether the shell still runs its start file and that asks something, as oh-my-zsh does
-    /// before it updates and `ssh-add` for a passphrase. What is typed then is the answer.
+    /// Whether the shell still runs its start file and that asks something, such as whether to
+    /// update or for a passphrase. What is typed then is the answer.
     async fn start_file_asks(&mut self) -> bool {
         if self.asks_first.is_some() {
             self.keys_before = self.desk.keys;
@@ -2361,7 +2361,7 @@ impl Task {
                 });
             }
             // The shell's palette stays while the shell runs a command, but not under a program that
-            // brings its own: a phone would offer "Start Claude Code" in a session that says Claude Code.
+            // brings its own: a phone would offer to start an agent in a session that shows it.
             if had || self.over.is_some() {
                 self.cx.commands(Vec::new());
                 self.cx.can_queue(false);
@@ -2377,7 +2377,7 @@ impl Task {
             self.opened();
         }
         // What was started right after a `cd` runs where the shell is now, and the shell says so
-        // only at its next prompt. PowerShell moves without its process, so only a move of the
+        // only at its next prompt. A shell can move without its process, so only a move of the
         // process says anything.
         if !same
             && self.program.is_some()
@@ -2424,7 +2424,7 @@ impl Task {
         matches!(&self.over, Some(Front::Plugin(plugin)) if plugin.draws_in_another())
     }
 
-    /// Another program draws in the process in front, as an editor does under git, and gets its
+    /// Another program draws in the process in front, as an editor that a command opens, and gets its
     /// module. It also gets a number of its own: words that come late for the one mustn't reach the
     /// other, such as a shell on another computer, which would run them.
     fn draws_another(&mut self, as_before: bool) -> bool {
@@ -2499,7 +2499,7 @@ impl Task {
         let kind = match &known {
             // It knows whether its module still follows an agent.
             _ if let Some(Front::Plugin(plugin)) = &self.over => plugin.kind(),
-            // Also one that never takes the whole screen, as git's pager doesn't: its module may
+            // Also one that never takes the whole screen, as some pagers don't: its module may
             // be up before the mark of the command that started it is read.
             _ if matches!(&self.over, Some(Front::Screen(screen)) if screen.shows()) => {
                 SessionKind::Screen
@@ -3182,8 +3182,8 @@ fn is(kept: hold::Program, now: hold::Program) -> bool {
 }
 
 /// Whether two looks found one program, as a person sees it. A runtime that hands over to another
-/// copy of itself keeps its number and its name and changes only where it runs from, as Python on
-/// a Mac does a moment after it starts. What a phone sends meanwhile is for the same program.
+/// copy of itself keeps its number and its name and changes only where it runs from, a moment
+/// after it starts. What a phone sends meanwhile is for the same program.
 fn one_program(one: &Option<Program>, other: &Option<Program>) -> bool {
     let known = |program: &Option<Program>| program.as_ref().map(|it| (it.id(), it.name.clone()));
     known(one) == known(other)

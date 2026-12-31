@@ -23,8 +23,8 @@ pub struct Back {
     login: bool,
 }
 
-/// The lines in a PowerShell profile go on to a normal prompt when `kr window` ends with this.
-/// PowerShell can't be replaced by `kr`, so it waits, and ends as `kr` does.
+/// Our lines in a start file go on to a normal prompt when `kr window` ends with this. On Windows a
+/// shell can't be replaced by `kr`, so it waits, and ends as `kr` does.
 #[cfg(windows)]
 const GIVEN_BACK: i32 = 199;
 
@@ -227,7 +227,7 @@ fn over(code: ExitCode) -> ExitCode {
 /// `kr new [--shell <path>] [--login]`: the first step of the lines in a start file. Starts a
 /// session and prints its name. The shell waits two seconds for that and then goes on without us.
 pub fn new(args: &[String]) -> ExitCode {
-    // The PowerShell lines ask whether to mark a session or to join one.
+    // Our lines in a start file ask whether to mark a session or to join one.
     if args.iter().any(|arg| arg == "--inside") {
         return if inside() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
     }
@@ -284,7 +284,7 @@ pub fn new(args: &[String]) -> ExitCode {
 }
 
 /// Whether the lines in a start file leave this terminal alone: it is in an editor or in a pane of
-/// tmux and its like, or it can't draw. In all of them, typing `kr` still starts a session.
+/// another program, or it can't draw. In all of them, typing `kr` still starts a session.
 pub fn left_alone() -> bool {
     let term = std::env::var("TERM").unwrap_or_default().to_lowercase();
     let cant_draw = match &*term {
@@ -302,7 +302,7 @@ pub fn left_alone() -> bool {
         || crate::system::in_a_panel()
 }
 
-/// Git's own window can come without a console for the programs of Windows
+/// A window of MSYS can come without a console for the programs of Windows
 /// (`MSYS=disable_pcon`). A session couldn't be shown in it, so none is started for it.
 fn console_to_show_it() -> bool {
     #[cfg(windows)]

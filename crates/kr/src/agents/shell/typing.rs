@@ -59,7 +59,7 @@ pub(super) struct Asking {
     twice: bool,
     /// What had been typed before the shell got the key: that makes way.
     before: Desk,
-    /// The shell took a paste as one before it got the key. fish doesn't while it works on that.
+    /// The shell took a paste as one before it got the key. Some don't while they work on that.
     paste: bool,
     /// The shell's word, or why the line doesn't go to it any more.
     said: Option<Got>,

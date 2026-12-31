@@ -548,7 +548,7 @@ impl Shell {
         let Some(id) = cx.queued(SHELL_LINES).into_iter().next() else { return false };
         let Some(message) = cx.waiting(&id) else { return false };
         let Line { id, text, files } = line(id, &message);
-        // zsh says that it reads and only then turns on bracketed paste, without which the first
+        // A shell may say that it reads and only then turn on bracketed paste, without which the first
         // of two lines runs at once and its program gets the second. A shell that answers the key
         // reads by then: remove this with `asides`.
         let old = self.asides == Some(false);

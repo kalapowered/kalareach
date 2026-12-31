@@ -231,8 +231,8 @@ pub fn named_after(name: &str, program: &Plugin) -> bool {
     })
 }
 
-/// Past `sudo`, `env -u NAME` and whatever else only starts another program: the words of the
-/// command that runs in the end, with its program first.
+/// Past whatever only starts another program, with its options: the words of the command that runs
+/// in the end, with its program first.
 pub fn led(words: &[String]) -> &[String] {
     let mut words = words;
     while let Some(first) = words.first()
@@ -250,8 +250,8 @@ pub fn command_name(word: &str) -> &str {
     plain_name(word.rsplit(['/', '\\']).next().unwrap_or(word))
 }
 
-/// What `sudo vim notes.txt` shows is vim. None if it leads to a shell, or to an agent, whose
-/// questions can only be answered safely where the agent itself is followed.
+/// The program that this one leads to, whose screen it shows. None for a shell, or for an agent,
+/// whose questions can only be answered safely where the agent itself is followed.
 pub fn led_to(program: &Program) -> Option<String> {
     let by = for_command(&program.name).filter(|one| one.program.leads)?;
     let command = Args::read(own_args(&program.path, &program.args), &by.program).command()?;
@@ -259,7 +259,7 @@ pub fn led_to(program: &Program) -> Option<String> {
     for_command(&name).filter(|one| !one.program.agent && !one.program.leads).map(|_| name)
 }
 
-/// `sudo -u joe claude` runs an agent that can't be followed: its questions may be anywhere on the
+/// An agent that another program runs can't be followed: its questions may be anywhere on the
 /// screen, and Enter could say yes to one.
 pub fn hides_agent(program: &Program) -> bool {
     let by = for_command(&program.name).filter(|one| one.program.leads);
@@ -311,8 +311,8 @@ fn runs(what: Does, command: &[String], as_somebody: bool) -> bool {
     let path = Path::new(&command[0]);
     let name = program_name(path, command);
     // A shell of the session's own person has our lines, or says nothing. One that is somebody
-    // else's, and has nothing to run, waits for the person. One behind `sudo env` can't be told
-    // from a program that may ask for a password.
+    // else's, and has nothing to run, waits for the person. One behind another starter can't be
+    // told from a program that may ask for a password.
     if is_shell(plain_name(&name)) {
         return as_somebody && command[1..].iter().all(|arg| arg.starts_with('-'));
     }

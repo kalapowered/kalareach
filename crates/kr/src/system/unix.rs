@@ -89,8 +89,8 @@ fn started(pid: u32) -> u64 {
     kr_hold::started(pid).unwrap_or_default()
 }
 
-/// A picker that the shell's own line has opened, as fzf on Ctrl+R. It runs in the shell's group, so
-/// it never comes to the front by itself.
+/// A picker that a key of the shell's own line has opened. It runs in the shell's group, so it never
+/// comes to the front by itself.
 pub fn picking(shell: u32) -> Option<Program> {
     os::members(shell)
         .into_iter()
@@ -228,9 +228,9 @@ pub fn random<const N: usize>() -> [u8; N] {
 pub enum Unshown {
     /// In whole lines, as programs read a password.
     Lines,
-    /// Key by key, with Enter still arriving as a new line. `sudo` asks like this where it shows a
-    /// star for each letter. So may a shell at its prompt, and much else that draws what is typed
-    /// itself, so this alone says nothing.
+    /// Key by key, with Enter still arriving as a new line. A password can be asked for like this,
+    /// with a star for each letter. So may a shell read at its prompt, and much else that draws what
+    /// is typed itself, so this alone says nothing.
     Keys,
 }
 
@@ -294,9 +294,9 @@ pub fn member(front: u32) -> Option<u32> {
     members.into_iter().find(|pid| alive(*pid))
 }
 
-/// A `sudo` in front is what reads itself: it has started nothing yet. What it runs later
-/// may have the terminal the same way, and that is no question for a password.
-pub fn sudo_asks(front: u32) -> bool {
+/// A program that asks for a password is in front and reads itself: it has started nothing yet.
+/// What it runs later may have the terminal the same way, and that is no question for a password.
+pub fn password_asked(front: u32) -> bool {
     os::all(front).into_iter().any(|pid| {
         let name = names::name(&os::exe(pid).unwrap_or_default(), &os::args(pid));
         plugins::for_command(&name).is_some_and(|one| one.program.asks_password)

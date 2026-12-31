@@ -18,7 +18,7 @@ const LAST: &[u8] = b"# <<< KalaReach";
 const MADE: &[u8] = b"(made for these lines)";
 /// The byte order mark that some editors put at the start of a file.
 const BOM: &[u8] = b"\xef\xbb\xbf";
-/// That of UTF-16, in which Windows PowerShell writes a profile that a line is redirected into.
+/// That of UTF-16, in which a start file on Windows can be written.
 const WIDE: &[u8] = b"\xff\xfe";
 
 /// Where the lines are in a file, and whether the file was made for them.

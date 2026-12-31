@@ -29,8 +29,8 @@ pub enum Mark {
     Started {
         line: Option<String>,
     },
-    /// The command's output ends here and its status follows (OSC 133 E). zsh draws a mark of its
-    /// own in between, at the end of output without a last new line.
+    /// The command's output ends here and its status follows (OSC 133 E). A shell may draw a mark of
+    /// its own in between, at the end of output without a last new line.
     OutputOver,
     /// The command ended (OSC 133 D).
     Ended {
@@ -70,9 +70,9 @@ pub struct ShellMark<'a> {
     /// The line of a command that starts is the last one in the shell's history, and the shell can't
     /// tell whether it ran again or another line did that the person keeps out of the history.
     pub again: bool,
-    /// This shell marks its prompts and nothing of its commands, as cmd.
+    /// This shell marks its prompts and nothing of its commands.
     pub silent: bool,
-    /// This is a part of bash's PS1, which it shows only once the command before has ended.
+    /// This is a part of the prompt itself, which shows only once the command before has ended.
     pub ps1: bool,
     /// Something stands at the prompt already.
     pub typed: bool,

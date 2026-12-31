@@ -207,7 +207,7 @@ fn lines_of(path: &Path, old: &str, new: &str, every: bool) -> Option<(String, S
     if !path.is_absolute() || !about.is_file() || about.len() > MOST_READ || old.is_empty() {
         return None;
     }
-    // Claude Code names what it changes with bare line breaks, whatever the file has.
+    // What is written by a model has bare line breaks, whatever the file has.
     let text = std::fs::read_to_string(path).ok()?.replace("\r\n", "\n");
     let around = |at: usize| {
         let start = text[..at].rfind('\n').map_or(0, |before| before + 1);

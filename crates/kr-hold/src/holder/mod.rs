@@ -668,7 +668,7 @@ impl Holder {
 
     /// Somebody has typed half a line, and these words would become the rest of it. An Enter or
     /// another key is meant for what stands there, and so are more words for the same program: one
-    /// that takes single keys may not have said so yet, as vim when it has just started.
+    /// that takes single keys may not have said so yet when it has just started.
     fn joins(&self, only: &Only, bytes: &[u8]) -> bool {
         let words = bytes.first().is_some_and(|&byte| !key(byte)) || bytes.starts_with(PASTE);
         let half = self.state().half;

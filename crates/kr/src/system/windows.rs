@@ -59,7 +59,7 @@ pub(super) fn owned(handle: *mut c_void) -> Option<OwnedHandle> {
 }
 
 /// The program in front: the process that the pseudoconsole has in front, or a coding agent among
-/// those that it started, so that one that a script or `cmd` runs is found too.
+/// those that it started, so that one that a script or another shell runs is found too.
 pub fn program(front: u32) -> Option<Program> {
     let all = console::processes();
     let mut members = vec![front];
@@ -186,8 +186,8 @@ fn listen_table(family: u16) -> Option<Vec<u32>> {
     None
 }
 
-/// The folder that a process is in. PowerShell keeps its own and doesn't change this one, so it
-/// says where it is in its output.
+/// The folder that a process is in. A shell that keeps its own and doesn't change this one says
+/// where it is in its output.
 pub fn folder_of(pid: u32) -> Option<PathBuf> {
     let folder = PathBuf::from(Memory::of(pid)?.folder()?);
     // "C:\x\" is written "C:\x", and "C:\" stays.

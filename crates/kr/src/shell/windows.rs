@@ -90,8 +90,8 @@ pub fn folder(path: &Path) -> io::Result<()> {
     std::fs::create_dir_all(path)
 }
 
-/// `codex` in a session is `kr` under that name: a second name of the same file, which needs no
-/// rights and is made anew for each version.
+/// A command that we stand in for is `kr` under that name: a second name of the same file, which
+/// needs no rights and is made anew for each version.
 pub fn shims(folder: &Path) -> io::Result<()> {
     let kr = paths::this_kr();
     let mut all = Ok(());

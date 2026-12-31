@@ -141,7 +141,7 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
     // was there before this main process.
     let newcomer = left.is_none() && entry.is_none();
     // What the phones saw last stands: a new main process changes nothing that a person sees. Where
-    // the shell's process is may be somewhere else, and PowerShell's never moves.
+    // the shell's process is may be somewhere else: not every shell moves its process.
     let shown = left.as_ref().map(|left| left.kept.folder.clone());
     // The list may be a moment older than this, when the person logged out right after a use.
     let used = left.as_ref().is_some_and(|left| left.kept.restored == Some(false));

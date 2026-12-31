@@ -191,8 +191,8 @@ impl Waits {
     }
 }
 
-/// The card for a line that the shell hasn't run. fish keeps a line that it refuses in its editor,
-/// so no prompt comes and the card says why.
+/// The card for a line that the shell hasn't run. A shell may keep a line that it refuses in its
+/// editor, so no prompt comes and the card says why.
 fn not_run(from: usize, why: Option<String>) -> Asked {
     let more = || "Not run yet: the shell waits for more".to_owned();
     let text = why.map_or_else(more, |why| format!("Not run: {why}"));

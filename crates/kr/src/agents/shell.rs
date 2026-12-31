@@ -437,7 +437,7 @@ impl Shell {
     pub fn taken_over(&mut self, stops: bool) {
         self.theirs |= !stops;
         if self.unrun.take().is_some() {
-            // The shell reads on, and needn't draw a new prompt. bash does once it has dropped a line
+            // The shell reads on, and needn't draw a new prompt. It does once it has dropped a line
             // that went on.
             self.ready = !self.goes_on;
         }

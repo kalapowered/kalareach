@@ -32,8 +32,8 @@ pub fn start(start: &Start) -> io::Result<Started> {
     kr_hold::start(&start)
 }
 
-/// `codex` in any shell of a session is ours. The Unix shells' own lines see to that, and on Windows
-/// a `cmd` has none.
+/// A command that we stand in for is ours in any shell of a session. Where a shell has no lines of
+/// ours that see to that, this folder comes first.
 #[cfg(windows)]
 fn shims_first(env: &mut Vec<(OsString, OsString)>) {
     let ours = crate::paths::root().join("shims");

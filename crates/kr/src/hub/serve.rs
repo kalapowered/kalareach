@@ -142,8 +142,8 @@ async fn answer(
             say(write, &FromMain::Running { numbers: hub.running(&own) }).await
         }
         ToMain::Hook { agent, session, id, event, about, panes_of } => {
-            // tmux and its like may outlive the session that they were started in, and what runs in
-            // their panes goes on to name that one.
+            // A program with panes may outlive the session that it was started in, and what runs in
+            // its panes goes on to name that one.
             let there = match attach::attach(hub, &session).await {
                 true => Some(session),
                 false => {

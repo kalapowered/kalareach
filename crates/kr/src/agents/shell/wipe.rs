@@ -93,7 +93,7 @@ impl Shell {
             return;
         }
         wipe.asked += 1;
-        // bash can't drop the start of a line that goes on by a key.
+        // Not every shell can drop the start of a line that goes on by a key.
         let keys = if self.goes_on { b"\x03".to_vec() } else { self.reads().wipe_keys() };
         // What somebody has just typed is theirs and stays.
         if let Ok(TypedIf::Done) = cx.type_alone(&cx.desk(), None, &keys).await {

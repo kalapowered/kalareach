@@ -93,7 +93,7 @@ fn windows(added: &[Start]) -> (String, String) {
         return ("terminal".to_owned(), format!("Those in {}", list(&others)));
     }
     let names: Vec<&str> = added.iter().map(|start| start.shell.name()).collect();
-    // "PowerShell" says "Windows PowerShell" too.
+    // A name that ends in another one goes without saying.
     let covered = |name: &str| names.iter().any(|one| *one != name && name.ends_with(one));
     let join: Vec<&str> = names.iter().copied().filter(|name| !covered(name)).collect();
     // Without a start file that is safe to change.

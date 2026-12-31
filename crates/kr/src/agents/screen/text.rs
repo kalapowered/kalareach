@@ -36,7 +36,7 @@ pub fn paged(view: &View) -> ScreenText {
         screen.rows.pop();
         screen.wraps = goes_on(view, screen.rows.len());
         let line = view.text_rows().swap_remove(row);
-        // A lone colon only says that less waits.
+        // A lone colon only says that a pager waits.
         if line.trim() != ":" {
             screen.status = line.trim().to_owned();
         }

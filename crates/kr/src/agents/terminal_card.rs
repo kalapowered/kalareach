@@ -37,7 +37,7 @@ const WIDE: usize = 36;
 const BUYS: [&str; 6] =
     ["acceptterms", "youagreeto", "addfunds", "addcredits", "buycredits", "upgradeyourplan"];
 
-/// Those of them that only agree to terms. winget and installers ask that as a plain question of
+/// Those of them that only agree to terms. Installers ask that as a plain question of
 /// their own, which names its answers and can be typed in the message box all the same.
 const AGREES: [&str; 2] = ["acceptterms", "youagreeto"];
 

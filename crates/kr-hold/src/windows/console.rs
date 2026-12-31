@@ -282,7 +282,7 @@ pub fn started(process: u32) -> u64 {
 /// The process in front of the shell's console. A shell waits for the program that it runs, so
 /// that is the newest one that the shell started itself. A program that lost whoever started it,
 /// such as a server that a coding agent left running, doesn't come before it. Where the shell
-/// started none that is there (Git Bash's programs have no starter that is still there), it is the
+/// started none that is there (programs of MSYS have no starter that is still there), it is the
 /// newest of those that no other one of them started, and the shell when it is alone.
 pub fn front(shell: u32) -> u32 {
     let Some(users) = users(shell) else { return shell };

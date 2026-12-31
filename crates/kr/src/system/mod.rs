@@ -64,8 +64,8 @@ pub use terminal::{
 #[cfg(unix)]
 pub use unix::{
     Unshown, alive, append_private, edits, end, folder_of, forget_typed, group, has_panes, is_main,
-    is_on_its_own, line_mode, login_shell, make_private, member, modes, on_its_own, picking,
-    private_folder, process, program, random, replace, room_for_files, same_terminal, sudo_asks,
+    is_on_its_own, line_mode, login_shell, make_private, member, modes, on_its_own, password_asked,
+    picking, private_folder, process, program, random, replace, room_for_files, same_terminal,
     unshown,
 };
 pub use whole::write_whole;
@@ -148,7 +148,7 @@ pub fn line_mode(_tty: &str) -> bool {
 }
 
 #[cfg(windows)]
-pub fn sudo_asks(_front: u32) -> bool {
+pub fn password_asked(_front: u32) -> bool {
     false
 }
 
@@ -162,7 +162,7 @@ pub fn picking(_shell: u32) -> Option<Program> {
     None
 }
 
-/// Only cmd's batch files need it.
+/// Only scripts on Windows need it.
 #[cfg(unix)]
 pub fn has_started(_pid: u32) -> bool {
     false

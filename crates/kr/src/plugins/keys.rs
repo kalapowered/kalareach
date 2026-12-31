@@ -3,7 +3,7 @@
 //! What a plugin writes for the keys of a button: `<esc>:w<enter>`. A key in `<>` has the names
 //! that [`crate::term::key_bytes`] knows, every other character is typed as it is, `<<` is `<`,
 //! `{{` is `{`, and `{value}` is what the person wrote or chose. `<pause>` waits a moment before
-//! the rest, for a program such as tmux that takes keys typed at once for pasted text.
+//! the rest, for a program that takes keys typed at once for pasted text.
 
 use crate::term::key_bytes;
 

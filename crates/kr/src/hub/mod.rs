@@ -824,7 +824,7 @@ impl Hub {
         Some(self.state().sessions.get(session)?.mail.clone())
     }
 
-    /// The session that shows the program of this plugin, such as tmux. None where there are
+    /// The session that shows the program of this plugin, one with panes. None where there are
     /// several, as nothing says which of them has the pane that is asked for.
     pub(super) fn that_shows(&self, plugin: &str) -> Option<String> {
         let state = self.state();
