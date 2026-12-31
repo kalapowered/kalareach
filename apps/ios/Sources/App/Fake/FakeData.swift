@@ -69,6 +69,18 @@ enum FakeData {
             commands: [], canQueue: canQueue, takesFiles: kind == .agent)
     }
 
+    /// What tells one at rest from the others: the last message to an agent, the last command of a shell.
+    static func detail(_ session: Session, _ items: [Item]) -> String {
+        let last: [String] = switch (session.kind, session.state) {
+        case (.agent, .idle), (.agent, .finished):
+            items.compactMap { if case .said(let text, _, false, false) = $0.what { text } else { nil } }
+        case (.shell, .idle):
+            items.compactMap { if case .ran(let title, _, _, _, _, _, _, _, _) = $0.what { title } else { nil } }
+        default: []
+        }
+        return last.last ?? ""
+    }
+
     private static func command(
         _ id: String, _ name: String, _ hint: String, _ icon: String, _ does: Does = .run
     ) -> PaletteCommand {
@@ -778,7 +790,16 @@ enum FakeData {
             return long
         }
         return switch session {
-        case "claude", "site":
+        case "site":
+            [
+                item(1, .said(text: "Add a pricing page with all three plans.", files: [], queued: false, held: false), at: 1500),
+                item(2, .ran(title: "Ran npm run build", detail: "npm run build", state: .good,
+                             output: "12 pages built in 3.41s\n", more: false, exit: 0, took: 4100, folder: nil,
+                             icon: "command"), at: 400),
+                item(3, .wrote(text: "Added the pricing page. The plans stand side by side, and one below the other on a phone.",
+                               writing: false), at: 300),
+            ]
+        case "claude":
             [
                 item(1, .said(text: "Add a discount code field to checkout.", files: [], queued: false, held: false), at: 600),
                 item(2, .thought(text: "The checkout page is Checkout.tsx. Codes need a table first.")),

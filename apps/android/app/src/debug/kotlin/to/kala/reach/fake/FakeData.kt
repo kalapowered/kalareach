@@ -57,8 +57,22 @@ object FakeData {
         emptyList(), canQueue, takesFiles = kind == SessionKind.AGENT,
     )
 
-    /** The card as its computer sends it, with what each session offers at this moment. */
-    fun sent(card: MachineCard) = card.copy(sessions = card.sessions.map { it.copy(commands = commands(it, card)) })
+    /** The card as its computer sends it, with what each session offers at this moment and what it did last. */
+    fun sent(card: MachineCard, items: (String) -> List<Item> = ::items) = card.copy(
+        sessions = card.sessions.map { it.copy(commands = commands(it, card), detail = detail(it, items(it.id))) })
+
+    /** What tells one at rest from the others: the last message to an agent, the last command of a shell. */
+    private fun detail(session: Session, items: List<Item>): String {
+        val what = items.map { it.what }
+        val idle = session.state is SessionState.Idle
+        val last = when {
+            session.kind == SessionKind.AGENT && (idle || session.state is SessionState.Finished) ->
+                what.filterIsInstance<What.Said>().lastOrNull { !it.queued && !it.held }?.text
+            session.kind == SessionKind.SHELL && idle -> what.filterIsInstance<What.Ran>().lastOrNull()?.title
+            else -> null
+        }
+        return last.orEmpty()
+    }
 
     private fun command(id: String, name: String, hint: String, icon: String, does: Does = Does.Run) =
         PaletteCommand(id, name, hint, icon, does, 0u)
@@ -572,7 +586,12 @@ object FakeData {
     private const val E = "\u001b"
 
     fun items(session: String): List<Item> = when (session) {
-        "claude", "site" -> listOf(
+        "site" -> listOf(
+            item(1, What.Said("Add a pricing page with all three plans.", emptyList(), false), 1500),
+            item(2, ran("Ran npm run build", "npm run build", output = "12 pages built in 3.41s\n", took = 4100, icon = "command"), 400),
+            item(3, What.Wrote("Added the pricing page. The plans stand side by side, and one below the other on a phone.", false), 300),
+        )
+        "claude" -> listOf(
             item(1, What.Said("Add a discount code field to checkout.", emptyList(), false), 600),
             item(2, What.Thought("The checkout page is Checkout.tsx. Codes need a table first.")),
             item(3, ran("Read Checkout.tsx", "src/pages/Checkout.tsx", exit = null, took = 200, icon = "file")),

@@ -148,11 +148,14 @@ final class FakeWorld {
         publish()
     }
 
-    /// The card as its computer sends it, with what each session offers at this moment.
+    /// The card as its computer sends it, with what each session offers at this moment and what it did last.
     private func sent(_ card: MachineCard) -> MachineCard {
         var sent = card
         for i in card.sessions.indices {
-            sent.sessions[i].commands = FakeData.commands(card.sessions[i], on: card, scenario: scenario)
+            let session = card.sessions[i]
+            let items = items["\(card.machine.id)/\(session.id)"] ?? FakeData.items(session.id, scenario: scenario)
+            sent.sessions[i].commands = FakeData.commands(session, on: card, scenario: scenario)
+            sent.sessions[i].detail = FakeData.detail(session, items)
         }
         return sent
     }

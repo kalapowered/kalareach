@@ -69,9 +69,9 @@ import kotlin.concurrent.thread
 
 class FakeCore(private val context: Context, private val scenario: String) : CoreInterface {
     private val main = Handler(Looper.getMainLooper())
-    private var cards = FakeData.scenario(scenario).map(FakeData::sent)
+    private var cards = FakeData.scenario(scenario).map { FakeData.sent(it) }
         set(value) {
-            field = value.map(FakeData::sent)
+            field = value.map { card -> FakeData.sent(card) { itemsOf(card.machine.id, it) } }
         }
     private val machinesListeners = mutableListOf<MachinesListener>()
     private val items = HashMap<String, MutableList<Item>>()
