@@ -145,12 +145,10 @@ async fn names_as_people_have_them() {
     wait("the second one's folder", || there().filter(|folder| folder == at)).await;
 
     // A main process that is killed, and a computer that starts again.
-    let connected = || {
-        let link = shell.phone.cards.lock().unwrap().first().map(|card| card.link.clone());
-        (link == Some(MachineLink::Connected)).then_some(())
-    };
-    machine.kill();
-    wait("it is back", connected).await;
+    // The page still shows the session as it was before, and what is said to that one is refused.
+    machine.kill_and(|_| *shell.phone.session.lock().unwrap() = None);
+    wait("it is back", || shell.phone.session.lock().unwrap().as_ref().map(drop)).await;
+    shell.prompt().await;
     shell.stands_in(at).await;
     assert_eq!(shell.run("pwd").await.output.trim(), at);
     machine.kill_and(|home| {
