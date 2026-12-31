@@ -335,7 +335,9 @@ mod tests {
         let took = began.elapsed();
         std::fs::remove_dir_all(&folder).expect("it goes");
         assert_eq!(found, ["b.png"]);
-        assert!(took < Duration::from_secs(20), "{took:?}");
+        // Three seconds in a build for tests, seven times that beside many other tests, and many minutes
+        // if each command is compared with each file.
+        assert!(took < Duration::from_secs(60), "{took:?}");
     }
 
     #[test]
