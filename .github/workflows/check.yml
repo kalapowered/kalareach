@@ -32,7 +32,8 @@ jobs:
   # job gets about the same time. On Linux and the Mac there are three: the conversations'; the main
   # process's with the account's and the core's; and all others with the unit tests. On Windows, which
   # has few of the first two, there are two. With the iPhone app that makes five Macs, all that GitHub
-  # gives us at once.
+  # gives us at once. They are the slowest, so there the plugins' engine is tested only as a release
+  # builds it, beside the lints.
   rust:
     name: ${{ matrix.do }} on ${{ matrix.os }}${{ matrix.shell && ' with ' }}${{ matrix.shell }}
     runs-on: ${{ matrix.os }}
@@ -55,7 +56,7 @@ jobs:
           # The Intel Mac: releases are built for both kinds, and jobs for the other kind waited
           # up to a quarter of an hour for a runner and were then dropped.
           - { os: macos-26-intel, do: lint }
-          - { os: macos-26-intel, do: test, tests: "--lib --bins --test '[!acm]*'" }
+          - { os: macos-26-intel, do: test, tests: "--exclude kr-engine --lib --bins --test '[!acm]*'" }
           - { os: macos-26-intel, do: integration-tests, tests: "--test 'con*'" }
           - { os: macos-26-intel, do: main-process-tests, tests: "--test '[am]*' --test 'c[!o]*' --test 'co[!n]*'" }
     steps:
