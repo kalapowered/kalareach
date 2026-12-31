@@ -3074,14 +3074,15 @@ fn what_the_background_asks_is_answered_on_a_phone_whoever_shows_it() {
         hook.stdin.take().unwrap().write_all(event.to_string().as_bytes()).unwrap();
         hook
     };
+    let is_by_itself = |ask: &Value| ask["app_name"] == "Claude Code in shop";
     // Whose question the phone has, once it has the only one.
-    let asked = |by_itself: bool| {
+    let asked = |by_itself: Option<bool>| {
         let mut found = Value::Null;
         until("one question", || {
             let answer = Socket::open(home).ask(json!({ "to": "status" }));
             let asks = answer["status"]["asks"].as_array().unwrap().clone();
             found = asks.first().cloned().unwrap_or_default();
-            asks.len() == 1 && (found["app_name"] == "Claude Code in shop") == by_itself
+            asks.len() == 1 && by_itself.is_none_or(|wanted| is_by_itself(&found) == wanted)
         });
         found
     };
@@ -3094,18 +3095,28 @@ fn what_the_background_asks_is_answered_on_a_phone_whoever_shows_it() {
 
     // The Claude Code that shows it is closed while the question is open.
     let hook = asks_for("make");
-    asked(false);
+    asked(Some(false));
     home.type_into(&claude.id, "\r");
     until("the shell is back", || status(home)[0]["session"]["app"] != "claude");
-    allow(asked(true), hook);
+    allow(asked(Some(true)), hook);
     // Nobody shows it.
     let hook = asks_for("make docs");
-    allow(asked(true), hook);
-    // Another one opens it, and writes nothing down about that.
+    allow(asked(Some(true)), hook);
+    // Another one opens it, and writes nothing down about that: only the name on its screen tells.
     home.type_into(&claude.id, "./claude script\r");
     until("it is in front", || status(home)[0]["session"]["app"] == "claude");
-    let hook = asks_for("make install");
-    allow(asked(false), hook);
+    let shown = (0..4).any(|_| {
+        let hook = asks_for("make install");
+        let ask = asked(None);
+        let by_itself = is_by_itself(&ask);
+        allow(ask, hook);
+        // This one came before that name was seen. The process counts as a stranger for two seconds.
+        if by_itself {
+            std::thread::sleep(Duration::from_millis(2500));
+        }
+        !by_itself
+    });
+    assert!(shown, "nobody shows it");
     behind.kill().unwrap();
     behind.wait().unwrap();
 }
