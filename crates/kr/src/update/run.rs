@@ -121,10 +121,11 @@ pub fn restart() -> std::io::Error {
         // One that was built here and never installed has no fixed place, and starts itself. It
         // waits for the lock: a child that is just being started may still hold it for a moment.
         let watched = watched().then_some("--watched");
-        std::process::Command::new(paths::this_kr())
-            .args(["main", "--replace"])
-            .args(watched)
-            .exec()
+        let kr = paths::this_kr();
+        // What the person allowed stays with this place.
+        #[cfg(target_os = "macos")]
+        let kr = versions::place_main().unwrap_or(kr);
+        std::process::Command::new(kr).args(["main", "--replace"]).args(watched).exec()
     }
     #[cfg(windows)]
     {

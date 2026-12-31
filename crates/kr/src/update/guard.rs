@@ -81,6 +81,8 @@ pub fn healthy(answers: fn() -> bool) {
         // Computers set up by an earlier version keep the task and the lines that it wrote.
         #[cfg(windows)]
         crate::system::refresh_task();
+        #[cfg(target_os = "macos")]
+        crate::system::refresh_service();
         let Ok(Some(lock)) = versions::wait_for_updates(Duration::from_secs(20 * 60)) else {
             return;
         };

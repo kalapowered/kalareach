@@ -39,11 +39,15 @@ pub use folders::{aside, ask_for_folders, why_no_folder};
 #[cfg(target_os = "linux")]
 pub use linux::{exe, front_rests, listeners, name_process, new_groups, parents, variable};
 #[cfg(target_os = "macos")]
-pub use mac::{exe, in_front, listeners, name_window, rename, variable, window_name};
+pub use mac::{
+    exe, in_front, just_logged_in, listeners, name_window, rename, variable, window_name,
+};
 pub use names::{
     meant as program_meant, name as program_name, own_args, plain as plain_name, shows_another,
 };
 pub use ports::{answers_at, below, local as local_ports, of_all as ports_of_all};
+#[cfg(target_os = "macos")]
+pub use service::refresh_service;
 #[cfg(windows)]
 pub use service::replace_main;
 #[cfg(target_os = "linux")]

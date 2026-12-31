@@ -32,6 +32,10 @@ pub fn running_installed() -> bool {
     let Ok(exe) = exe.canonicalize() else { return false };
     let inside =
         |folder: PathBuf| folder.canonicalize().is_ok_and(|folder| exe.starts_with(folder));
+    #[cfg(target_os = "macos")]
+    if paths::main_kr().canonicalize().is_ok_and(|main| exe == main) {
+        return true;
+    }
     // Windows says the name that the program was started by, which may be the one in `bin`.
     inside(paths::versions())
         || cfg!(windows) && paths::bin().parent().is_some_and(|bin| inside(bin.into()))
@@ -81,6 +85,30 @@ pub fn point_to(version: &str) -> io::Result<()> {
     std::fs::rename(&new, &bin)?;
     sync_folder(folder);
     Ok(())
+}
+
+/// Versions up to this one don't know [`paths::main_kr`] and wouldn't update from there. Remove this
+/// once nobody goes back to one of them.
+#[cfg(target_os = "macos")]
+const ONLY_IN_VERSIONS: &str = "0.1.1968";
+
+/// Puts the installed version where macOS starts it, and gives that place.
+#[cfg(target_os = "macos")]
+pub fn place_main() -> io::Result<PathBuf> {
+    let version = installed().ok_or(io::ErrorKind::NotFound)?;
+    if !is_newer(&version, ONLY_IN_VERSIONS) {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    let main = paths::main_kr();
+    let folder = main.parent().ok_or(io::ErrorKind::NotFound)?;
+    std::fs::create_dir_all(folder)?;
+    let new = folder.join(".kr.new");
+    // On a Mac's own disk both share their blocks. The one that runs keeps its file.
+    std::fs::copy(program(&version), &new)?;
+    make_runnable(&new)?;
+    std::fs::rename(&new, &main)?;
+    sync_folder(folder);
+    Ok(main)
 }
 
 #[cfg(unix)]

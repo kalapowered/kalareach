@@ -73,6 +73,14 @@ pub fn bin() -> PathBuf {
     program_root().join("bin").join(if cfg!(windows) { "kr.exe" } else { "kr" })
 }
 
+/// What macOS starts at login: a copy of the installed program. macOS keeps what the person allowed,
+/// their folders for one, by the place of the program that it started, with links followed. In
+/// `versions` that place would be a new one after every update.
+#[cfg(target_os = "macos")]
+pub fn main_kr() -> PathBuf {
+    program_root().join("main").join("kr")
+}
+
 /// The `kr` to start another `kr` with. The fixed path, or this one while there is none.
 pub fn this_kr() -> PathBuf {
     let bin = bin();

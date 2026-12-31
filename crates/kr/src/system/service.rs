@@ -220,15 +220,16 @@ fn launchd_target() -> String {
     format!("gui/{}/{}", user(), kr_brand::SERVICE)
 }
 
-fn install_launchd() -> anyhow::Result<()> {
-    let text = |path: PathBuf| {
+/// What tells launchd to start this `kr`.
+fn agent(kr: &Path) -> String {
+    let text = |path: &Path| {
         path.display().to_string().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
     };
-    let (bin, log) = (text(paths::this_kr()), text(paths::log()));
+    let (bin, log) = (text(kr), text(&paths::log()));
     let label = kr_brand::SERVICE;
     // AbandonProcessGroup: sessions outlive the main process. Interactive: not slowed down while a
     // phone waits. SuccessfulExit: a second copy that leaves at once isn't started again and again.
-    let content = format!(
+    format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -246,9 +247,31 @@ fn install_launchd() -> anyhow::Result<()> {
 </dict>
 </plist>
 "#
-    );
+    )
+}
+
+/// Computers set up by an earlier version start `bin/kr`, which leads to another place after every
+/// update, and macOS then asks about the person's folders anew. launchd reads this at the next login.
+/// Remove it once no version up to 0.1.1968 is left to update from.
+#[cfg(target_os = "macos")]
+pub fn refresh_service() {
     let file = plist();
-    write(&file, &content)?;
+    let Ok(now) = std::fs::read_to_string(&file) else { return };
+    if now == agent(&paths::main_kr()) && paths::main_kr().exists() {
+        return;
+    }
+    let placed = crate::update::versions::place_main().map_err(anyhow::Error::from);
+    if let Err(error) = placed.and_then(|main| write(&file, &agent(&main))) {
+        tracing::warn!("macOS will ask about folders again after an update: {error:#}");
+    }
+}
+
+fn install_launchd() -> anyhow::Result<()> {
+    let kr = paths::this_kr();
+    #[cfg(target_os = "macos")]
+    let kr = crate::update::versions::place_main().unwrap_or(kr);
+    let file = plist();
+    write(&file, &agent(&kr))?;
     let target = launchd_target();
     let _ = quiet(Command::new("/bin/launchctl").args(["bootout", &target]));
     // The one that was there takes a moment to stop, and launchd refuses a new one until then.

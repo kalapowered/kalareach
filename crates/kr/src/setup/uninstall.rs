@@ -244,7 +244,7 @@ fn remove_ours(root: &Path) -> std::io::Result<()> {
 /// On a network drive some folders can't go before what runs from them has ended, and that is also
 /// this program itself.
 fn say_what_stays() {
-    let stay: Vec<String> = [paths::run(), paths::versions()]
+    let stay: Vec<String> = [paths::run(), paths::versions(), paths::program_root().join("main")]
         .iter()
         .filter(|folder| folder.exists())
         .map(|folder| folder.display().to_string())

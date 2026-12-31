@@ -167,6 +167,13 @@ async fn serve() -> anyhow::Result<bool> {
     tokio::spawn(agents::apps::follow(hub.clone()));
     tokio::spawn(push::run(hub.clone()));
     tokio::spawn(stay_awake(hub.clone()));
+    // Setup has macOS ask about the folders once a phone is paired. Where that was for a `kr` in
+    // another place, this is the moment to ask, and not when a phone needs a file and nobody is at
+    // the computer. What was answered isn't asked again.
+    #[cfg(target_os = "macos")]
+    if system::just_logged_in() && hub.link().is_some_and(|link| !link.phones().is_empty()) {
+        tokio::spawn(system::ask_for_folders());
+    }
     if system::expects_screen() {
         tokio::spawn(follow_screen(hub.clone()));
     }

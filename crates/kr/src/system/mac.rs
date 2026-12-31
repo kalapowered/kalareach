@@ -268,15 +268,19 @@ pub fn boot_id() -> String {
 /// In the first minutes after somebody logs in macOS opens the windows from before again, where
 /// "Reopen windows when logging back in" is ticked, as it is unless somebody unticked it.
 pub fn windows_coming_back() -> bool {
-    // A login that the clock puts in the future counts as one just now.
-    let long_ago = |at: SystemTime| at.elapsed().is_ok_and(|since| since.as_secs() >= 180);
-    if logged_in().is_none_or(long_ago) {
+    if !just_logged_in() {
         return false;
     }
     let said = std::process::Command::new("/usr/bin/defaults")
         .args(["read", "com.apple.loginwindow", "TALLogoutSavesState"])
         .output();
     said.map_or(true, |said| said.stdout.trim_ascii() != b"0")
+}
+
+/// Somebody logged in at the screen within the last minutes, so they are likely still there.
+pub fn just_logged_in() -> bool {
+    // A login that the clock puts in the future counts as one just now.
+    logged_in().is_some_and(|at| at.elapsed().map_or(true, |since| since.as_secs() < 180))
 }
 
 /// When somebody logged in at the screen: what `who` says for "console". After a restart that can
