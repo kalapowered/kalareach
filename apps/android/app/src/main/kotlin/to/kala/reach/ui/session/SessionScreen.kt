@@ -189,7 +189,7 @@ private fun TopBar(
         session?.folder?.let { Words.place(it, home) },
         machine.ifEmpty { null },
     ).joinToString(" · ")
-    val others = model.allSessions
+    val others = model.sessionsFrom(ref)
 
     fun step(by: Int) {
         val at = others.indexOf(ref)

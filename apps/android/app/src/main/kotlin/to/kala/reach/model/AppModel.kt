@@ -137,6 +137,10 @@ class AppModel(
     fun isAway(card: MachineCard) =
         card.link is MachineLink.Away || card.link is MachineLink.Connecting && card.machine.id in away
 
+    /** Nobody can go to its sessions from here: it is away, it took this phone off, or it needs a newer app. */
+    fun isShut(card: MachineCard) =
+        isAway(card) || card.link == MachineLink.Removed || card.link == MachineLink.UpdateApp
+
     /**
      * A tapped notification waits for the lock screen to go, which the window hears by its focus. A
      * question's sheet is a window of its own and would take that.
@@ -336,9 +340,13 @@ class AppModel(
 
     fun session(ref: SessionRef): Session? = card(ref.machine)?.sessions?.firstOrNull { it.id == ref.session }
 
-    /** Every session in the order of the first screen, for moving from one to the next. */
-    val allSessions: List<SessionRef>
-        get() = machines.flatMap { card -> card.sessions.map { SessionRef(card.machine.id, it.id) } }
+    /**
+     * The sessions that one can go to from [open], in the order of the first screen. Of a computer that
+     * is shut, that is only the open one.
+     */
+    fun sessionsFrom(open: SessionRef): List<SessionRef> = machines.flatMap { card ->
+        card.sessions.map { SessionRef(card.machine.id, it.id) }.filter { it == open || !isShut(card) }
+    }
 
     /**
      * Every ask that waits: those the person has not said "Not now" to first, and among each the one

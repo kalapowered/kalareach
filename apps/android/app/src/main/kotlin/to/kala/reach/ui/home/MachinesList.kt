@@ -112,7 +112,7 @@ fun MachinesList(model: AppModel, modifier: Modifier) {
         for (card in model.shownMachines.sortedByDescending { it.machine.id == model.newest }) {
             val id = card.machine.id
             item("m-$id") { MachineHeader(model, card, now) }
-            if (model.isAway(card) || card.link == MachineLink.Removed || card.link == MachineLink.UpdateApp) continue
+            if (model.isShut(card)) continue
             val fresh = card.apps.firstOrNull { it.new && it.agent }
             if (model.welcome && id == model.newest) {
                 item("p-$id") { Paired(model, card) }

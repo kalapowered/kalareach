@@ -3,16 +3,19 @@
 package to.kala.reach
 
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -47,5 +50,16 @@ class TitleMenuTest {
     @Test
     fun whatAnAgentWasLastToldTellsItApart() {
         screen.onNode(hasText("Add a pricing page with all three plans.", substring = true)).assertExists()
+    }
+
+    @Test
+    fun aComputerThatIsOffIsLeftOut() {
+        screen.waitUntilAtLeastOneExists(hasText("build-box", substring = true), 5_000)
+        screen.onAllNodes(hasText("MacBook Air", substring = true)).assertCountEquals(0)
+        screen.onNode(hasText("End session")).performScrollTo()
+
+        val off = model.machines.first(model::isShut)
+        val open = SessionRef(off.machine.id, off.sessions.first().id)
+        assertEquals(listOf(open), model.sessionsFrom(open).filter { it.machine == off.machine.id })
     }
 }
