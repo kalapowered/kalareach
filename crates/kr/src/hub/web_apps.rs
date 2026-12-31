@@ -207,13 +207,16 @@ impl Hub {
             }
             let named = named.and_then(|named| named.url);
             for mut item in cards {
-                let What::Link { url, up, .. } = &mut item.what else { continue };
+                let What::Link { url, up, title, .. } = &mut item.what else { continue };
                 let other = named.as_ref().filter(|named| *named != url);
                 if *up == is_up && other.is_none() && !anew {
                     continue;
                 }
                 if let Some(other) = other {
                     url.clone_from(other);
+                }
+                if let Some(page) = page_of(url) {
+                    page.clone_into(title);
                 }
                 if !std::mem::replace(up, is_up) && is_up {
                     opened.push((item.id.clone(), port));
@@ -237,7 +240,8 @@ impl Hub {
         let mut state = self.state();
         let Some(live) = state.sessions.get_mut(session) else { return };
         let Some(mut item) = live.talk.item(id).cloned() else { return };
-        if let What::Link { title, up: true, .. } = &mut item.what
+        if let What::Link { url, title, up: true, .. } = &mut item.what
+            && page_of(url).is_none()
             && *title != name
         {
             *title = name;
@@ -247,6 +251,16 @@ impl Hub {
             self.send(event);
         }
     }
+}
+
+/// The page that an address names, such as "tides.html". The front page has another title, and a
+/// server that only shows files has none there that says anything.
+fn page_of(url: &str) -> Option<&str> {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let is_page = [".html", ".htm"].iter().any(|end| name.len() > end.len() && name.ends_with(end));
+    // Signs that an address writes as numbers don't read well.
+    (is_page && !name.contains('%')).then_some(name)
 }
 
 /// The ports where somebody listens, for all sessions together.
@@ -334,6 +348,17 @@ mod tests {
         };
         assert_eq!(url("link-60"), "http://localhost:60/lab");
         assert_eq!(url("link-1"), "http://localhost:1/b");
+        // A card is called as the page that its address names, or else as the front page.
+        let title = |id: &str| match hub.live("s", |live| live.talk.item(id).cloned()) {
+            Some(Some(Item { what: What::Link { title, .. }, .. })) => title,
+            other => panic!("{other:?}"),
+        };
+        hub.name_web_app("s", "link-60", "My lab".to_owned());
+        assert_eq!(title("link-60"), "My lab");
+        named(60, "http://localhost:60/notes/tides.html?dark#top");
+        assert_eq!(told(60, true, false), 2, "its name, then its other address");
+        hub.name_web_app("s", "link-60", "Directory listing for /".to_owned());
+        assert_eq!(title("link-60"), "tides.html");
         // The session was lost and taken in again, and that one has a task of its own.
         let found = BTreeMap::from([(1, false)]);
         assert!(hub.web_apps_are("s", &Arc::default(), &found, false).is_none());
