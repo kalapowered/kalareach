@@ -25,7 +25,6 @@ mod made;
 mod password;
 mod plugin;
 mod proto;
-pub mod question;
 mod ran;
 mod row;
 mod run;
@@ -60,6 +59,7 @@ use crate::plugins::apps;
 use crate::shells::aliases::{self, Alias};
 use crate::system;
 use kr_hold::holder::stops;
+use kr_plugin_api::reply;
 use kr_wire::{
     Ask, AskWhat, Call, DetailIs, Event, Got, InstalledApp, Item, Machine, ScreenText, Session,
     SessionKind, SessionState, TermSize, What,
@@ -323,7 +323,7 @@ impl Live {
             (_, true) => self
                 .talk
                 .last_wrote()
-                .and_then(question::at_the_end)
+                .and_then(|wrote| reply::Reply::read(wrote).asks())
                 .or_else(|| self.talk.last_said().map(str::to_owned))
                 .unwrap_or_default(),
             _ => String::new(),
