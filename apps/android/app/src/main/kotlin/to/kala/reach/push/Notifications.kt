@@ -14,6 +14,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import android.util.Base64
 import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
@@ -69,6 +70,10 @@ object Notifications {
     /** The tag of the summary that a waiting notification has, under the same number as itself. */
     private const val SUMMARY = "summary"
     private const val UNSENT = "unsent"
+    private const val ON_CARD = "card"
+
+    /** What the ask's own card in the app says as well: it goes when the app comes to the front. */
+    val onCard get() = Bundle().apply { putBoolean(ON_CARD, true) }
     /** The start of a waiting notification's group. NotificationCompat puts silent ones in its own. */
     private const val WAITING = "waiting."
 
@@ -225,7 +230,7 @@ object Notifications {
     }
 
     /** The ask a note is about, as it is kept: under its machine and its id. */
-    private fun askOf(note: Note): String? = when (val what = note.what) {
+    internal fun askOf(note: Note): String? = when (val what = note.what) {
         is NoteWhat.Permission -> what.ask
         is NoteWhat.Question -> what.ask
         is NoteWhat.NeedsYou -> what.ask
@@ -306,10 +311,12 @@ object Notifications {
         manager.notify(UNSENT, id(message.id), lost(context, title, words, tap))
     }
 
-    /** The app is in front: it says itself what became of each message. */
+    /** The app is in front: it says itself what became of each message, and of an answer that counts. */
     fun opened(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
-        for (shown in manager.activeNotifications) if (shown.tag == UNSENT) manager.cancel(shown.tag, shown.id)
+        for (shown in manager.activeNotifications) {
+            if (shown.tag == UNSENT || shown.notification.extras.getBoolean(ON_CARD)) manager.cancel(shown.tag, shown.id)
+        }
     }
 
     private fun lost(context: Context, title: String, words: String, tap: PendingIntent) = builder(context)
@@ -349,9 +356,18 @@ object Notifications {
         if (memory.getString("ask.$push", null) == ask) cancel(context, push)
     }
 
-    /** What became of a tap, in place of the ask it was about. */
+    /**
+     * An answer goes out while the app is in front, whose card shows that. Android makes a banner over
+     * the app of anything that takes the place of a notification from the lock screen, silent or not.
+     */
+    fun hide(context: Context, push: String) {
+        NotificationManagerCompat.from(context).cancel(id(push))
+        NotificationManagerCompat.from(context).cancel(SUMMARY, id(push))
+    }
+
+    /** What became of a tap, in place of the ask it was about; nothing where the app, [inFront], says it itself. */
     @Synchronized
-    internal fun outcome(context: Context, push: String, opened: OpenedNote?, outcome: Outcome) {
+    internal fun outcome(context: Context, push: String, opened: OpenedNote?, outcome: Outcome, inFront: Boolean) {
         val note = opened?.note
         val settled = outcome.end == End.SETTLED
         val ask = note?.let(::askOf)
@@ -361,6 +377,7 @@ object Notifications {
             // The word from the machine that this ask is over must not take the outcome away.
             if (outcome.end != End.UNKNOWN) memory(context).edit { remove("ask.$push") }
         }
+        if (settled && inFront && outcome.inApp) return hide(context, push)
         val result = builder(context)
             .setContentTitle(note?.title ?: context.getString(R.string.app_name))
             .setContentText(outcome.words)
@@ -368,6 +385,7 @@ object Notifications {
             .setOnlyAlertOnce(settled)
             .setAutoCancel(true)
         if (settled) result.setTimeoutAfter(10_000)
+        if (settled && outcome.inApp) result.addExtras(onCard)
         if (note != null) result.setContentIntent(open(context, note.machine, note.session.ifEmpty { null }))
         post(context, id(push), result.build())
     }
@@ -403,8 +421,7 @@ object Notifications {
 
     private fun cancel(context: Context, push: String) {
         memory(context).edit { remove("ask.$push") }
-        NotificationManagerCompat.from(context).cancel(id(push))
-        NotificationManagerCompat.from(context).cancel(SUMMARY, id(push))
+        hide(context, push)
     }
 
     @Suppress("MissingPermission")

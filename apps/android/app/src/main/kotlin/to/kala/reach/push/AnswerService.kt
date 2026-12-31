@@ -17,6 +17,7 @@ import androidx.core.app.RemoteInput
 import androidx.core.content.edit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -40,7 +41,8 @@ private const val SECONDS = 15u
 private const val WORKING = 1
 
 /** What became of a tap. */
-internal data class Outcome(val words: String, val end: End)
+/** [inApp]: the app says it too, on the card of the ask. */
+internal data class Outcome(val words: String, val end: End, val inApp: Boolean = false)
 
 internal enum class End {
     /** This answer counts, or somebody else's does. It is said without a sound and goes by itself. */
@@ -97,8 +99,14 @@ class AnswerService : Service() {
             rest()
             return START_NOT_STICKY
         }
-        Notifications.post(this, Notifications.id(tap.push), working(title).build())
         val app = application as ReachApp
+        if (tap.act == Tap.REMOVE) {
+            Notifications.post(this, Notifications.id(tap.push), working(title).build())
+        } else if (app.front) {
+            Notifications.hide(this, tap.push)
+        } else {
+            Notifications.post(this, Notifications.id(tap.push), working(title).addExtras(Notifications.onCard).build())
+        }
         // What a tap sends goes over the core, up before anything is sent. A connection of its own
         // beside the core of an app that opens meanwhile would push that one off the relay.
         runCatching { app.model(null) }
@@ -132,6 +140,7 @@ class AnswerService : Service() {
 
     private suspend fun send(tap: Tap, note: OpenedNote?, typed: String?): Outcome {
         val opened = note ?: return didNotReach(null)
+        var inApp = false
         return try {
             val app = application as ReachApp
             if (tap.act == Tap.REMOVE) {
@@ -145,17 +154,25 @@ class AnswerService : Service() {
                     Tap.CHOICE -> Answer.Replies(listOf(QuestionReply(tap.question!!, listOf(tap.value!!), null)))
                     else -> Answer.Replies(listOf(QuestionReply(tap.question!!, emptyList(), typed)))
                 }
-                answerFromPush(opened.note, answer, SECONDS, Keys(applicationContext))
+                val ask = Notifications.askOf(opened.note)
+                val model = withContext(Dispatchers.Main) { app.model(null).also { if (ask != null) it.noteSends(ask, answer) } }
+                var arrived = false
+                try {
+                    answerFromPush(opened.note, answer, SECONDS, Keys(applicationContext))
+                    arrived = true
+                } finally {
+                    withContext(NonCancellable + Dispatchers.Main) { if (ask != null) inApp = model.noteSent(ask, arrived) }
+                }
                 Outcome(
                     getString(
                         when (tap.act) {
                             Tap.ALLOW -> R.string.allowed
                             Tap.DENY -> R.string.denied
                             else -> R.string.sent
-                        }), End.SETTLED)
+                        }), End.SETTLED, inApp)
             }
         } catch (e: Trouble.Refused) {
-            refused(e)
+            refused(e).copy(inApp = inApp)
         } catch (e: Trouble.NotPaired) {
             Outcome(e.text, End.REFUSED)
         } catch (e: Trouble.NoAnswer) {
@@ -183,7 +200,7 @@ class AnswerService : Service() {
         if (outcome == null) {
             Notifications.again(this, done.tap, R.string.unlock_to_answer, ownPrompt = true)
         } else {
-            Notifications.outcome(this, push, done.note, outcome)
+            Notifications.outcome(this, push, done.note, outcome, inFront = (application as ReachApp).front)
         }
         Unanswered.remove(this, push)
         rest()

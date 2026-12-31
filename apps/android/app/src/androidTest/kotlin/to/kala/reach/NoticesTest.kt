@@ -62,12 +62,12 @@ class NoticesTest {
     }
 
     /** An Allow from the notification, with what became of it. */
-    private fun tapped(title: String, end: End): String {
+    private fun tapped(title: String, end: End, inApp: Boolean = false): String {
         // The system drops what an app changes when it posts more than five times a second.
         Thread.sleep(2_000)
         val (opened, id) = push("studio", title)
         until { shown(title) != null }
-        Notifications.outcome(app, id, opened, Outcome(end.name, end))
+        Notifications.outcome(app, id, opened, Outcome(end.name, end, inApp), app.front)
         until { words(title) == end.name }
         assertEquals(end.name, words(title))
         return id
@@ -120,6 +120,27 @@ class NoticesTest {
         until { shown("once it is left") != null }
         assertNotEquals(Notification.GROUP_ALERT_SUMMARY, shown("once it is left")!!.groupAlertBehavior)
         scenario.moveToState(Lifecycle.State.RESUMED)
+    }
+
+    @Test
+    fun anAnswerThatCountsIsNotSaidOverTheApp() = open { scenario ->
+        val (allowed, id) = push("studio", "allowed over the app")
+        until { shown("allowed over the app") != null }
+        Notifications.outcome(app, id, allowed, Outcome("Allowed", End.SETTLED, inApp = true), app.front)
+        until { shown("allowed over the app") == null }
+        assertNull(shown("allowed over the app"))
+        tapped("refused over the app", End.REFUSED)
+        // The app never had its card, so it can't say who was faster.
+        tapped("answered elsewhere over the app", End.SETTLED)
+
+        // The app comes to the front through that very tap.
+        scenario.moveToState(Lifecycle.State.CREATED)
+        until { !app.front }
+        tapped("allowed before it came", End.SETTLED, inApp = true)
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        until { shown("allowed before it came") == null }
+        assertNull(shown("allowed before it came"))
+        assertNotNull(shown("refused over the app"))
     }
 
     @Test

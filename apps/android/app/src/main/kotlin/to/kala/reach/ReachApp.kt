@@ -29,7 +29,8 @@ class ReachApp : Application() {
     val scope = MainScope()
     private var model: AppModel? = null
 
-    private var front = false
+    var front = false
+        private set
     private var held = 0
 
     /**
