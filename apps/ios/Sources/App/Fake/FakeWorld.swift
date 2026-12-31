@@ -248,6 +248,9 @@ final class FakeWorld {
     func start(_ machine: String, _ app: String?, _ folder: String?) async throws -> String {
         try await Task.sleep(for: .milliseconds(400))
         guard let c = card(machine) else { throw Trouble.NoAnswer(text: "That computer isn't answering.") }
+        if folder == cards[c].machine.home + "/no/such" {
+            throw Trouble.Refused(why: .gone, text: "That folder isn't there.")
+        }
         let id = "new-\(cards[c].sessions.count)"
         let installed = cards[c].apps.first { $0.id == app }
         cards[c].sessions.insert(

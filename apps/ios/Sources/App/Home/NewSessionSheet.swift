@@ -20,13 +20,16 @@ struct NewSessionSheet: View {
     @State private var choosingOther = false
     @State private var matches: [String] = []
     @State private var starting = false
-    @State private var failure: String?
+    /// Why nothing was started, and with which choice: it isn't said over another one.
+    @State private var failure: (words: String, choice: [String?])?
     @State private var allApps = false
     @AppStorage("start.window") private var window = false
     @FocusState private var otherFocused: Bool
 
     private var card: MachineCard? { model.card(machine) }
     private var chosen: InstalledApp? { card?.apps.first { $0.id == app } }
+    /// Where it starts: what is in the field, for as long as that is open.
+    private var place: String? { choosingOther && !other.isEmpty ? whole(other) : folder }
 
     var body: some View {
         NavigationStack {
@@ -110,7 +113,6 @@ struct NewSessionSheet: View {
                     .autocorrectionDisabled()
                     .focused($otherFocused)
                     .submitLabel(.done)
-                    .onSubmit { use(other) }
                     .padding(.horizontal, Space.s)
                     .frame(minHeight: 44)
                     .background(Color.fill, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
@@ -161,16 +163,18 @@ struct NewSessionSheet: View {
 
     private func folderRow(_ path: String, home: String) -> some View {
         Button {
-            use(path)
+            folder = path
+            choosingOther = false
+            other = ""
         } label: {
             HStack(spacing: Space.s) {
                 Image(systemName: "checkmark")
                     .font(.footnote.weight(.bold))
                     .foregroundStyle(.sageText)
-                    .opacity(folder == path ? 1 : 0)
+                    .opacity(place == path ? 1 : 0)
                     .iconColumn(20)
                 Text(Words.folder(path, home: home))
-                    .font(folder == path ? Type.mono.weight(.bold) : Type.mono)
+                    .font(place == path ? Type.mono.weight(.bold) : Type.mono)
                     .foregroundStyle(.ink)
                     .lineLimit(type.isAccessibilitySize ? nil : 1)
                     .truncationMode(.head)
@@ -182,7 +186,7 @@ struct NewSessionSheet: View {
         }
         .buttonStyle(RowStyle())
         .hairline(.bottom, inset: 32)
-        .accessibilityAddTraits(folder == path ? [.isSelected] : [])
+        .accessibilityAddTraits(place == path ? [.isSelected] : [])
     }
 
     /// The programs offered at first: five and a plain terminal. The rest are behind "More".
@@ -259,8 +263,8 @@ struct NewSessionSheet: View {
 
     private var startButton: some View {
         VStack(spacing: Space.xs) {
-            if let failure {
-                Text(failure).font(Type.noteStrong).foregroundStyle(.danger).multilineTextAlignment(.center)
+            if let failure, failure.choice == [machine, app, place] {
+                Text(failure.words).font(Type.noteStrong).foregroundStyle(.danger).multilineTextAlignment(.center)
             }
             // Above the button, where it is in sight however long the list of programs is.
             if !type.isAccessibilitySize, let card, card.link.isConnected, card.machine.canShowWindows {
@@ -327,31 +331,29 @@ struct NewSessionSheet: View {
         matches = found
     }
 
-    private func use(_ path: String) {
+    private func whole(_ path: String) -> String {
         // A whole path typed after the "~/" that the field starts with is that path.
         let typed = path.hasPrefix("~//") ? path.dropFirst(2) : path[...]
         var full = typed.hasPrefix("~") ? (card?.machine.home ?? "~") + typed.dropFirst() : String(typed)
         // "C:/" is a drive's top folder; "C:" is something else.
         while full.count > 1, full.hasSuffix("/"), !full.hasSuffix(":/") { full.removeLast() }
-        guard !full.isEmpty else { return }
-        folder = full
-        if !folders.prefix(4).contains(full) { folders.insert(full, at: 0) }
-        choosingOther = false
-        other = ""
+        return full
     }
 
     private func start() {
         guard !starting else { return }
-        if choosingOther, !other.isEmpty { use(other) }
         starting = true
         failure = nil
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         let show = window && card?.machine.canShowWindows == true
+        let (machine, app, place) = (machine, app, place)
         Task {
             do {
-                try await model.start(machine: machine, app: app, folder: folder, window: show)
+                try await model.start(machine: machine, app: app, folder: place, window: show)
             } catch {
-                failure = Trouble.words(error)
+                let words = Trouble.words(error)
+                failure = (words, [machine, app, place])
+                AccessibilityNotification.Announcement(words).post()
                 starting = false
             }
         }

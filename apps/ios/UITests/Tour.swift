@@ -1151,6 +1151,26 @@ class Screens: XCTestCase {
         shot("88-another-folder")
     }
 
+    /// Nothing was started: the sheet stays, and the path can be mended where it was typed.
+    func testAFolderThatIsntThereCanBeMended() {
+        open("quiet")
+        tap("new-session")
+        tap("another-folder")
+        tap("folder-field")
+        app.typeText("no/such")
+        tap("start")
+        let why = app.staticTexts["That folder isn't there."].firstMatch
+        XCTAssertTrue(why.waitForExistence(timeout: 6))
+        XCTAssertEqual(app.textFields["folder-field"].firstMatch.value as? String, "~/no/such")
+        shot("88-folder-isnt-there")
+        app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 7) + "work/docs")
+        XCTAssertTrue(why.waitForNonExistence(timeout: 3), "it still speaks of the other folder")
+        tap("start")
+        let title = app.descendants(matching: .any).matching(identifier: "session-title").firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 10), "the mended path didn't start anything")
+        XCTAssertTrue(title.label.contains("docs"), "it started elsewhere: \(title.label)")
+    }
+
     /// Where no command has a picture, their names stand at the edge like everything else.
     func testCommandsWithoutPictures() {
         open("older")
