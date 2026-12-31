@@ -852,7 +852,8 @@ async fn nothing_is_typed_into_a_dialog_that_nobody_has_seen() {
     })
     .await;
     wait("no card", || dialogs().is_empty().then_some(())).await;
-    let (id, seen) = card(String::new()).await;
+    // A phone has put the last one away, and would ring for no other with its id.
+    let (id, seen) = card(id).await;
     let answered = press_again(&id, seen, 2).await;
     assert!(answered.starts_with("It was answered just now"), "{answered}");
 

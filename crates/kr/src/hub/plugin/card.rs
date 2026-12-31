@@ -63,11 +63,8 @@ impl Follower {
         asks: Option<Card>,
     ) -> Option<(Key, BTreeMap<u16, String>)> {
         let Some(asks) = asks else {
-            // While its rows stay as they are it is the same dialog, and one answer is all that it
-            // gets: the instance after one that failed only says of it again that it waits.
-            let known = card.kept();
-            card.close();
-            card.restore(known);
+            // Also when an instance fails, and the next one only says again that the dialog waits.
+            card.rests();
             self.state().card = None;
             return None;
         };

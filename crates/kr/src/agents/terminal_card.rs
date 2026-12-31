@@ -80,6 +80,10 @@ pub struct TerminalCard {
     pub offer: Option<Offer>,
 }
 
+fn new_id() -> String {
+    system::random::<16>().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// How often somebody had typed.
 #[derive(Clone, Copy, Default)]
 pub struct Keys {
@@ -239,6 +243,18 @@ impl TerminalCard {
         self.known = kept;
     }
 
+    /// Takes it off the phone as well where nobody says any more that something waits. If it is said
+    /// again of the same rows, it is the same dialog, and one answer is all that it gets.
+    pub fn rests(&mut self) {
+        let (was_up, mut known) = (self.up(), self.kept());
+        self.close();
+        // A phone that has put a card away takes none with that id any more.
+        if was_up && let Some(known) = &mut known {
+            known.id = new_id();
+        }
+        self.known = known;
+    }
+
     /// What waits has waited long enough already, so that its card goes up at the next look.
     pub fn settled(&mut self) {
         self.since = self.since.or_else(|| Instant::now().checked_sub(WAITS));
@@ -340,9 +356,7 @@ impl TerminalCard {
                     answers: true,
                     sends: false,
                 });
-                let id = known.map(|known| known.id).unwrap_or_else(|| {
-                    system::random::<16>().iter().map(|byte| format!("{byte:02x}")).collect()
-                });
+                let id = known.map_or_else(new_id, |known| known.id);
                 let ticket = cx.ask(id.clone(), app_name, shown(rows));
                 let headline = headline.to_owned();
                 let next = None;
