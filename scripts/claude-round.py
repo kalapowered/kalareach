@@ -411,6 +411,12 @@ class Round:
                         command=command, value=value)
         check(got["got"] == "done", f"{command} {value}: {got}")
 
+    def begin(self, command):
+        """A button that asks first, because this conversation has messages."""
+        does = self.commands()[command]["does"]
+        check(does["is"] == "pick" and len(does["choices"]) == 1, does)
+        self.run(command, does["choices"][0]["id"])
+
     def now(self, picker):
         return self.wait(picker, lambda: self.commands().get(picker), 30)["does"].get("now")
 
@@ -774,7 +780,7 @@ def compact(r):
     """Summarised from the phone, with a note in the conversation and nothing lost."""
     before = [item["id"] for item in r.items()]
     mark = r.place()
-    r.run("claude/compact")
+    r.begin("claude/compact")
     note = lambda: [i for i in r.items() if i["place"] > mark and i["what"]["is"] == "note"]
     r.wait("the note", note, 120)
     r.finished()
@@ -1302,10 +1308,7 @@ def panel(r):
 
 
 def new_and_back(r):
-    # It asks first, because this conversation has messages.
-    does = r.commands()["claude/new"]["does"]
-    check(does["is"] == "pick" and len(does["choices"]) == 1, does)
-    r.run("claude/new", does["choices"][0]["id"])
+    r.begin("claude/new")
     r.wait("the note", lambda: any(i["what"].get("text") == "New conversation." for i in r.items()), 20)
     said = [i["what"]["text"] for i in r.items() if i["what"]["is"] == "said"]
     check("/clear" not in said, f"said: {said[-5:]}")
