@@ -15,6 +15,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
@@ -57,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -160,6 +162,11 @@ fun ConversationPane(
                 tapped = null
             } else if (atEnd && tapped == null) following = true
         }
+    }
+    // A finger that moves the conversation puts the keyboard away. What was typed stays in the field.
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(list) {
+        list.interactionSource.interactions.collect { if (it is DragInteraction.Start) keyboard?.hide() }
     }
     // What was tapped opens below itself, so the end may go out of view.
     fun unfolds(row: String) {
