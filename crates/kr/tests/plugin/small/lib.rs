@@ -17,11 +17,15 @@ use kr_plugin::time::{Duration, now, sleep, sleep_until, timeout};
 use kr_plugin::{Cx, Done, Event, Hook, Parcel, Started, no, path, process, select, spawn};
 use serde_json::Value;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 kr_plugin::plugin!(manifest: "small.toml", start: start, call: call);
 
 /// Where the program writes what was said, in its folder.
 const BOOK: &str = "book.jsonl";
+
+/// The phone gets the first row of the screen instead of messages.
+static ROWS: AtomicBool = AtomicBool::new(false);
 
 async fn start(started: Started) {
     let Started { cx, mut events, start, saved, parcel } = started;
@@ -166,12 +170,24 @@ fn person(cx: &Cx, id: u64, wish: Wish, done: Done) {
             });
         }
         Wish::Say { text, .. } if text == "rows" => {
-            let picture = cx.screen().picture();
-            let (title, status) = (String::new(), String::new());
-            let (first, last, margin) = (0, 0, 0);
-            let (cursor, wraps) = (false, false);
-            cx.shows(Shown::Rows { picture, first, last, margin, cursor, wraps, title, status });
+            ROWS.store(true, Relaxed);
             done.send(Did::Done);
+            let (cx, mut screens) = (cx.clone(), cx.screens());
+            // The rows of a picture count only until the next one.
+            spawn(async move {
+                while ROWS.load(Relaxed) {
+                    let picture = screens.borrow_and_update().picture();
+                    let (title, status) = (String::new(), String::new());
+                    let (first, last, margin) = (0, 0, 0);
+                    let (cursor, wraps) = (false, false);
+                    let rows =
+                        Shown::Rows { picture, first, last, margin, cursor, wraps, title, status };
+                    cx.shows(rows);
+                    if screens.changed().await.is_err() {
+                        return;
+                    }
+                }
+            });
         }
         // As the commands of a project can be.
         Wish::Say { text, .. } if text == "many buttons" => {
@@ -195,6 +211,7 @@ fn person(cx: &Cx, id: u64, wish: Wish, done: Done) {
             done.send(Did::Done);
         }
         Wish::Say { text, .. } if text == "messages" => {
+            ROWS.store(false, Relaxed);
             cx.shows(Shown::Messages);
             done.send(Did::Done);
         }
