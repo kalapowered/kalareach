@@ -129,7 +129,7 @@ private fun NeedsYouSheet(model: AppModel, open: OpenAsk, others: Int) {
                     TextAction(stringResource(R.string.open_terminal), { model.openTerminal(open) })
                 } else {
                     TextAction(stringResource(R.string.open_conversation), {
-                        model.putOff(open.id)
+                        model.staysDown(open.id)
                         model.go(Go.Open(open.ref))
                     })
                 }

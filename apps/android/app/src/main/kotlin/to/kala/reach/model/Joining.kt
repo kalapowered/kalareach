@@ -61,7 +61,7 @@ fun AppModel.offerIfNew() {
     }
     if (accountShown) return
     // Found out while nobody was looking: it can't wait for somebody to open the account page.
-    if (account.warning != null && !warned) {
+    if (account.warning != null && !warned && openedAsk == null) {
         warned = true
         go(Go.Account)
         return

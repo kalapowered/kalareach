@@ -17,7 +17,6 @@ import to.kala.reach.model.AppModel
 import to.kala.reach.model.Go
 import to.kala.reach.model.SessionRef
 import to.kala.reach.model.UnsentFile
-import to.kala.reach.model.WantedAsk
 import to.kala.reach.model.askAgain
 import to.kala.reach.model.offerIfNew
 import to.kala.reach.design.LocalArrival
@@ -225,9 +224,7 @@ class MainActivity : ComponentActivity() {
         when {
             link != null -> model.go(Go.Pair(scan = false, link = link.toString()))
             machine != null && session != null -> {
-                val ref = SessionRef(machine, session)
-                model.wantAsk = ask?.let { WantedAsk(ref, it) }
-                model.go(Go.Open(ref))
+                model.opened(SessionRef(machine, session), ask)
             }
             machine != null -> model.go(Go.Machine(machine))
             else -> CoreFactory.start(this, intent, model)

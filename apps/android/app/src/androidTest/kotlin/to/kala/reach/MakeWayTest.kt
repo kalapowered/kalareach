@@ -118,6 +118,7 @@ class MakeWayTest {
         screen.waitUntil(10_000) { model.onScreen == on }
         screen.waitForIdle()
         screen.onNode(card).assertIsDisplayed()
+        screen.onNode(hasTestTag("allow")).assertIsDisplayed()
         // Only the page is there: a sheet, a menu and a dialog are each a root of their own.
         assertEquals(1, screen.onAllNodes(SemanticsMatcher.keyNotDefined(SemanticsProperties.TestTag) and isRoot).fetchSemanticsNodes().size)
     }
@@ -195,6 +196,21 @@ class MakeWayTest {
             }
             screen.waitUntil(10_000) { !keyboard() }
             screen.onNode(hasTestTag("bar") and hasText("half a message")).assertIsDisplayed()
+            screen.onNode(hasTestTag("bar")).performTextClearance()
+
+            // On the page of another session.
+            val codex = SessionRef("studio", "codex")
+            check(null) {
+                onActivity { model.go(Go.Open(codex)) }
+                screen.waitUntil(10_000) { model.onScreen == codex }
+                screen.waitForIdle()
+                click(hasTestTag("bar"))
+                screen.waitUntil(10_000) { keyboard() }
+                screen.onNode(hasTestTag("bar")).performTextInput("for the other one")
+            }
+            screen.waitUntil(10_000) { !keyboard() }
+            onActivity { model.go(Go.Open(codex)) }
+            screen.waitUntilAtLeastOneExists(hasTestTag("bar") and hasText("for the other one"), 10_000)
             screen.onNode(hasTestTag("bar")).performTextClearance()
         }
     }

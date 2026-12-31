@@ -64,6 +64,7 @@ import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.Go
 import to.kala.reach.model.SessionRef
+import to.kala.reach.model.offerIfNew
 import to.kala.reach.push.Notifications
 import to.kala.reach.ui.account.AccountScreen
 import to.kala.reach.ui.account.JoinSheet
@@ -108,6 +109,8 @@ fun Root(model: AppModel) {
         LaunchedEffect(entry) {
             model.look(entry?.session())
         }
+        // What the account has to say waited for the question of a tapped notification.
+        LaunchedEffect(model.openedAsk == null) { if (model.openedAsk == null) model.offerIfNew() }
 
         Surface(Modifier.fillMaxSize(), color = kala.ground, contentColor = kala.ink) {
             // The screens stay where they are when a turn or an unfolding adds the column beside them.
@@ -122,7 +125,7 @@ fun Root(model: AppModel) {
 
         val route = entry?.destination?.route.orEmpty()
         // An offer to add something waits for what needs an answer, for the typing and for other sheets.
-        val calm = model.asksToKeep.isEmpty() && !WindowInsets.isImeVisible && !route.startsWith("pair") &&
+        val calm = model.asksToKeep.isEmpty() && model.openedAsk == null && !WindowInsets.isImeVisible && !route.startsWith("pair") &&
             model.newSession == null && !model.offerNotifications
         val join = model.join?.takeIf { !it.offered || calm }
         // No sheet rises over the keyboard, nor over a file or a page that was opened to be looked at:

@@ -63,11 +63,17 @@ data class OpenAsk(val machine: Machine, val session: Session?, val ask: Ask) {
     }
 }
 
-/** The ask of a tapped notification, with its session. */
-class WantedAsk(val ref: SessionRef, val id: String) {
+/** The ask of a tapped notification, with its session, and the [older] ones that waited there at the tap. */
+class WantedAsk(val ref: SessionRef, val id: String, val older: Set<String> = emptySet()) {
     /** It was in the list once, or was waited for long enough: when it is missing there, it is over. */
     var came by mutableStateOf(false)
     var missed = false
+
+    /** Its computer had to be reached after the tap: once it is there, its list is new. */
+    var reached = false
+
+    /** The list may still be the one of before the tap, so the older ones don't show in its place. */
+    var alone by mutableStateOf(true)
 }
 
 /** What was picked and typed into a card, which stays while the card is drawn again. */
@@ -232,14 +238,30 @@ class AppModel(
     /** Right after `kr` has started, its first list can come without the tapped ask: that has a moment to come. */
     private fun lookForWanted() {
         val wanted = wantAsk?.takeUnless { it.came } ?: return
-        val card = card(wanted.ref.machine)?.takeIf { it.link == MachineLink.Connected } ?: return
+        val card = card(wanted.ref.machine) ?: return
+        if (card.link != MachineLink.Connected) {
+            wanted.reached = true
+            return
+        }
         if (wanted.isIn(card)) wanted.came = true
+        if (wanted.reached) wanted.alone = false
         if (wanted.came || wanted.missed) return
         wanted.missed = true
         scope.launch {
             delay(15_000)
+            if (wanted.came) return@launch
             wanted.came = true
+            if (wantAsk !== wanted) return@launch
+            // `kr` gives a question that its first list came without another name. Its card is on the page.
+            val renamed = openAsks.firstOrNull { it.ref == wanted.ref && it.id !in wanted.older } ?: return@launch
+            wantAsk = WantedAsk(wanted.ref, renamed.id).also { it.came = true }
         }
+    }
+
+    /** The notification of [ask] was tapped. */
+    fun opened(ref: SessionRef, ask: String?) {
+        wantAsk = ask?.let { id -> WantedAsk(ref, id, openAsks.filter { it.ref == ref && it.id != id }.map { it.id }.toSet()) }
+        go(Go.Open(ref))
     }
 
     /** The machine paired last: it comes first, and is greeted until something is started on it. */
@@ -341,7 +363,13 @@ class AppModel(
     /** This comes before the list that no longer has the ask. */
     internal fun askOver(machine: String, id: String, over: AskOver) {
         val ask = OpenAsk.key(machine, id)
-        ended[ask] = over
+        val wanted = wantAsk?.takeIf { it.id == ask }
+        if (wanted != null && over is AskOver.Gone && card(machine)?.link != MachineLink.Connected) {
+            // Only the first list is without it. If `kr` has just started, it can still come.
+            wantAsk = WantedAsk(wanted.ref, ask, wanted.older).also { it.alone = false }
+        } else {
+            ended[ask] = over
+        }
         Notifications.answered(context, machine, id)
         // Once somebody's answer counts, a failure no longer matters. Without one it does.
         val counts = over is AskOver.Answered
@@ -457,11 +485,17 @@ class AppModel(
 
     private var putOff by mutableStateOf(prefs.putOff)
 
+    /** "Not now": nor does it hold back the others any longer, if it is the one of a tapped notification. */
+    fun putOff(ask: String) {
+        staysDown(ask)
+        if (wantAsk?.id == ask) wantAsk = null
+    }
+
     /**
      * Its sheet never comes up by itself again. The ask stays on its session's row and in its
      * conversation.
      */
-    fun putOff(ask: String) {
+    fun staysDown(ask: String) {
         // A question that went is forgotten here and not when it goes: right after `kr` has started
         // again it isn't in the list for a moment, and then comes back under the same id.
         val kept = machines.flatMap { card ->
@@ -493,6 +527,12 @@ class AppModel(
         for (open in held) {
             if (open.ref == ref && cards.none { it.id == open.id }) cards.add(0, open)
         }
+        // Until the tapped one is in the list, an older one in its place would get the Allow that was
+        // meant for it.
+        val wanted = wantAsk?.takeIf { it.id == openedAsk && it.ref == ref && !it.came }
+        if (wanted?.alone == true && cards.none { it.id == wanted.id }) {
+            cards.removeAll { it.id in wanted.older && it.id !in answering }
+        }
         val page = card(ref.machine)?.let { card -> open(card) { it.session == ref.session && it.page != null } }
         return cards.sortedByDescending { it.id == wantAsk?.id } + page.orEmpty()
     }
@@ -521,7 +561,7 @@ class AppModel(
     /** Shows the session that asks in its terminal view, where anything can be typed. */
     fun openTerminal(open: OpenAsk) {
         wantTerminal = open.ref
-        putOff(open.id)
+        staysDown(open.id)
         // The session on the screen switches its view by itself. Going there again would start it over,
         // in its conversation.
         if (onScreen != open.ref) go(Go.Open(open.ref))

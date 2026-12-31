@@ -28,12 +28,14 @@ import to.kala.reach.fake.FakeCore
 import to.kala.reach.fake.FakeData
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.Go
+import to.kala.reach.model.JoinKind
+import to.kala.reach.model.JoinRequest
 import to.kala.reach.model.OpenAsk
 import to.kala.reach.model.Prefs
 import to.kala.reach.model.SessionRef
-import to.kala.reach.model.WantedAsk
 import to.kala.reach.push.Notifications
 import uniffi.kr_wire.Ask
+import uniffi.kr_wire.AskOver
 
 /** A question comes over the page until somebody says "Not now", on a made-up computer of the debug build. */
 @OptIn(ExperimentalTestApi::class)
@@ -150,8 +152,7 @@ class PutOffTest {
         // As a tapped notification does, which knows the ask before the list has it.
         core.reaches(false)
         scenario.onActivity {
-            model.wantAsk = WantedAsk(claude, OpenAsk.key("studio", opened.id))
-            model.go(Go.Open(claude))
+            model.opened(claude, OpenAsk.key("studio", opened.id))
         }
         screen.waitUntilDoesNotExist(sheet, 10_000)
         core.now(older, opened)
@@ -166,8 +167,7 @@ class PutOffTest {
         scenario.onActivity { model.go(Go.Home) }
         screen.waitUntilExactlyOneExists(sheet, 10_000)
         scenario.onActivity {
-            model.wantAsk = WantedAsk(claude, OpenAsk.key("studio", opened.id))
-            model.go(Go.Open(claude))
+            model.opened(claude, OpenAsk.key("studio", opened.id))
         }
         screen.waitUntilDoesNotExist(sheet, 10_000)
         core.now(older)
@@ -181,8 +181,7 @@ class PutOffTest {
         val claude = SessionRef("studio", "claude")
         val older = question("older").copy(session = "codex", since = FakeData.ago(600))
         fun tapped(ask: Ask) = scenario.onActivity {
-            model.wantAsk = WantedAsk(claude, OpenAsk.key("studio", ask.id))
-            model.go(Go.Open(claude))
+            model.opened(claude, OpenAsk.key("studio", ask.id))
         }
         core.now(older)
         screen.waitUntilExactlyOneExists(sheet, 10_000)
@@ -205,5 +204,104 @@ class PutOffTest {
         Thread.sleep(10_000)
         screen.onNode(sheet).assertDoesNotExist()
         screen.waitUntilExactlyOneExists(sheet, 10_000)
+    }
+
+    /** Two wait in one session. What the person has just read on the notification is what Allow is for. */
+    @Test
+    fun theTappedOneComesBeforeAnOlderOneOfItsSession() = open { scenario, core ->
+        val model = app.model(null)
+        val claude = SessionRef("studio", "claude")
+        val older = question("older").copy(session = claude.session, since = FakeData.ago(600))
+        val tapped = FakeData.migration().copy(id = "tapped-${System.nanoTime()}", session = claude.session)
+        val card = hasTestTag("ask-card")
+        val ofTapped = hasText("npm run migrate", substring = true) and hasAnyAncestor(card)
+        val terminal = hasText(app.getString(R.string.terminal))
+        core.now(older)
+        scenario.onActivity { model.go(Go.Open(claude)) }
+        screen.waitUntilExactlyOneExists(card, 10_000)
+        screen.onNode(ofTapped).assertDoesNotExist()
+
+        for (inTerminal in listOf(false, true)) {
+            core.now(older)
+            if (inTerminal) {
+                screen.onNode(terminal).performClick()
+                screen.waitUntilExactlyOneExists(sheet, 10_000)
+            }
+            // The push was faster than the list.
+            scenario.onActivity { model.opened(claude, OpenAsk.key("studio", tapped.id)) }
+            screen.waitUntilDoesNotExist(sheet, 10_000)
+            screen.waitForIdle()
+            screen.onNode(card).assertDoesNotExist()
+            core.now(older, tapped)
+            screen.waitUntilExactlyOneExists(ofTapped, 10_000)
+            screen.onNode(sheet).assertDoesNotExist()
+        }
+        core.now(older)
+        screen.waitUntilDoesNotExist(ofTapped, 10_000)
+        screen.waitUntilExactlyOneExists(card, 10_000)
+    }
+
+    @Test
+    fun notNowInTheTerminalLetsTheNextOneCome() = open { scenario, core ->
+        val model = app.model(null)
+        val claude = SessionRef("studio", "claude")
+        val older = question("older").copy(session = "codex", since = FakeData.ago(600))
+        val tapped = question("tapped").copy(session = claude.session)
+        core.now(older, tapped)
+        screen.waitUntilExactlyOneExists(sheet, 10_000)
+        scenario.onActivity { model.opened(claude, OpenAsk.key("studio", tapped.id)) }
+        screen.waitUntilExactlyOneExists(hasTestTag("ask-card"), 10_000)
+        screen.onNode(hasText(app.getString(R.string.terminal))).performClick()
+        screen.waitUntilExactlyOneExists(sheet, 10_000)
+        val next = hasAnyAncestor(sheet) and hasText("~/work/shop", substring = true)
+        screen.runOnIdle { assertEquals(listOf(tapped.id), model.asksToShow.map { it.ask.id }) }
+        screen.onNode(hasAnyAncestor(sheet) and hasText(app.getString(R.string.not_now))).performClick()
+        screen.waitUntil(10_000) { model.asksToShow.map { it.ask.id } == listOf(older.id) }
+        screen.waitUntilExactlyOneExists(next, 10_000)
+    }
+
+    /** `kr` has just started: its first list is without the question, which then comes under another name. */
+    @Test
+    fun aTappedAskThatComesBackUnderAnotherNameHoldsTheOthersBack() = open { scenario, core ->
+        val model = app.model(null)
+        val claude = SessionRef("studio", "claude")
+        val older = question("older").copy(session = "codex", since = FakeData.ago(600))
+        val tapped = question("tapped").copy(session = claude.session)
+        core.now(older, tapped)
+        screen.waitUntilExactlyOneExists(sheet, 10_000)
+        core.reaches(false)
+        scenario.onActivity { model.opened(claude, OpenAsk.key("studio", tapped.id)) }
+        screen.waitUntilExactlyOneExists(hasTestTag("ask-card"), 10_000)
+        // The core says so just before the list that no longer has it.
+        scenario.onActivity { model.askOver("studio", tapped.id, AskOver.Gone) }
+        core.now(older)
+        core.reaches(true)
+        Thread.sleep(2_000)
+        screen.onNode(sheet).assertDoesNotExist()
+        core.now(older, tapped.copy(id = "again-${System.nanoTime()}"))
+        screen.waitUntilExactlyOneExists(hasTestTag("ask-card"), 10_000)
+        // Also once the time for it to come is over.
+        Thread.sleep(16_000)
+        screen.onNode(sheet).assertDoesNotExist()
+        core.now(older)
+        screen.waitUntilExactlyOneExists(sheet, 10_000)
+    }
+
+    /** What the account offers waits for the question that a notification opened. */
+    @Test
+    fun anOfferWaitsForTheTappedOne() = open { scenario, core ->
+        val model = app.model(null)
+        val claude = SessionRef("studio", "claude")
+        val tapped = question("tapped").copy(session = claude.session)
+        val device = FakeData.account("account").devices.first { it.computer }
+        core.now(tapped)
+        scenario.onActivity { model.opened(claude, OpenAsk.key("studio", tapped.id)) }
+        screen.waitUntilExactlyOneExists(hasTestTag("ask-card"), 10_000)
+        scenario.onActivity { model.join = JoinRequest(JoinKind.Computer(device), offered = true) }
+        Thread.sleep(1_000)
+        screen.onNode(hasTestTag("join")).assertDoesNotExist()
+        core.now()
+        screen.waitUntilExactlyOneExists(hasTestTag("join"), 10_000)
+        scenario.onActivity { model.join = null }
     }
 }
