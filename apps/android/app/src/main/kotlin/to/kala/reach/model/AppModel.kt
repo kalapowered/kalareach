@@ -252,8 +252,10 @@ class AppModel(
         },
     )
 
-    /** The answers on their way from a notification. Its card may come only when the computer is reached. */
-    private val fromNote = HashMap<String, Answer>()
+    /** An answer on its way from a notification. Its card may come only when the computer is reached. */
+    private class FromNote(val answer: Answer, var onCard: Answering? = null)
+
+    private val fromNote = HashMap<String, FromNote>()
 
     private val watch = core.watchMachines(
         MachinesRelay(
@@ -486,39 +488,41 @@ class AppModel(
     }
 
     /** Its end came while an answer was on its way that didn't count, so nobody has said yet who was faster. */
-    private fun saysWhoWasFaster(open: OpenAsk) {
-        val over = ended[open.id] as? AskOver.Answered ?: return
+    private fun saysWhoWasFaster(open: OpenAsk): Boolean {
+        val over = ended[open.id] as? AskOver.Answered ?: return false
         answering.remove(open.id)
         overtake(open, over)
+        return true
     }
 
     /** The answer to [ask] goes out from its notification, and its card shows that like a tap of its own. */
     fun noteSends(ask: String, answer: Answer) {
-        fromNote[ask] = answer
+        fromNote[ask] = FromNote(answer)
         showNoteAnswers()
     }
 
     private fun showNoteAnswers() {
         if (fromNote.isEmpty()) return
-        for (open in openAsks) fromNote[open.id]?.let { sends(open, it) }
+        for (open in openAsks) fromNote[open.id]?.let { if (it.onCard == null) it.onCard = sends(open, it.answer) }
     }
 
     /**
-     * What became of it, and whether the app says so itself: that it counts, or that somebody was
-     * faster. A failure is said by the notification, and the card can be used again.
+     * What became of it, and whether a card says so: that it counts, or who was faster. What no card
+     * says, the notification does, and a failure in any case.
      */
     fun noteSent(ask: String, arrived: Boolean): Boolean {
-        fromNote -= ask
-        val sending = answering[ask]?.takeIf { it.state == Answering.State.Sending }
-        when {
-            sending == null -> if (arrived) withdrawn = withdrawn + ask
-            arrived -> scope.launch { gotThrough(sending) }
-            else -> {
-                answering.remove(ask)
-                saysWhoWasFaster(sending.open)
-            }
+        val sent = fromNote.remove(ask)?.onCard
+        if (sent == null) {
+            // A list that is still on its way may have the ask. An answer from the card ends by itself.
+            if (arrived && ask !in answering) withdrawn = withdrawn + ask
+            return false
         }
-        return arrived || sending != null
+        if (arrived) {
+            scope.launch { gotThrough(sent) }
+            return true
+        }
+        answering.remove(ask)
+        return saysWhoWasFaster(sent.open)
     }
 
     /** The asks with an answer on its way from the app: a button, or a key for what is on screen. */

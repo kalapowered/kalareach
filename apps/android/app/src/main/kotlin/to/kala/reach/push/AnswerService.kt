@@ -40,8 +40,7 @@ private const val SECONDS = 15u
 /** The foreground's own notification. An outcome never goes there: the system would take it along. */
 private const val WORKING = 1
 
-/** What became of a tap. */
-/** [inApp]: the app says it too, on the card of the ask. */
+/** What became of a tap. [inApp]: the app says it too, on the card of the ask. */
 internal data class Outcome(val words: String, val end: End, val inApp: Boolean = false)
 
 internal enum class End {
@@ -155,13 +154,15 @@ class AnswerService : Service() {
                     else -> Answer.Replies(listOf(QuestionReply(tap.question!!, emptyList(), typed)))
                 }
                 val ask = Notifications.askOf(opened.note)
-                val model = withContext(Dispatchers.Main) { app.model(null).also { if (ask != null) it.noteSends(ask, answer) } }
+                val model = withContext(Dispatchers.Main) {
+                    runCatching { app.model(null) }.getOrNull()?.also { if (ask != null) it.noteSends(ask, answer) }
+                }
                 var arrived = false
                 try {
                     answerFromPush(opened.note, answer, SECONDS, Keys(applicationContext))
                     arrived = true
                 } finally {
-                    withContext(NonCancellable + Dispatchers.Main) { if (ask != null) inApp = model.noteSent(ask, arrived) }
+                    withContext(NonCancellable + Dispatchers.Main) { if (ask != null) inApp = model?.noteSent(ask, arrived) == true }
                 }
                 Outcome(
                     getString(

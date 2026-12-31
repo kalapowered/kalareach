@@ -7,6 +7,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -14,6 +15,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import to.kala.reach.fake.FakeCore
 import to.kala.reach.fake.FakeData
@@ -53,14 +55,21 @@ class NoteAnswerTest {
         assertTrue(what, so)
     }
 
-    /** The computer is reached only after the tap, as when the tap starts the app. */
-    private fun tapped() = onMain {
+    @Before
+    fun start() = onMain {
         fake = FakeCore(app, "quiet")
         val core = object : CoreInterface by fake {
             override fun watchMachines(listener: MachinesListener) =
                 fake.watchMachines(listener).also { this@NoteAnswerTest.listener = listener }
+
+            // An answer from the card stays on its way.
+            override suspend fun answer(machine: String, ask: String, answer: Answer) = awaitCancellation()
         }
         model = AppModel(app, core, Prefs(app), scope)
+    }
+
+    /** The computer is reached only after the tap, as when the tap starts the app. */
+    private fun tapped() = onMain {
         model.noteSends(id, Answer.Allow(null))
         fake.asks(listOf(ask))
     }
@@ -85,14 +94,52 @@ class NoteAnswerTest {
         tapped()
         until("its card is on its way") { model.answering[id] != null }
         onMain {
-            assertTrue(model.noteSent(id, arrived = false))
-            assertFalse("there is no card for it", model.noteSent(OpenAsk.key("studio", "another"), arrived = false))
+            assertFalse(model.noteSent(id, arrived = false))
             assertNull(model.answering[id])
             assertTrue(model.openAsks.any { it.id == id })
         }
         // Then somebody else is really faster.
         listener.askOver("studio", ask.id, over)
         until("it says who answered") { model.overtaken[id] != null }
-        assertNotNull(model.overtaken[id])
+    }
+
+    @Test
+    fun whoWasFasterIsLeftToTheNotificationWhereTheAppDoesNotKnow() {
+        tapped()
+        until("its card is on its way") { model.answering[id] != null }
+        // After a time without a connection the computer says only that it is over.
+        listener.askOver("studio", ask.id, AskOver.Gone)
+        onMain { assertFalse(model.noteSent(id, arrived = false)) }
+
+        listener.askOver("studio", ask.id, over)
+        onMain {
+            model.noteSends(id, Answer.Allow(null))
+            assertTrue(model.noteSent(id, arrived = false))
+            assertNotNull(model.overtaken[id])
+        }
+    }
+
+    @Test
+    fun oneThatArrivedBeforeItsCardIsLeftToTheNotification() {
+        onMain {
+            model.noteSends(id, Answer.Allow(null))
+            assertFalse(model.noteSent(id, arrived = true))
+            fake.asks(listOf(ask))
+        }
+        until("the list has come") { model.card("studio")!!.asks.isNotEmpty() }
+        onMain { assertTrue(model.openAsks.none { it.id == id }) }
+    }
+
+    @Test
+    fun theCardSaysOnlyWhatWasTappedOnIt() {
+        onMain { fake.asks(listOf(ask)) }
+        until("its card is there") { model.openAsks.any { it.id == id } }
+        onMain {
+            model.answer(model.openAsks.first { it.id == id }, Answer.Deny(null))
+            model.noteSends(id, Answer.Allow(null))
+            assertFalse(model.noteSent(id, arrived = true))
+            assertEquals(Answering.State.Sending, model.answering[id]!!.state)
+            assertEquals(R.string.denied, model.answering[id]!!.word)
+        }
     }
 }
