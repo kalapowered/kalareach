@@ -36,17 +36,24 @@ struct MarkdownView: View {
             CodeBlock(code: code, whole: whole)
         case .item(let marker, let depth, let text):
             HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
-                Text(marker)
-                    .font(Type.body)
-                    .monospacedDigit()
-                    .foregroundStyle(.inkThird)
-                    .frame(minWidth: 16, alignment: .trailing)
-                    .opacity(marker.isEmpty ? 0 : 1)
+                Group {
+                    if case .task(let done) = marker {
+                        Image(systemName: done ? "checkmark.square.fill" : "square")
+                            .foregroundStyle(done ? Color.sage : Color.inkThird)
+                    } else {
+                        Text(marker.sign).monospacedDigit().foregroundStyle(.inkThird)
+                    }
+                }
+                .font(Type.body)
+                .frame(minWidth: 16, alignment: .trailing)
                 Text(text).font(Type.body).frame(maxWidth: .infinity, alignment: .leading)
             }
             // However deep a list goes, its words stay on the phone.
             .padding(.leading, CGFloat(min(depth, 5)) * 20)
             .accessibilityElement(children: .combine)
+            .accessibilityLabel(
+                Text(verbatim: "\(marker == .task(done: true) ? "Done" : "To do"): \(String(text.characters))"),
+                isEnabled: marker.isTask)
         case .quote(let text):
             Text(text)
                 .font(Type.body)
@@ -165,12 +172,30 @@ enum Markdown {
         return kept(said) != kept(String(parsed.characters))
     }
 
+    /// What stands before an item of a list.
+    enum Marker: Equatable {
+        case bullet
+        case number(Int)
+        case task(done: Bool)
+        /// A further paragraph of the same item.
+        case none
+
+        var sign: String {
+            switch self {
+            case .bullet: "•"
+            case .number(let number): "\(number)."
+            case .task, .none: ""
+            }
+        }
+        var isTask: Bool { if case .task = self { true } else { false } }
+    }
+
     struct Block: Identifiable {
         enum What {
             case paragraph(AttributedString)
             case heading(Int, AttributedString)
             case code(String)
-            case item(marker: String, depth: Int, AttributedString)
+            case item(marker: Marker, depth: Int, AttributedString)
             case quote(AttributedString)
             case rule
             case table([[AttributedString]])
@@ -260,13 +285,16 @@ enum Markdown {
                     default: false
                     }
                 }
-                let marker: String
+                var text = text
+                let marker: Marker
                 if listed.contains(item.identity) {
-                    marker = ""
+                    marker = .none
                 } else if case .orderedList = list?.kind {
-                    marker = "\(ordinal)."
+                    marker = .number(ordinal)
+                } else if let done = takeBox(&text) {
+                    marker = .task(done: done)
                 } else {
-                    marker = "•"
+                    marker = .bullet
                 }
                 listed.insert(item.identity)
                 what = .item(marker: marker, depth: depth, text)
@@ -275,6 +303,18 @@ enum Markdown {
         }
         closeTable()
         return blocks
+    }
+
+    /// Takes the "[ ]" or "[x]" of a list of tasks from the start of an item, and says whether it is ticked.
+    /// In code and in a link it is only what is written there.
+    private static func takeBox(_ text: inout AttributedString) -> Bool? {
+        guard let first = text.runs.first, first.link == nil,
+              first.inlinePresentationIntent?.contains(.code) != true else { return nil }
+        let start = String(text.characters.prefix(4))
+        guard let box = ["[ ]": false, "[x]": true, "[X]": true][start.prefix(3).description],
+              start.count == 3 || start.last?.isWhitespace == true else { return nil }
+        text.removeSubrange(text.startIndex..<text.characters.index(text.startIndex, offsetBy: start.count))
+        return box
     }
 
     private static func appending(_ text: AttributedString, to what: Block.What) -> Block.What {

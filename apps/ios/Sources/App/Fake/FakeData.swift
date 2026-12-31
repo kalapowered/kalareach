@@ -774,6 +774,16 @@ enum FakeData {
               and more of it
             - Another
 
+            What is left:
+
+            - [ ] Buy **milk** at [the shop](https://example.com)
+            - [x] Call the bank
+              - [ ] Ask for the new card
+            - [y] is no box
+            - `[x]` is code
+
+            1. [ ] keeps its number
+
             In two
             lines
             ===

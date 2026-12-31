@@ -905,6 +905,28 @@ class Screens: XCTestCase {
         shot("44-line-breaks")
     }
 
+    /// A list of tasks has boxes, and a screen reader says what they mean.
+    func testListOfTasks() {
+        open("lines")
+        notNow()
+        tap("session-claude")
+        let heard = { [app] (words: String) in
+            app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", words)).firstMatch
+        }
+        for words in ["To do: Buy milk at the shop", "Done: Call the bank", "To do: Ask for the new card"] {
+            XCTAssertTrue(heard(words).waitForExistence(timeout: 6), "no \(words)")
+        }
+        let marks = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '[ ] Buy' OR label CONTAINS '[x] Call'"))
+        XCTAssertFalse(marks.firstMatch.exists, "the marks of the boxes are on the screen")
+        for words in ["[y] is no box", "[x] is code"] {
+            XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", words))
+                .firstMatch.exists, "no \(words)")
+        }
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '[ ] keeps its number'"))
+            .firstMatch.exists)
+        shot("44-tasks")
+    }
+
     /// Two agents at rest in one folder read the same but for what each was asked last.
     func testWhatAnAgentAtRestWasAsked() {
         open("demo")
