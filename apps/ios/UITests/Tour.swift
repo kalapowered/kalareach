@@ -489,6 +489,9 @@ class Screens: XCTestCase {
         app.buttons.matching(identifier: "held-send").element(boundBy: 0).tap()
         XCTAssertTrue(unsent.element(boundBy: 1).waitForNonExistence(timeout: 6), "the sent one stayed held")
         shot("46c-held-sent")
+        // It goes a moment later, and what is under it moves up with its buttons.
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Waits until Codex is done'"))
+            .element(boundBy: 1).waitForNonExistence(timeout: 8), "the sent one still waits")
         app.buttons.matching(identifier: "held-delete").firstMatch.tap()
         let confirm = app.buttons["Delete message"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 6), "it deleted without asking")
