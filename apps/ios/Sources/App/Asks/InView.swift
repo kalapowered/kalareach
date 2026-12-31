@@ -108,13 +108,13 @@ struct InView: UIViewRepresentable {
                 let room = scroll.bounds.height - inset.top - inset.bottom
                 let shown = min(mine.height, high ?? .infinity)
                 // With what stands above a field and the button below it, or at least clear of the edges that
-                // fade, as far as there is room.
-                let around = place == .start ? (above: 0, below: 0)
-                    : [(above: 60, below: 72), (above: 24, below: 24)]
-                        .first { shown + CGFloat($0.above + $0.below) <= room } ?? (above: 0, below: 24)
+                // fade. Where there is no room for that either, its end is clear first.
+                let spare = room - shown
+                let around: (above: CGFloat, below: CGFloat) = place == .start ? (0, 0)
+                    : spare >= 132 ? (60, 72) : (min(24, max(0, spare - 24)), 24)
                 let start = place == .start ? mine.minY : mine.maxY - shown
-                let top = start - CGFloat(around.above) - ahead - inset.top
-                let bottom = start + shown + CGFloat(around.below) - ahead - inset.top
+                let top = start - around.above - ahead - inset.top
+                let bottom = start + shown + around.below - ahead - inset.top
                 // As little as it takes. What is too high shows its end, where the words go on, or its start.
                 let wish = switch place {
                 case .start where high == nil: top
