@@ -512,7 +512,7 @@ def not_trusted(r):
     ask = r.trust_ask()
     began = time.time()
     got = r.try_say("This is never typed.")
-    check(got["got"] == "no" and "asking something" in got["failure"]["text"], f"after waiting: {got}")
+    check(got["got"] == "no" and "asks something in Terminal" in got["failure"]["text"], f"after waiting: {got}")
     check(18 < time.time() - began < 30, f"it waited {time.time() - began:.0f}s")
     check("trustthisfolder" in "".join(r.screen().split()), "the dialog is still there")
     r.trust(ask, "no")
