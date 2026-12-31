@@ -188,7 +188,15 @@ class QuestionsTest {
 
     /** After a made-up tap Android still moves the focus as for a keyboard, and the list with it. */
     private fun finger(what: SemanticsMatcher) {
-        val at = screen.onNode(what).fetchSemanticsNode().boundsInWindow.center
+        fun place() = screen.onNode(what).fetchSemanticsNode().boundsInWindow.center
+        // The keyboard may still be on its way and move it.
+        var at = place()
+        screen.waitUntil("it never came to rest", 10_000) {
+            SystemClock.sleep(500)
+            val before = at
+            at = place()
+            at == before
+        }
         shell("input tap ${at.x.toInt()} ${at.y.toInt()}")
     }
 
