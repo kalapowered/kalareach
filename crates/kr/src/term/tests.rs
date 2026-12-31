@@ -525,6 +525,9 @@ fn a_windows_folder_is_written_as_windows_writes_it() {
     let mut view = View::new(SIZE, 0, "here");
     let marks = view.output(b"\x1b]7;file://PC/C%3A/Program%20Files/x\x07");
     assert_eq!(marks[0].mark, Mark::Folder(r"C:\Program Files\x".into()));
+    // A shell that can only fill it in says it as it is.
+    let marks = view.output(b"\x1b]7;file:///C:\\a%20b\x1b\\");
+    assert_eq!(marks[0].mark, Mark::Folder(r"C:\a%20b".to_owned()));
 }
 
 /// What a command's raw output looks like when it is done.

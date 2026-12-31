@@ -141,7 +141,10 @@ pub fn title(osc: &str) -> Option<&str> {
 /// The path of a `file:` address.
 fn local_path(address: &str) -> Option<String> {
     let rest = address.strip_prefix("file://")?;
-    let path = percent(&rest[rest.find('/')?..]);
+    let path = &rest[rest.find('/')?..];
+    // A shell that only fills in its folder can't encode it, and no address has Windows's own `\`.
+    let encoded = path.as_bytes().get(2..4) != Some(br":\");
+    let path = if encoded { percent(path) } else { path.to_owned() };
     // A folder's name can be made to end the line it is typed in.
     if hides_keys(&path, &[]) {
         return None;
