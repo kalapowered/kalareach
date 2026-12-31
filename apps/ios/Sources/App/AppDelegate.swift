@@ -14,6 +14,9 @@ enum Launch {
 final class AppDelegate: NSObject, UIApplicationDelegate {
     private(set) var launch = Launch.failed("")
     @ObservationIgnored private let network = NWPathMonitor()
+    /// Whether this phone has a network, once iOS has said so.
+    @ObservationIgnored private var online: Bool?
+    @ObservationIgnored private var losing: Task<Void, Never>?
 
     func application(
         _ application: UIApplication,
@@ -41,6 +44,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         }
         do {
             let core = try Core(setup: try Self.setup(), keep: KeychainStore())
+            // iOS says it only once, and a start before the phone is first unlocked fails.
+            if let online { core.networkChanged(online: online) }
             launch = .ready(AppModel(core: core))
         } catch {
             launch = .failed(Trouble.words(error))
@@ -68,11 +73,26 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     private func watchNetwork() {
         network.pathUpdateHandler = { [weak self] path in
             let online = path.status != .unsatisfied
-            onMain { [weak self] in
-                if case .ready(let model) = self?.launch { model.core.networkChanged(online: online) }
-            }
+            onMain { [weak self] in self?.networkChanged(online) }
         }
         network.start(queue: DispatchQueue(label: "to.kala.reach.network"))
+    }
+
+    private func networkChanged(_ online: Bool) {
+        losing?.cancel()
+        guard !online else { return tellNetwork(true) }
+        // On the way from Wi-Fi to mobile data there may be none for a moment, and that is no news.
+        losing = Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            // Also when the network came back after the wait and before this had its turn.
+            guard !Task.isCancelled else { return }
+            tellNetwork(false)
+        }
+    }
+
+    private func tellNetwork(_ online: Bool) {
+        self.online = online
+        if case .ready(let model) = launch { model.core.networkChanged(online: online) }
     }
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
