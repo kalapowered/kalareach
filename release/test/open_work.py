@@ -244,9 +244,12 @@ def taps():
     tap("less", "less/end", lambda: "line 2000 of" in screen("less"))
     tap("python", "python/help", lambda: "help>" in screen("python"))
     for agent in AGENTS:
-        idle = Open.every[f"{agent}-idle"]
-        tap(idle.name, f"{agent}/compact", lambda idle=idle: any(
-            "ummar" in row.get("text", "") or "ompact" in row.get("text", "") for row in idle.rows()))
+        idle, button = Open.every[f"{agent}-idle"], f"{agent}/compact"
+        does = next(each["does"] for each in idle.now()["commands"] if each["id"] == button)
+        # Newer plugins ask first, and the phone makes the choice.
+        choice = [does["choices"][0]["id"]] if does["is"] == "pick" else []
+        tap(idle.name, button, lambda idle=idle: any(
+            "ummar" in row.get("text", "") or "ompact" in row.get("text", "") for row in idle.rows()), *choice)
     # What an old phone still shows, and the new kr no longer has.
     for one in Open.every.values():
         for button in one.gone:
