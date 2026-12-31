@@ -1361,8 +1361,8 @@ def from_make(r):
 
 def hooks_off(r):
     r.desk(*(COMMAND + " --safe-mode"), "enter")
-    note = lambda: any("can't follow" in i["what"].get("text", "") for i in r.items())
-    r.wait("the note that it can't follow", note, 45)
+    note = lambda: any("shows only in Terminal" in i["what"].get("text", "") for i in r.items())
+    r.wait("the note that it shows only in Terminal", note, 45)
     check(not r.commands(), "no buttons for a Claude Code that isn't connected")
     r.desk("ctrl+c")
     r.desk("ctrl+c")
