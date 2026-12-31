@@ -1068,6 +1068,20 @@ class Screens: XCTestCase {
         XCTAssertTrue(next.isHittable, "the next question is above the screen, and its answers are on it")
     }
 
+    /// What a computer that was away last had isn't listed while it is looked for again: its rows would
+    /// go once more, perhaps under a finger.
+    func testAwayWhileItIsLookedFor() {
+        open("demo", extra: ["-keeps"])
+        XCTAssertTrue(exists("not-now"))
+        open("connecting", extra: ["-keeps"])
+        notNow()
+        pull(app.staticTexts["MacBook Air"].firstMatch, "the computer that was away")
+        shot("84-looked-for")
+        let old = app.descendants(matching: .any).matching(identifier: "session-old").firstMatch
+        XCTAssertFalse(old.exists, "it shows what may go again")
+        XCTAssertTrue(exists("session-build"), "one that was there lost its sessions")
+    }
+
     /// Where everything is done, the sessions used last still stand in the list.
     func testQuietSessionsStand() {
         open("evening")

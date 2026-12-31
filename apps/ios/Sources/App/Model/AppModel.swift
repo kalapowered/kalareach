@@ -46,6 +46,8 @@ final class AppModel {
 
     /// The last list the core gave, shown at once from the state of the last run.
     private(set) var machines: [MachineCard] = []
+    /// The machines that were away when this phone last knew. Kept, as the app starts by looking for all.
+    private var away: Set<String> = []
 
     var path: [Route] = []
     var tab: HomeTab = .machines
@@ -153,7 +155,11 @@ final class AppModel {
         // The stand-in computers have been there for a while.
         if core is FakeCore { offered = !machines.isEmpty }
         #endif
-        if keeps { restore(Kept.read()) }
+        if keeps {
+            restore(Kept.read())
+            away = Set(UserDefaults.standard.stringArray(forKey: "away") ?? [])
+        }
+        noteAway()
         Task {
             if await Notifications.status() == .notDetermined { canOffer = true } else { offerAnswered() }
         }
@@ -162,6 +168,7 @@ final class AppModel {
         watch = core.watchMachines(listener: MachinesRelay(
             { [weak self] cards in
                 self?.machines = cards
+                self?.noteAway()
                 self?.arrived()
                 self?.tidy()
             },
@@ -177,6 +184,18 @@ final class AppModel {
     var hasMachines: Bool { !machines.isEmpty }
 
     func card(_ machine: String) -> MachineCard? { machines.first { $0.machine.id == machine } }
+
+    /// It is away, or it was and is only being looked for: its sessions don't come before it does.
+    func isAway(_ card: MachineCard) -> Bool {
+        if case .connecting = card.link { away.contains(card.machine.id) } else { card.asleep }
+    }
+
+    private func noteAway() {
+        let now = Set(machines.filter(isAway).map(\.machine.id))
+        guard now != away else { return }
+        away = now
+        if keeps { UserDefaults.standard.set(now.sorted(), forKey: "away") }
+    }
 
     func session(_ ref: SessionRef) -> Session? {
         card(ref.machine)?.sessions.first { $0.id == ref.session }

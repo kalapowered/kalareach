@@ -35,7 +35,7 @@ struct MachinesList: View {
                 MachineHeader(card: card)
                     .plainRow(top: Space.l, bottom: Space.xxs)
 
-                let parts: (shown: [Session], folded: [Session]) = card.gone || card.asleep ? ([], []) : split(card)
+                let parts: (shown: [Session], folded: [Session]) = card.gone || model.isAway(card) ? ([], []) : split(card)
                 ForEach(parts.shown) { session in row(card, session) }
                 if !parts.folded.isEmpty {
                     let open = unfolded.contains(card.machine.id)
