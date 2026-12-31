@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -335,6 +336,7 @@ private fun MachineHeader(model: AppModel, card: MachineCard, now: Long) {
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (away) SignalMark(Signal.Offline, null)
+                if (card.link is MachineLink.Offline) Icon(Icons.Rounded.WifiOff, null, Modifier.size(14.dp), tint = p.inkThird)
                 Text(
                     machineStanding(card, now), style = Type.footnote,
                     color = if (card.link == MachineLink.Removed) p.danger else p.inkThird,
