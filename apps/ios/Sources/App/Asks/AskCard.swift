@@ -329,12 +329,17 @@ private struct PermissionAnswer: View {
     var body: some View {
         content
             .preference(key: WritesInCard.self, value: focused)
-            .onAppear {
-                telling = model.drafts[open.id]?.telling ?? false
-                say = model.drafts[open.id]?.say ?? ""
-            }
+            .onAppear { read() }
+            // It was behind the Terminal, and more may have been written in the sheet over that.
+            .onChange(of: model.inTerminal) { read() }
             .onChange(of: telling) { _, new in model.drafts[open.id, default: AnswerDraft()].telling = new }
             .onChange(of: say) { _, new in model.drafts[open.id, default: AnswerDraft()].say = new }
+    }
+
+    private func read() {
+        guard let draft = model.drafts[open.id] else { return }
+        telling = draft.telling
+        say = draft.say
     }
 
     private var content: some View {
@@ -504,12 +509,18 @@ private struct QuestionAnswer: View {
             .preference(key: WritesInCard.self, value: writing != nil)
             // Asked for once: the next tap may be for the same one.
             .onChange(of: wanted) { _, now in if now != nil { Task { wanted = nil } } }
-            .onAppear {
-                picked = model.drafts[open.id]?.picked ?? [:]
-                typed = model.drafts[open.id]?.typed ?? [:]
-            }
+            .onAppear { read() }
+            // It was behind the Terminal, and more may have been written in the sheet over that.
+            .onChange(of: model.inTerminal) { read() }
             .onChange(of: picked) { _, new in model.drafts[open.id, default: AnswerDraft()].picked = unsecret(new) }
             .onChange(of: typed) { _, new in model.drafts[open.id, default: AnswerDraft()].typed = unsecret(new) }
+    }
+
+    /// A secret is only here, and stays as it is.
+    private func read() {
+        guard let draft = model.drafts[open.id] else { return }
+        picked.merge(draft.picked) { _, new in new }
+        typed.merge(draft.typed) { _, new in new }
     }
 
     /// What of the answers may be kept, and so written down: nothing of a secret's.

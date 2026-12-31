@@ -925,6 +925,30 @@ class Screens: XCTestCase {
         shot("19-after-the-app-ended")
     }
 
+    /// What was written in the sheet over the Terminal stands in the conversation's card too.
+    func testWordsFromTheSheetStandInTheCard() {
+        open("asks-over")
+        tap("session-claude")
+        tap("pane-terminal")
+        XCTAssertTrue(exists("not-now", timeout: 25), "the question didn't rise over the Terminal")
+        tap("more-answers")
+        button("Tell it what to do instead")
+        let field = app.descendants(matching: .any).matching(identifier: "deny-say")
+            .matching(NSPredicate(format: "elementType == %d OR elementType == %d",
+                                  XCUIElement.ElementType.textField.rawValue, XCUIElement.ElementType.textView.rawValue))
+            .firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 4))
+        app.typeText("Use staging")
+        XCTAssertEqual(field.value as? String, "Use staging")
+        app.staticTexts["Needs you"].firstMatch.coordinate(withNormalizedOffset: .zero)
+            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.99)))
+        XCTAssertFalse(exists("not-now", timeout: 3), "the sheet is still there")
+        tap("pane-conversation")
+        XCTAssertTrue(field.waitForExistence(timeout: 4), "the card knows nothing of it")
+        XCTAssertEqual(field.value as? String, "Use staging")
+        shot("19-from-the-sheet")
+    }
+
     /// An answer that was half written in the app before the update is still there after it.
     func testHalfWrittenAnswerOutlivesAnUpdate() {
         open("one-question", extra: ["-keeps", "-forgets"])
