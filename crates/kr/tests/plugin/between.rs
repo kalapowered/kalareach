@@ -15,9 +15,12 @@ pub fn socket(home: &Path, session: &str) -> PathBuf {
 /// Shows all that passes, in either direction, to `sees`, which may change it. False: the
 /// connection breaks there. It counts for whoever connects from now on.
 pub fn stand(home: &Path, session: &str, sees: impl Fn(&mut [u8]) -> bool + Send + Sync + 'static) {
-    let (socket, holder) = (socket(home, session), home.join("holder"));
-    std::fs::rename(&socket, &holder).unwrap();
-    let listener = UnixListener::bind(&socket).unwrap();
+    let (socket, holder, ours) = (socket(home, session), home.join("holder"), home.join("ours"));
+    // Ours takes the holder's place in one step. A holder that nobody is connected to ends its
+    // session when it finds no file there, as after `kr uninstall`.
+    std::fs::hard_link(&socket, &holder).unwrap();
+    let listener = UnixListener::bind(&ours).unwrap();
+    std::fs::rename(&ours, &socket).unwrap();
     let sees = Arc::new(sees);
     let passes = move |mut from: UnixStream, mut to: UnixStream| {
         let mut bytes = vec![0; 1 << 16];
