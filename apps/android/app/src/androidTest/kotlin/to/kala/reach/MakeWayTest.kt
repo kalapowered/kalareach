@@ -26,7 +26,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.waitUntilAtLeastOneExists
-import androidx.compose.ui.test.waitUntilDoesNotExist
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ActivityScenario
@@ -103,6 +102,10 @@ class MakeWayTest {
         screen.onNode(on).performClick()
     }
 
+    /** How many there are. The tap opens a page without a face first, and until that has gone none can be looked at. */
+    private fun shown(what: SemanticsMatcher) =
+        runCatching { screen.onAllNodes(what).fetchSemanticsNodes().size }.getOrNull()
+
     /** [leave] something over the page of the session, tap the notification, and the card is free. */
     private fun ActivityScenario<MainActivity>.check(over: SemanticsMatcher?, on: SessionRef = claude, leave: () -> Unit) {
         onActivity { core.asks(emptyList()); model.go(Go.Open(on)) }
@@ -112,10 +115,10 @@ class MakeWayTest {
         val ask = FakeData.change(false).copy(id = "over-${System.nanoTime()}", session = on.session)
         onActivity { core.asks(listOf(ask)) }
         screen.waitForIdle()
+        val before = model.arrival
         tap(Notifications.open(app, on.machine, on.session, OpenAsk.key(on.machine, ask.id)))
-        if (over != null) screen.waitUntilDoesNotExist(over, 10_000)
-        screen.waitUntilAtLeastOneExists(card, 10_000)
-        screen.waitUntil(10_000) { model.onScreen == on }
+        screen.waitUntil(10_000) { model.arrival > before && model.onScreen == on }
+        screen.waitUntil(10_000) { (over == null || shown(over) == 0) && shown(card) == 1 }
         screen.waitForIdle()
         screen.onNode(card).assertIsDisplayed()
         screen.onNode(hasTestTag("allow")).assertIsDisplayed()
@@ -134,7 +137,7 @@ class MakeWayTest {
             try {
                 it.test()
             } finally {
-                it.onActivity { core.asks(emptyList()); model.go(Go.Home) }
+                it.onActivity { core.asks(emptyList()); model.go(Go.Home); model.homeTab = 0 }
             }
         }
     }
@@ -228,7 +231,6 @@ class MakeWayTest {
             }
         }
         check(null) { onActivity { model.go(Go.Home); model.homeTab = 1 } }
-        onActivity { model.homeTab = 0 }
     }
 
     /** The choosers of the phone stand on the app's own, and go with what lies over its page. */
