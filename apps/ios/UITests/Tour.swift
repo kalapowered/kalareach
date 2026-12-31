@@ -944,6 +944,9 @@ class Screens: XCTestCase {
                 let field = app.descendants(matching: .any).matching(identifier: "message-field").firstMatch
                 XCTAssertEqual(field.value as? String, "Half of it")
             } else {
+                // It isn't offered while the agent works.
+                tap("stop")
+                XCTAssertTrue(exists("command-claude/model"), "it still works")
                 tap("all-commands")
                 reach(command)
                 tap(command)
