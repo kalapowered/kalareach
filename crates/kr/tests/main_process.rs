@@ -2422,7 +2422,7 @@ fn a_message_that_waits_behind_a_question_does_not_run_after_stop() {
             case $key$ran in
                 1b) ran=1; cat after-esc >> ../projects/work/conversation.jsonl; box "" ;;
                 1b1) box "and the docs" ;;
-                03*) box "" ;;
+                15*) box "" ;;
             esac
         done
     "#;
@@ -2445,8 +2445,12 @@ fn a_message_that_waits_behind_a_question_does_not_run_after_stop() {
         rows.next().is_some_and(|row| row["what"]["held"] == true) && rows.next().is_none()
     };
     until("it is held", held);
-    // Esc twice, and Ctrl+C on the words in the box.
-    assert_eq!(std::fs::read_to_string(work.join("keys")).unwrap().trim(), "1b 1b 03");
+    // Esc twice, and on the words in the box Ctrl+U for each line they may have, and Ctrl+K. Not Ctrl+C, which
+    // stops the agents in the background too.
+    let keys = format!("1b 1b {}0b", "15 ".repeat(39));
+    until("the box is emptied once", || {
+        std::fs::read_to_string(work.join("keys")).unwrap().trim() == keys
+    });
     main.stop();
     let _main = Main::start(&claude.home);
     until("it is held after a restart too", held);
