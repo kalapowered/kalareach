@@ -48,6 +48,8 @@ class NoticesTest {
 
     /** An Allow from the notification, with what became of it. */
     private fun tapped(title: String, end: End): String {
+        // The system drops what an app changes when it posts more than five times a second.
+        Thread.sleep(2_000)
         val (opened, id) = push("studio", title)
         until { shown(title) != null }
         Notifications.outcome(app, id, opened, Outcome(end.name, end))
