@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Weak;
 use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::time::Instant;
 
 pub(crate) fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
@@ -38,8 +39,22 @@ pub(crate) struct Record {
     pub asks: Vec<Ask>,
     #[serde(default)]
     pub apps: Vec<InstalledApp>,
+    /// What the connection came to. Phones see [`Record::link`].
     #[serde(skip)]
     pub link: Option<MachineLink>,
+    #[serde(skip)]
+    pub network: Network,
+}
+
+/// This phone's own network, as far as one machine is concerned.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Network {
+    #[default]
+    There,
+    /// The phone's system says that there is none.
+    Gone,
+    /// There is one again. Whether the connection has outlived that is still to be seen.
+    Back,
 }
 
 impl Record {
@@ -66,14 +81,19 @@ impl Record {
             asks: Vec::new(),
             apps: Vec::new(),
             link: None,
+            network: Network::There,
         }
     }
 
     pub(crate) fn link(&self) -> MachineLink {
-        match &self.link {
+        let since = self.seen;
+        let link = self.link.clone().unwrap_or(MachineLink::Connecting { since });
+        match (self.network, link) {
             _ if self.removed => MachineLink::Removed,
-            Some(link) => link.clone(),
-            None => MachineLink::Connecting { since: self.seen },
+            (_, link @ (MachineLink::Removed | MachineLink::UpdateApp)) => link,
+            (Network::Gone, _) => MachineLink::Offline { since },
+            (Network::Back, _) => MachineLink::Connecting { since },
+            (Network::There, link) => link,
         }
     }
 
@@ -143,6 +163,8 @@ pub(crate) struct Model {
     /// The number that a session had before the one now, and whether that was its shell's prompt.
     before: HashMap<String, (u64, bool)>,
     watchers: Vec<Weak<Mailbox<MachinesNews>>>,
+    /// When this phone's network went, while there is none.
+    pub lost_network: Option<Instant>,
 }
 
 impl Model {

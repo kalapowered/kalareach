@@ -7,7 +7,7 @@ use crate::calls::{BACK, Done, Waiting};
 use crate::core::CoreSetup;
 use crate::goodbye;
 use crate::machines::{MachineLink, MachinesNews};
-use crate::model::{Model, Record, now};
+use crate::model::{Model, Network, Record, now};
 use crate::net::Net;
 use crate::outbox::{AGAIN, Outbox, Outgoing};
 use crate::palette::Order;
@@ -412,36 +412,115 @@ impl Shared {
         lock(&self.leaving).retain(|(id, _)| id != machine);
     }
 
-    pub(crate) fn set_link(&self, machine: &str, link: MachineLink) {
+    /// What the connection to a machine came to. `shown` gets what phones see of that.
+    pub(crate) fn set_link(
+        &self,
+        machine: &str,
+        link: MachineLink,
+        shown: &watch::Sender<MachineLink>,
+    ) {
         let mut model = self.model();
         let Some(record) = model.machine(machine) else { return };
-        // Seen when it connects, and until the moment it goes.
-        if matches!(link, MachineLink::Connected)
-            || matches!(record.link, Some(MachineLink::Connected))
+        // Seen when it connects, and until the moment it goes. Without a network of this phone's it
+        // went before that.
+        if record.network == Network::There
+            && (matches!(link, MachineLink::Connected)
+                || matches!(record.link, Some(MachineLink::Connected)))
         {
             record.seen = now();
         }
-        if record.link() == link {
+        if record.link.as_ref() == Some(&link) {
             return;
         }
-        record.link = Some(link.clone());
+        let before = record.link();
+        // A try that came to nothing says more than that the network is back.
+        if record.network == Network::Back && link != MachineLink::Connected {
+            record.network = Network::There;
+        }
+        record.link = Some(link);
         for (_, talk) in model.talks.iter_mut().filter(|(key, _)| key.0 == machine) {
             talk.behind();
         }
+        self.show_link(&mut model, machine, &before, shown);
+        drop(model);
+        self.save_soon();
+    }
+
+    /// Shows how this phone stands with a machine, if that isn't what it was before.
+    fn show_link(
+        &self,
+        model: &mut Model,
+        machine: &str,
+        before: &MachineLink,
+        shown: &watch::Sender<MachineLink>,
+    ) {
+        let Some(link) = model.machine(machine).map(|record| record.link()) else { return };
+        shown.send_if_modified(|shown| {
+            let new = *shown != link;
+            shown.clone_from(&link);
+            new
+        });
         for (key, talk) in model.talks.iter().filter(|(key, _)| key.0 == machine) {
-            talk.tell(|| TalkNews::Link(link.clone()));
+            if link != *before {
+                talk.tell(|| TalkNews::Link(link.clone()));
+            }
             // What waits can be taken back while there is no connection.
             model.tell_sending(&key.0, &key.1);
         }
-        model.tell(|model| MachinesNews::List(model.cards()));
+        if link != *before {
+            model.tell(|model| MachinesNews::List(model.cards()));
+        }
+    }
+
+    /// The phone's system says whether there is a network. What it says is shown at once: that a
+    /// connection is dead shows only after many seconds.
+    pub(crate) fn set_online(&self, online: bool) {
+        let mut model = self.model();
+        if model.lost_network.is_none() == online {
+            return;
+        }
+        model.lost_network = (!online).then(Instant::now);
+        let machines: Vec<String> =
+            model.machines.iter().map(|record| record.machine.id.clone()).collect();
+        for id in machines {
+            let Some(record) = model.machine(&id) else { continue };
+            let before = record.link();
+            record.network = match (online, record.network) {
+                // It was reached all the same.
+                (true, Network::There) => Network::There,
+                (true, _) => Network::Back,
+                (false, _) => Network::Gone,
+            };
+            if before == MachineLink::Connected {
+                record.seen = now();
+            }
+            if let Some(remote) = lock(&self.remotes).get(&id) {
+                self.show_link(&mut model, &id, &before, &remote.link);
+            }
+        }
         drop(model);
         self.save_soon();
+    }
+
+    /// A machine replied to what was sent to it at this time. If that was after the network went,
+    /// there is one, whatever the phone's system says.
+    pub(crate) fn reached(&self, machine: &str, sent: Instant, shown: &watch::Sender<MachineLink>) {
+        let mut model = self.model();
+        if model.lost_network.is_some_and(|lost| sent <= lost) {
+            return;
+        }
+        let Some(record) = model.machine(machine) else { return };
+        if record.network != Network::There {
+            let before = record.link();
+            record.network = Network::There;
+            self.show_link(&mut model, machine, &before, shown);
+        }
     }
 
     pub(crate) fn seen_now(&self) {
         let mut model = self.model();
         for record in &mut model.machines {
-            if matches!(record.link, Some(MachineLink::Connected)) {
+            if record.link() == MachineLink::Connected {
                 record.seen = now();
             }
         }

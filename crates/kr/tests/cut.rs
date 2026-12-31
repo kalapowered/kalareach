@@ -73,7 +73,7 @@ async fn outage<T>(
     let seen = look();
     sleep(held).await;
     mend();
-    core.network_changed();
+    core.network_changed(true);
     (seen, Instant::now())
 }
 
@@ -437,7 +437,7 @@ async fn nothing_is_lost_or_done_twice_when_the_network_goes() {
     );
     machine.restart();
     mend();
-    core.network_changed();
+    core.network_changed(true);
     wait("the confirmation", || screen.sending.lock().unwrap().is_empty()).await;
     sleep(Duration::from_secs(2)).await;
     assert_eq!(ran(&log), 1, "run once, also across the restart");
@@ -500,7 +500,7 @@ async fn nothing_is_lost_or_done_twice_when_the_network_goes() {
                 sleep(held).await;
                 let seen = look();
                 mend();
-                core.network_changed();
+                core.network_changed(true);
                 (seen, Instant::now())
             }
         };
@@ -536,7 +536,7 @@ async fn nothing_is_lost_or_done_twice_when_the_network_goes() {
     wait("the upload to be cut", || cutter.cut.load(Ordering::SeqCst)).await;
     sleep(OUTAGE).await;
     mend();
-    core.network_changed();
+    core.network_changed(true);
     let back = Instant::now();
     let file = upload.await.expect("no panic").expect("uploaded").file.path;
     println!("upload cut in the middle: done {:?} after the network", back.elapsed());
@@ -558,7 +558,7 @@ async fn nothing_is_lost_or_done_twice_when_the_network_goes() {
     wait("the download to be cut", || cutter.cut.load(Ordering::SeqCst)).await;
     sleep(OUTAGE).await;
     mend();
-    core.network_changed();
+    core.network_changed(true);
     let back = Instant::now();
     let here = download.await.expect("no panic").expect("downloaded");
     println!("download cut in the middle: done {:?} after the network", back.elapsed());
@@ -607,7 +607,7 @@ async fn nothing_is_lost_or_done_twice_when_the_network_goes() {
         tcp.write_all(b"in flight").await.expect("sent");
         sleep(held).await;
         mend();
-        core.network_changed();
+        core.network_changed(true);
         // The connection that was open carries on or closes. It never says a thing twice.
         let mut late = Vec::new();
         let mut part = [0; 64];

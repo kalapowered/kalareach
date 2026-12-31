@@ -63,11 +63,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
             version: "\(version) (\(build))")
     }
 
-    /// The core reconnects at once when Wi-Fi and mobile data change places.
+    /// The core reconnects at once when Wi-Fi and mobile data change places, and says so when this
+    /// phone has neither.
     private func watchNetwork() {
-        network.pathUpdateHandler = { [weak self] _ in
+        network.pathUpdateHandler = { [weak self] path in
+            let online = path.status != .unsatisfied
             onMain { [weak self] in
-                if case .ready(let model) = self?.launch { model.core.networkChanged() }
+                if case .ready(let model) = self?.launch { model.core.networkChanged(online: online) }
             }
         }
         network.start(queue: DispatchQueue(label: "to.kala.reach.network"))

@@ -167,8 +167,9 @@ impl Core {
         }
     }
 
-    /// Wi-Fi and mobile data changed places.
-    pub fn network_changed(&self) {
+    /// Wi-Fi and mobile data changed places, or the last network went (`online` is false) or came.
+    pub fn network_changed(&self, online: bool) {
+        self.shared.set_online(online);
         self.shared.net.moved();
         self.changed_network.notify_one();
     }

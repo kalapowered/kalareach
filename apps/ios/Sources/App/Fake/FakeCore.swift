@@ -32,7 +32,7 @@ final class FakeCore: CoreProtocol, @unchecked Sendable {
     // MARK: Machines
 
     func active(active: Bool) {}
-    func networkChanged() {}
+    func networkChanged(online: Bool) {}
     func appearance(dark: Bool) {}
     func pushWaiting() -> [String] { [] }
     func pushBusy() -> Bool { false }

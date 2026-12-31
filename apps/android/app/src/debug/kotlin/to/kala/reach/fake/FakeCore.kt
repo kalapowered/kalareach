@@ -272,7 +272,7 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
         }
     }
 
-    override fun networkChanged() {}
+    override fun networkChanged(online: Boolean) {}
 
     override fun pushWaiting(): List<String> = emptyList()
 

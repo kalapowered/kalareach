@@ -300,6 +300,7 @@ private fun LinkLine(link: MachineLink) {
     val words = when (link) {
         MachineLink.Connected -> return
         is MachineLink.Connecting -> stringResource(R.string.reconnecting)
+        is MachineLink.Offline -> stringResource(R.string.phone_offline)
         is MachineLink.Away -> stringResource(R.string.offline_reconnects, Words.ago(res, link.since, now))
         MachineLink.Removed -> stringResource(R.string.removed_there)
         MachineLink.UpdateApp -> stringResource(R.string.update_app)

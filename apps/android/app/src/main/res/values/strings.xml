@@ -210,6 +210,7 @@
     <string name="queued">Queued</string>
     <string name="waits_for_command">Waits for the command that runs</string>
     <string name="reconnecting">Reconnecting</string>
+    <string name="phone_offline">Your phone is offline</string>
     <string name="reload">Reload</string>
     <string name="remove">Remove</string>
     <string name="remove_machine_body">You can pair it again.</string>

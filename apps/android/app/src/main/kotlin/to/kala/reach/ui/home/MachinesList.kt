@@ -302,6 +302,7 @@ fun machineStanding(card: MachineCard, now: Long): String {
     return when (val link = card.link) {
         MachineLink.Connected -> Words.os(res, card.machine.os)
         is MachineLink.Connecting -> stringResource(R.string.connecting)
+        is MachineLink.Offline -> stringResource(R.string.phone_offline)
         is MachineLink.Away -> stringResource(R.string.away_since, Words.ago(res, link.since, now))
         MachineLink.Removed -> stringResource(R.string.removed_there)
         MachineLink.UpdateApp -> stringResource(R.string.update_app)

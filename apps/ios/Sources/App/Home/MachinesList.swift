@@ -234,7 +234,7 @@ private struct MachineHeader: View {
             switch card.link {
             case .away:
                 EmptyView()
-            case .connected, .connecting:
+            case .connected, .connecting, .offline:
                 // With one machine "New session" does the same.
                 if model.machines.filter({ !$0.gone }).count > 1 {
                     RoundButton(
@@ -270,6 +270,8 @@ struct LinkLine: View {
                     ProgressView().controlSize(.mini)
                     Text("Connecting")
                 }
+            case .offline:
+                Text("Your phone is offline")
             case .away(let since):
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Image(systemName: "moon").font(.caption2)

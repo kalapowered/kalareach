@@ -172,7 +172,7 @@ extension MachineCard {
     /// What it shows can be acted on now.
     var live: Bool {
         switch link {
-        case .connected, .connecting: true
+        case .connected, .connecting, .offline: true
         default: false
         }
     }

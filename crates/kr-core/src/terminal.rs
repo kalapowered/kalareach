@@ -373,7 +373,7 @@ impl Terminal {
 
     async fn serve_until_left(&mut self) {
         let mut connections = self.remote.connection.clone();
-        let mut links = self.remote.link.clone();
+        let mut links = self.remote.link.subscribe();
         loop {
             while let Some(show) = self.waiting.pop_front() {
                 let ended = matches!(show, Show::Ended);

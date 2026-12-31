@@ -162,6 +162,7 @@ struct LinkNotice: View {
             switch link {
             case .connected: EmptyView()
             case .connecting: QuietLine(text: "Reconnecting", busy: true)
+            case .offline: QuietLine(text: "Your phone is offline")
             case .away(let since): QuietLine(text: "Offline, last seen \(Words.ago(since)). It reconnects by itself.")
             case .removed: QuietLine(text: "This phone was removed from that computer.")
             case .updateApp: QuietLine(text: "Update KalaReach on this phone to connect.")

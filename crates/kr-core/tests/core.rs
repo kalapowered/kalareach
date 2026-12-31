@@ -53,6 +53,8 @@ struct Screen {
     problems: Mutex<Vec<String>>,
     progress: Mutex<u64>,
     steps: Mutex<Vec<PairStep>>,
+    /// All that the conversation was told of the connection.
+    links: Mutex<Vec<MachineLink>>,
 }
 
 impl MachinesListener for Screen {
@@ -83,7 +85,9 @@ impl ConversationListener for Screen {
     }
     fn session(&self, _session: Session) {}
     fn screen(&self, _screen: Option<ScreenText>) {}
-    fn link(&self, _link: MachineLink) {}
+    fn link(&self, link: MachineLink) {
+        self.links.lock().unwrap().push(link);
+    }
     fn ended(&self) {}
 }
 
@@ -388,7 +392,7 @@ async fn nothing_is_lost_or_done_twice() {
     assert!(started.elapsed() < Duration::from_secs(12), "{:?}", started.elapsed());
 
     // The network changed: the connection is looked at and the next thing goes through.
-    core.network_changed();
+    core.network_changed(true);
     core.active(false);
     core.active(true);
     phone.say(&fake, "back again");
@@ -522,7 +526,7 @@ struct Restless(Arc<Core>);
 
 impl PairListener for Restless {
     fn step(&self, _step: PairStep) {
-        self.0.network_changed();
+        self.0.network_changed(true);
         std::thread::sleep(Duration::from_millis(100));
     }
 }
@@ -1190,11 +1194,57 @@ async fn a_phone_that_wakes_up_is_back_within_two_seconds() {
     // And the same when the network changes under an open connection.
     wait("connected", || phone.core.machines()[0].link == MachineLink::Connected).await;
     fake.go_deaf();
-    phone.core.network_changed();
+    phone.core.network_changed(true);
     let changed = Instant::now();
     phone.say(&fake, "again");
     wait("delivered", || fake.done(|d| d.said.len() == 2)).await;
     assert!(changed.elapsed() < at_once(), "took {:?}", changed.elapsed());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_without_a_network_says_so_at_once_and_goes_on_when_it_is_back() {
+    let fake = Fake::start().await;
+    let phone = paired("offline", &fake).await;
+    let (id, screen) = (fake.id.clone(), phone.screen.clone());
+    let _talk = phone.core.watch_conversation(id, SESSION.into(), screen.clone());
+    let link = || phone.core.machines()[0].link.clone();
+    // Nothing that is open says anything more, and nothing new gets through.
+    fake.go_deaf();
+    fake.slow.store(60_000, Ordering::SeqCst);
+    phone.core.network_changed(false);
+    let MachineLink::Offline { since } = link() else { panic!("{:?}", link()) };
+    phone.say(&fake, "later");
+    let gone = Instant::now();
+    while gone.elapsed() < Duration::from_secs(12) {
+        assert_eq!(link(), MachineLink::Offline { since });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(screen.sending.lock().unwrap().len(), 1);
+
+    fake.slow.store(0, Ordering::SeqCst);
+    phone.core.network_changed(true);
+    assert_eq!(link(), MachineLink::Connecting { since });
+    let back = Instant::now();
+    wait("what waited", || fake.done(|d| d.said == ["later"])).await;
+    assert!(back.elapsed() < at_once(), "took {:?}", back.elapsed());
+    wait("connected", || link() == MachineLink::Connected).await;
+    let links = screen.links.lock().unwrap().clone();
+    let offline = MachineLink::Offline { since };
+    let from = links.iter().position(|link| *link == offline).expect("the conversation said so");
+    let after = [MachineLink::Connecting { since }, MachineLink::Connected];
+    assert_eq!(links[from + 1..], after);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_computer_that_replies_is_there_whatever_the_phone_says_of_its_network() {
+    let fake = Fake::start().await;
+    let phone = paired("not-offline", &fake).await;
+    let before = fake.connections();
+    phone.core.network_changed(false);
+    let link = || phone.core.machines()[0].link.clone();
+    assert!(matches!(link(), MachineLink::Offline { .. }));
+    wait("the reply", || link() == MachineLink::Connected).await;
+    assert_eq!(fake.connections(), before);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1203,7 +1253,7 @@ async fn a_connection_that_replies_just_after_the_dial_beside_it_failed_gives_wa
     let phone = paired("late-reply", &fake).await;
     let before = fake.connections();
     fake.refuse_next.store(true, Ordering::SeqCst);
-    phone.core.network_changed();
+    phone.core.network_changed(true);
     // The relay sends all that is for this phone to its new endpoint from now on.
     wait("a new connection", || fake.connections() > before).await;
 }
@@ -1281,7 +1331,7 @@ async fn a_computer_that_is_off_does_not_move_the_connection_to_the_other() {
     wait("it to be gone", || link(&id) != Some(MachineLink::Connected)).await;
     let taken = one.connections();
     for _ in 0..3 {
-        phone.core.network_changed();
+        phone.core.network_changed(true);
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
     assert_eq!(one.connections(), taken, "it replied, and was moved all the same");
@@ -1311,7 +1361,7 @@ async fn a_button_that_starts_the_app_gets_through() {
     let removing = tokio::spawn(async move { core.remove_phone(computer, "p9".into()).await });
     // The app comes to the front and hears of its network, as an iPhone does at every start.
     tokio::time::sleep(Duration::from_millis(500)).await;
-    phone.core.network_changed();
+    phone.core.network_changed(true);
     phone.core.active(true);
     removing.await.unwrap().expect("removed");
     assert!(started.elapsed() < Duration::from_secs(6), "took {:?}", started.elapsed());

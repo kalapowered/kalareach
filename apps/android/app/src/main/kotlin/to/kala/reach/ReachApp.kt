@@ -134,12 +134,15 @@ class ReachApp : Application() {
                 activate()
             }
         })
-        getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(
+        val networks = getSystemService(ConnectivityManager::class.java)
+        // Nothing is called for a phone that has no network from the start.
+        if (networks.activeNetwork == null) model.core.networkChanged(false)
+        networks.registerDefaultNetworkCallback(
             object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) = model.core.networkChanged()
-                override fun onLost(network: Network) = model.core.networkChanged()
+                override fun onAvailable(network: Network) = model.core.networkChanged(true)
+                override fun onLost(network: Network) = model.core.networkChanged(false)
                 override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) =
-                    model.core.networkChanged()
+                    model.core.networkChanged(true)
             },
         )
     }

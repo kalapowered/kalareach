@@ -190,7 +190,10 @@ final class AppModel {
 
     /// It is away, or it was and is only being looked for: its sessions don't come before it does.
     func isAway(_ card: MachineCard) -> Bool {
-        if case .connecting = card.link { away.contains(card.machine.id) } else { card.asleep }
+        switch card.link {
+        case .connecting, .offline: away.contains(card.machine.id)
+        default: card.asleep
+        }
     }
 
     private func noteAway() {

@@ -134,8 +134,8 @@ class AppModel(
     private var away by mutableStateOf(prefs.away)
 
     /** It is away, or it was and is only being looked for: its sessions don't come before it does. */
-    fun isAway(card: MachineCard) =
-        card.link is MachineLink.Away || card.link is MachineLink.Connecting && card.machine.id in away
+    fun isAway(card: MachineCard) = card.link is MachineLink.Away ||
+        (card.link is MachineLink.Connecting || card.link is MachineLink.Offline) && card.machine.id in away
 
     /** Nobody can go to its sessions from here: it is away, it took this phone off, or it needs a newer app. */
     fun isShut(card: MachineCard) =
@@ -376,7 +376,8 @@ class AppModel(
     val asksToKeep: List<OpenAsk>
         get() = openAsks.filter {
             val link = card(it.ref.machine)?.link
-            (link == MachineLink.Connected || link is MachineLink.Connecting || it.id in answering) &&
+            val there = link == MachineLink.Connected || link is MachineLink.Connecting || link is MachineLink.Offline
+            (there || it.id in answering) &&
                 // A terminal view already shows what an ask would that is only a piece of its screen.
                 it.id !in putAside && (it.ref != onScreen || it.ref == inTerminal && !it.ask.what.isOnScreen)
         }

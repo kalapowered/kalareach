@@ -16,6 +16,10 @@ pub enum MachineLink {
     Away {
         since: u64,
     },
+    /// This phone has no network. It goes on by itself, as with `Connecting`.
+    Offline {
+        since: u64,
+    },
     /// Somebody removed this phone on the machine.
     Removed,
     /// The machine's KalaReach is too new for this app. The app has to be updated.
