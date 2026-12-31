@@ -27,7 +27,7 @@ extension View {
     /// that a swipe which begins on it still scrolls.
     func hiddenEndsTakeNoTap() -> some View {
         overlay {
-            GeometryReader { row in
+            GeometryReader { @Sendable row in
                 if let seen = row.bounds(of: .scrollView(axis: .horizontal)) {
                     if seen.minX > 1 { EndCover().offset(x: seen.minX) }
                     if seen.maxX < row.size.width - 1 { EndCover().offset(x: seen.maxX - EndCover.width) }
@@ -39,7 +39,9 @@ extension View {
 
 private struct EndCover: View {
     /// The outer half of the fade.
-    static let width: CGFloat = 22
+    nonisolated static let width: CGFloat = 22
+
+    nonisolated init() {}
 
     var body: some View {
         Color.clear
@@ -55,7 +57,7 @@ private struct FadingEdges: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onScrollGeometryChange(for: Edge.Set.self) { scroll in
+            .onScrollGeometryChange(for: Edge.Set.self) { @Sendable scroll in
                 var more: Edge.Set = []
                 let tall = scroll.contentSize.height > scroll.containerSize.height + 1
                 if tall, scroll.visibleRect.minY > 1 { more.insert(.top) }

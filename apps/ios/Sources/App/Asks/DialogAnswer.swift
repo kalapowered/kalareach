@@ -215,7 +215,7 @@ struct DialogAnswer: View {
             if scrolled, context.geometry.visibleRect.minY < 1 { readAll = true }
         }
         // Where it stands before anyone scrolled says nothing about what was read.
-        .onScrollGeometryChange(for: Bool.self) { $0.visibleRect.minY < 1 } action: { _, atStart in
+        .onScrollGeometryChange(for: Bool.self) { @Sendable scroll in scroll.visibleRect.minY < 1 } action: { _, atStart in
             if scrolled, atStart { readAll = true }
         }
         .frame(height: min(wordsHeight == 0 ? 80 : wordsHeight, window))

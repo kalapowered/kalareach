@@ -86,7 +86,7 @@ struct ScreenPane: View {
                 if old == .interacting || new == .interacting { scrolled = .now }
                 if old == .interacting, new != .interacting { pulled(context.geometry, cell: cell) }
             }
-            .onScrollGeometryChange(for: CGRect.self) { geometry in
+            .onScrollGeometryChange(for: CGRect.self) { @Sendable geometry in
                 // The visible rectangle reaches under the bar and the keyboard.
                 let insets = geometry.contentInsets
                 let seen = geometry.visibleRect

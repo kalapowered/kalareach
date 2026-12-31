@@ -102,7 +102,10 @@ struct CommandRow: View {
         let places = commands.places(chips.map(\.command))
         let high = two || steady && !low
         return Rows(least: high ? 2 : 1) {
-            ForEach(Array(zip(chips, places).enumerated()), id: \.element.0.command.id) { i, chip in
+            // iOS 26 may ask for the buttons on the thread that it draws a movement with: ViewThatFits measures
+            // its second choice late. Swift ends the app there for a closure that belongs to the main actor.
+            ForEach(Array(zip(chips, places).enumerated()), id: \.element.0.command.id) {
+                @Sendable [commands, blind] i, chip in
                 let shut = blind && chip.0.command.id.hasSuffix("/enter")
                 CommandChip(commands: commands, entry: chip.0, hit: high ? 34 + gap : 44)
                     .disabled(shut)
@@ -179,6 +182,12 @@ private struct CommandChip: View {
     let commands: Commands
     let entry: PaletteEntry
     let hit: CGFloat
+
+    nonisolated init(commands: Commands, entry: PaletteEntry, hit: CGFloat) {
+        self.commands = commands
+        self.entry = entry
+        self.hit = hit
+    }
 
     private var command: PaletteCommand { entry.command }
 

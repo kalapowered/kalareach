@@ -420,7 +420,7 @@ private struct ItemList: View {
         .onScrollPhaseChange { _, new, context in
             if new == .idle { reached(context.geometry.below) }
         }
-        .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { old, new in
+        .onScrollGeometryChange(for: ScrollGeometry.self) { @Sendable scroll in scroll } action: { old, new in
             hand.length = new.contentSize.height
             let resized = new.contentInsets != old.contentInsets || new.containerSize != old.containerSize
             if resized { hand.resized = .now }
@@ -639,7 +639,7 @@ private struct Settles: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onScrollGeometryChange(for: Bool.self) { $0.below > 1 } action: { _, now in short = now }
+            .onScrollGeometryChange(for: Bool.self) { @Sendable scroll in scroll.below > 1 } action: { _, now in short = now }
             .task(id: short && following) {
                 guard short, following, (try? await Task.sleep(for: .milliseconds(600))) != nil else { return }
                 toEnd()

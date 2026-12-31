@@ -23,6 +23,9 @@ settings:
       APS_ENVIRONMENT: development
     Release:
       APS_ENVIRONMENT: production
+      # SwiftUI may call a closure of a view on another thread than the main one, and Swift 6 ends the app for
+      # that. A debug build still does, so that the tests find each such closure.
+      OTHER_SWIFT_FLAGS: $(inherited) -Xfrontend -disable-dynamic-actor-isolation
 targets:
   KalaReach:
     type: application

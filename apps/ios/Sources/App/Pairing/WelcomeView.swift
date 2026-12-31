@@ -16,7 +16,7 @@ struct WelcomeView: View {
                 // that both steps and both buttons are in view. The smallest phones have no room for it.
                 DoorScene()
                     .frame(maxWidth: 402)
-                    .containerRelativeFrame(.vertical) { height, _ in
+                    .containerRelativeFrame(.vertical) { @Sendable height, _ in
                         let room = height - 496
                         return room < 72 ? 0 : min(244, height * 0.25, room)
                     }

@@ -56,7 +56,7 @@ struct CardView: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall($0) }
         }
         .scrollBounceBehavior(.basedOnSize)
-        .onScrollGeometryChange(for: Bool.self) { scroll in
+        .onScrollGeometryChange(for: Bool.self) { @Sendable [wide, most] scroll in
             // Not before the words are laid out.
             scroll.contentSize.height > 2 * Space.m && abs(scroll.containerSize.width - wide) < 1
                 && scroll.containerSize.height > 2 * Space.m && scroll.containerSize.height <= most + 1
