@@ -2293,6 +2293,12 @@ impl Task {
         if moved || kept.is_some_and(|kept| kept.pid == 0) {
             self.cx.agent_left();
         }
+        // An agent may have ended while no main process was there, in front or suspended, and what
+        // waited for it with it.
+        if kept.is_some() {
+            let left = self.cx.hub.live(&self.cx.session, |live| live.talk.left_behind());
+            left.unwrap_or_default().iter().for_each(|id| self.cx.gives_back(id));
+        }
         let covered = std::mem::take(&mut self.covered);
         let still_draws =
             !matches!(&self.over, Some(Front::Plugin(plugin)) if plugin.draws_no_more());
@@ -2375,18 +2381,6 @@ impl Task {
         {
             let folder = folder.to_string_lossy().into_owned();
             self.cx.hub.update(&self.cx.session, |live| live.info.folder = folder);
-        }
-        // An agent may have ended while no main process was there, and what waited for it with it.
-        // One that is only suspended still has what it took.
-        if kept.is_some() && !as_before {
-            for id in self
-                .cx
-                .hub
-                .live(&self.cx.session, |live| live.talk.left_behind())
-                .unwrap_or_default()
-            {
-                self.cx.gives_back(&id);
-            }
         }
         self.describe();
         match &mut self.over {
@@ -2814,13 +2808,14 @@ impl Task {
         let gone = program.is_some() && !one_program(&program, &self.program)
             || drew != self.another_draws();
         // One that somebody at the desk has just started isn't what a phone's words for the prompt
-        // are for. One that a phone's own words started is. A key that is still to come is one from
+        // are for. One that a phone's own words started is. A time that is still to come is from
         // before the clock went back.
         let desks = program.is_none()
             && self.program.is_some()
             && self.cx.hold.info().await.is_ok_and(|info| {
-                let phone = self.cx.hub.phone_typed(&self.cx.session);
-                (phone + 1..=now()).contains(&info.desk.typed)
+                let past = |time: u64| Some(time).filter(|time| *time <= now());
+                let phone = past(self.cx.hub.phone_typed(&self.cx.session));
+                past(info.desk.typed) > phone.or(Some(0))
             });
         let taken = desks || !over && self.over.is_some();
         // Stop is for the command line, not for one program of it: a loop brings another one in

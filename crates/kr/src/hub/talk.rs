@@ -415,7 +415,8 @@ impl Talk {
 
     /// Those that wait for an agent that has ended, in any conversation.
     pub fn left_behind(&self) -> Vec<String> {
-        let ended = |one: &Queued| !one.of.as_ref().is_some_and(Owner::is_there);
+        let has_ended = |of: &Owner| of.pid != 0 && !of.is_there();
+        let ended = |one: &Queued| one.of.as_ref().is_some_and(has_ended);
         let agents = self.queued.iter().filter(|(_, one)| one.conversation != SHELL_LINES);
         let agents = agents.filter(|(_, one)| ended(one));
         let waits = agents.filter(|(id, one)| self.waits(&one.conversation, id).is_some());
@@ -1054,6 +1055,28 @@ mod tests {
     fn a_held_message_from_before_plugins_goes_to_the_program_that_knows_it() {
         let mut talk = Talk::new("e".into());
         ["waits", "held"].iter().for_each(|id| message(&mut talk, id));
+        assert!(!talk.taken_over(&talk.sent(), &owner(1)));
+        assert!(!talk.is_held("before") && !talk.is_held("later"));
+    }
+
+    /// The version from before plugins has taken it out of the agent's queue, or never sent it.
+    #[test]
+    fn what_an_earlier_version_held_stays_held() {
+        let mut talk = Talk::new("e".into());
+        message(&mut talk, "one");
+        talk.hold("s", "one");
+        talk.queued.get_mut("one").unwrap().of = None;
+        assert!(talk.taken_over(&["one".to_owned()], &owner(1)));
+        assert!(talk.is_held("one") && talk.sent().is_empty());
+    }
+
+    #[test]
+    fn a_message_of_an_agent_that_nobody_knows_is_not_given_back() {
+        let mut talk = Talk::new("e".into());
+        ["ended", "unknown"].iter().for_each(|id| message(&mut talk, id));
+        talk.queued.get_mut("ended").unwrap().of = Some(owner(u32::MAX));
+        talk.queued.get_mut("unknown").unwrap().of = Some(Owner::default());
+        assert_eq!(talk.left_behind(), ["ended"]);
         talk.hold("s", "held");
         // Another program was in front, or only the shell.
         for front in [owner(u32::MAX), Owner::default()] {
