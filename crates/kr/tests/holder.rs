@@ -362,19 +362,27 @@ fn a_program_that_reads_one_line_is_not_left_with_two() {
     let session = Session::start("one-line");
     let mut desk = session.attach_as("desk", true);
     let mut main = Conn::connect(&session.socket, "test", false).unwrap();
-    let within = Duration::from_millis(300);
-    let script = "read x\necho got-$x.\nsleep 2\nstty -echo\necho as''ks\nread y\nread z\n\
-                  stty echo\necho got-$y-$z.\n";
+    let within = Duration::from_secs(1);
+    // Between two of its questions it does something else until it is told to go on.
+    let script = "echo re''ady\nread x\necho got-$x.\nwhile [ ! -e go ]; do sleep 0.1; done\n\
+                  stty -echo\necho as''ks\nread y\nread z\nstty echo\necho got-$y-$z.\n";
     std::fs::write(session.folder.join("reads"), script).unwrap();
     let program = in_front(&mut desk, &mut main, "sh ./reads\n");
-    let asked = Instant::now();
+    desk.until("ready");
     let why = main.type_within(program, b"one\rtwo\r", within, false).unwrap_err();
     assert_eq!(why.to_string(), "part");
-    assert!(asked.elapsed() < Duration::from_millis(1500), "{:?}", asked.elapsed());
     desk.until("got-one.");
     // This waits behind what was typed at the desk, and by then a secret is asked for.
     desk.type_in(2, "old\n");
+    // The terminal's echo. Until then the other one could be faster.
+    desk.until("old");
+    let go = session.folder.join("go");
+    let goes = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        std::fs::write(go, "").unwrap();
+    });
     main.type_within(program, b"three\r", within, false).unwrap_err();
+    goes.join().unwrap();
     desk.until("asks");
     desk.type_in(3, "pw\n");
     desk.until("got-old-pw.");
