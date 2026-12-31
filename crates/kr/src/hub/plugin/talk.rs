@@ -141,10 +141,7 @@ pub fn asks(what: api::AskWhat) -> (AskWhat, bool) {
             };
             (AskWhat::Question { questions: questions.into_iter().map(question).collect() }, false)
         }
-        api::AskWhat::InTerminal { text } => {
-            let (rows, keys) = (Vec::new(), Vec::new());
-            (AskWhat::InTerminal { text, rows, keys, seen: 0 }, false)
-        }
+        api::AskWhat::InTerminal { text } => (AskWhat::in_terminal(text), false),
     }
 }
 

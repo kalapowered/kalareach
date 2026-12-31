@@ -597,6 +597,7 @@ fn own_screen(id: &str) -> Ask {
         rows: vec!["  1. Default".into()],
         keys: vec!["enter".into()],
         seen: 1,
+        page: None,
     };
     Ask { what, ..ask(id) }
 }

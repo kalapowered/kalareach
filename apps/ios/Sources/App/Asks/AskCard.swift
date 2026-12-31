@@ -96,7 +96,7 @@ struct AskCard: View {
                 QuestionAnswer(
                     open: open, questions: questions, answering: answering,
                     limit: roomy || inOnePiece ? nil : screenHeight == .compact ? 100 : 280, large: large)
-            case .inTerminal(let text, let rows, let keys, let seen):
+            case .inTerminal(let text, let rows, let keys, let seen, _):
                 // A numbered menu is asked in its own words, with its choices on buttons.
                 if !text.isEmpty, !menuChoices(rows: rows, keys: keys).isEmpty {
                     headline(text)

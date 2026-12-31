@@ -2011,7 +2011,7 @@ impl Shell {
         let cards = self.phone.cards.lock().unwrap();
         let asks = cards.iter().flat_map(|card| &card.asks);
         asks.filter(|ask| ask.session == self.session).find_map(|ask| match &ask.what {
-            AskWhat::InTerminal { text, keys, rows, seen } => {
+            AskWhat::InTerminal { text, keys, rows, seen, .. } => {
                 let (ask, text, keys) = (ask.id.clone(), text.clone(), keys.clone());
                 Some(Card { ask, text, keys, rows: rows.len(), seen: *seen })
             }

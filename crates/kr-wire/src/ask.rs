@@ -74,6 +74,14 @@ pub enum AskWhat {
         #[serde(default)]
         #[cfg_attr(feature = "uniffi", uniffi(default = 0))]
         seen: u64,
+        /// The name of a page that the person opened to read, such as "Usage". It waits for nothing:
+        /// no phone rings for it, and it isn't among what needs the person. `rows` are then its
+        /// lines from the top, each one whole however wide the terminal is, with empty ones between
+        /// its parts. "esc" closes it, and `keys` has besides that only those that show more of it:
+        /// "left" and "right" for its tabs, "pageup" and "pagedown" for what is above and below.
+        #[serde(default)]
+        #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+        page: Option<String>,
     },
     #[serde(other)]
     Unknown,
@@ -98,7 +106,8 @@ pub enum DetailIs {
 impl AskWhat {
     /// One that only the terminal can answer.
     pub fn in_terminal(text: impl Into<String>) -> AskWhat {
-        AskWhat::InTerminal { text: text.into(), rows: Vec::new(), keys: Vec::new(), seen: 0 }
+        let text = text.into();
+        AskWhat::InTerminal { text, rows: Vec::new(), keys: Vec::new(), seen: 0, page: None }
     }
 }
 

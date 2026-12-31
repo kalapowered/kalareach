@@ -533,7 +533,7 @@ final class FakeWorld {
             throw Trouble.NoAnswer(text: "\(cards[c].machine.name) didn't answer. Try again.")
         }
         if case .key(let key, let seen) = answer {
-            guard case .inTerminal(let text, var rows, let keys, seen) = open.what else {
+            guard case .inTerminal(let text, var rows, let keys, seen, _) = open.what else {
                 throw Trouble.Refused(why: .other, text: "The screen changed. Look again.")
             }
             // The arrows move the mark to the other choice. Any other key answers.

@@ -338,7 +338,13 @@ impl TerminalCard {
                 None if !back_only && !says.is_empty() => says.clone(),
                 _ => rows,
             };
-            AskWhat::InTerminal { text: text.to_owned(), keys: keys.clone(), rows, seen }
+            AskWhat::InTerminal {
+                text: text.to_owned(),
+                keys: keys.clone(),
+                rows,
+                seen,
+                page: None,
+            }
         };
         let mut key = None;
         match &mut self.up {

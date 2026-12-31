@@ -46,8 +46,7 @@ fn fit(ask: &mut Ask) {
         }
         // Half of the choices, or of a screen, would be another question.
         what => {
-            let text = "This is too long for a phone. Answer it in Terminal.".to_owned();
-            *what = AskWhat::InTerminal { text, rows: Vec::new(), keys: Vec::new(), seen: 0 };
+            *what = AskWhat::in_terminal("This is too long for a phone. Answer it in Terminal.");
         }
     }
 }
