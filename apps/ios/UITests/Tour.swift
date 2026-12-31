@@ -335,6 +335,18 @@ class Screens: XCTestCase {
         shot("59-account-told-below")
     }
 
+    /// How high the buttons of the card stand, by their identifiers. Empty once it has gone.
+    private var buttons: [String: CGFloat] {
+        guard let page = try? app.snapshot() else { return [:] }
+        var heights: [String: CGFloat] = [:]
+        var left: [any XCUIElementSnapshot] = [page]
+        while let next = left.popLast() {
+            left += next.children
+            if next.elementType == .button { heights[next.identifier] = next.frame.midY }
+        }
+        return heights
+    }
+
     func testClaudeSession() {
         open("demo")
         notNow()
@@ -352,9 +364,9 @@ class Screens: XCTestCase {
         tap("allow")
         // While "Allowed" stands, it stands beside Deny. The card goes soon after.
         Thread.sleep(forTimeInterval: 0.3)
-        let (allow, deny) = (app.buttons["allow"].frame.midY, app.buttons["deny"].frame.midY)
-        // A button that went with its card has no place.
-        if allow.isFinite, deny.isFinite { XCTAssertEqual(allow, deny, accuracy: 1) }
+        // Both from one look: the card moves and goes between two.
+        let buttons = buttons
+        if let allow = buttons["allow"], let deny = buttons["deny"] { XCTAssertEqual(allow, deny, accuracy: 1) }
         shot("23-allowed")
         XCTAssertTrue(exists("stop"))
         shot("24-working")
