@@ -203,7 +203,7 @@ private fun TopBar(
     // With large text or on a narrow phone the two names of the switch leave the title no room for a
     // word: they get a line of their own.
     val large = LocalDensity.current.fontScale
-    val stacked = large >= 1.3f || LocalConfiguration.current.screenWidthDp < 88 + 272 * large
+    val stacked = LocalConfiguration.current.screenWidthDp < 88 + 272 * large
     val switch = @Composable { place: Modifier ->
         Segmented(
             listOf(stringResource(R.string.conversation), stringResource(R.string.terminal)),
