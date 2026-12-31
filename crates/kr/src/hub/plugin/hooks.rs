@@ -102,8 +102,12 @@ pub fn arrives(
     let Hook { id, event, about, reply, .. } = hook;
     let mut told = about.unwrap_or_else(|| before(module, &id, &event));
     // One that waits: dropping this lets the program go on without us. The others have their word
-    // back by it.
-    let reply = told.waits.then_some(reply);
+    // back by it, and only at the end, when the plugin has the hook: what the program does and writes
+    // from then on comes after it.
+    let (reply, _word) = match told.waits {
+        true => (Some(reply), None),
+        false => (None, Some(reply)),
+    };
     if told.pid == 0 {
         if let Some(front) = front {
             told.pid = front.process.pid;
