@@ -139,6 +139,15 @@ is_at() { # box version channel
     echo "  $1: $2, takes $3 versions"
 }
 
+# The tunnel stands a moment after ssh starts, and on a busy box many seconds after.
+# shellcheck disable=SC2029
+reaches_us() { ssh "$BUILD_HOST" "curl -sf -o /dev/null $downloads/install.sh"; }
+for _ in $(seq 60); do
+    ! reaches_us || break
+    sleep 1
+done
+reaches_us || fail "$BUILD_HOST can't reach the downloads on this computer"
+
 echo "== Before there is a stable version"
 offer $a
 for box in installed asked; do start $box; done
