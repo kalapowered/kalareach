@@ -1378,7 +1378,10 @@ class Screens: XCTestCase {
     /// A screen that moved to the session under it, and went back: that session is still followed.
     func testBackFromAMoveStaysFollowed() {
         openOverIt()
-        tap("session-title")
+        // Its page still glides in, and a tap on it would go nowhere.
+        let title = app.descendants(matching: .any).matching(identifier: "session-title").firstMatch
+        XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 5), "the title can't be tapped")
+        title.tap()
         app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Terminal · shop")).firstMatch.tap()
         Thread.sleep(forTimeInterval: 1)
         tap("back")
