@@ -267,8 +267,11 @@ fn files_of(made: Made) -> Vec<FileInfo> {
     files.into_iter().filter_map(info).collect()
 }
 
+/// The end of the year 9999. The clock of Windows ends sooner than a plugin can count.
+const LAST: u64 = 253_402_300_799_999;
+
 fn time(at: u64) -> SystemTime {
-    UNIX_EPOCH + Duration::from_millis(at)
+    UNIX_EPOCH + Duration::from_millis(at.min(LAST))
 }
 
 /// What a turn did, with the names of files in it found.
