@@ -47,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -135,6 +136,10 @@ fun ScreenPane(
     // Counts what the person did that moves the cursor, after which the view follows again.
     var acted by remember { mutableIntStateOf(0) }
     val typing = WindowInsets.isImeVisible
+    // Who writes in a card has the room of what stands below it.
+    val cards = model.cards(store.ref).filterNot { it.ask.what.isOnScreen }
+    var inField by remember(cards.firstOrNull()?.id) { mutableStateOf(false) }
+    val writes = inField && typing
     StaysClosed()
     // Only what the person does: a reply that comes later must not move the view from under them.
     var said by remember { mutableIntStateOf(store.sending.size) }
@@ -169,16 +174,16 @@ fun ScreenPane(
                 )
             }
             // A card taller than the room scrolls, so that the field below keeps its place.
-            val cards = model.cards(store.ref).filterNot { it.ask.what.isOnScreen }
             cards.firstOrNull()?.let {
                 // Questions scroll inside, above their button.
-                val room = if (it.ask.what is AskWhat.Question) Modifier.weight(4f, fill = false)
+                val room = if (it.ask.what is AskWhat.Question) Modifier
                 else Modifier.verticalScroll(key(it.id) { rememberScrollState() })
-                AskCard(model, it, cards.size, room.padding(bottom = Space.xs))
+                AskCard(model, it, cards.size, room.onFocusChanged { at -> inField = at.hasFocus }.padding(bottom = Space.xs))
             }
         }
         ProblemLine(model)
         Unsent(store)
+        if (writes) return@Column
         // While something is being typed on a low screen, the program's text needs the room.
         if (!cramped()) {
             // The arrows stand below it too, and with the keyboard up the program needs the room.

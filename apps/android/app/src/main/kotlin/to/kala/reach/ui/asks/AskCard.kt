@@ -68,6 +68,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -147,17 +148,20 @@ fun AskCard(model: AppModel, open: OpenAsk, waiting: Int, modifier: Modifier = M
             else -> stringResource(R.string.program_needs_you, open.ask.appName)
         }
         val menu = remember(what) { menuHeadline(what) }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-            Leaf()
-            // What an answer is for is never cut: it may name a server, a tool or a long path. The card scrolls.
-            Text(menu ?: line, Modifier.weight(1f), style = Type.secondaryStrong)
-            if (waiting > 1) Text(stringResource(R.string.one_of, waiting), style = Type.footnote, color = p.inkThird)
+        val head: @Composable () -> Unit = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+                Leaf()
+                // What an answer is for is never cut: it may name a server, a tool or a long path. The card scrolls.
+                Text(menu ?: line, Modifier.weight(1f), style = Type.secondaryStrong)
+                if (waiting > 1) Text(stringResource(R.string.one_of, waiting), style = Type.footnote, color = p.inkThird)
+            }
+            // A short question is the headline, in full: what is asked has to be there before it is answered.
+            (what as? AskWhat.Question)?.questions?.singleOrNull()?.text?.takeIf(::headline)?.let {
+                Text(it, Modifier.padding(top = Space.xxs), style = Type.bodyStrong)
+            }
         }
-        // A short question is the headline, in full: what is asked has to be there before it is answered.
-        (what as? AskWhat.Question)?.questions?.singleOrNull()?.text?.takeIf(::headline)?.let {
-            Text(it, Modifier.padding(top = Space.xxs), style = Type.bodyStrong)
-        }
-        AskBody(model, open, compact = true)
+        if (what !is AskWhat.Question) head()
+        AskBody(model, open, compact = true, head)
     }
 }
 
@@ -342,7 +346,11 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
         val keyboard = WindowInsets.ime
         val density = LocalDensity.current
         LaunchedEffect(tall) {
-            snapshotFlow { keyboard.getBottom(density) }.collectLatest { below.bringIntoView() }
+            snapshotFlow { keyboard.getBottom(density) }.collectLatest {
+                // Once the room is as small as the keyboard has made it.
+                withFrameNanos {}
+                below.bringIntoView()
+            }
         }
         OutlinedTextField(
             text, { work.say = it },
@@ -486,7 +494,7 @@ private fun ColumnScope.Questions(
     val scope = rememberCoroutineScope()
     Column(
         Modifier.weight(1f, fill = false)
-            .heightIn(max = if (compact) 280.dp else 520.dp)
+            .heightIn(max = if (compact) 340.dp else 520.dp)
             // The line that is being written is the last in view, and has to be clear.
             .fadeBottom(down.canScrollForward && !typing)
             .verticalScroll(down),

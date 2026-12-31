@@ -45,6 +45,11 @@ class QuestionsTest {
 
     private val app = ApplicationProvider.getApplicationContext<ReachApp>()
 
+    private val one = FakeData.four().let { four ->
+        val asked = four.what as AskWhat.Question
+        four.copy(what = asked.copy(questions = asked.questions.take(1).map { it.copy(free = true) }))
+    }
+
     /** Whether the keyboard is up. */
     private var keyboard = { false }
 
@@ -59,6 +64,26 @@ class QuestionsTest {
 
     @Test
     fun whoWritesOnTheCardOfTheSessionReachesTheButton() = withKeyboard { written("ask-card") }
+
+    /** There the room above the keyboard is no higher than a few lines. */
+    @Test
+    fun whoWritesOnTheCardOfAPhoneHeldSidewaysSeesTheField() = withKeyboard {
+        shown("ask-card", one) {
+            shell("wm user-rotation lock 1")
+            try {
+                val question = (one.what as AskWhat.Question).questions.single()
+                val field = inside("ask-card", hasTestTag("free-${question.id}"))
+                screen.waitUntilExactlyOneExists(field, 10_000)
+                finger(field)
+                screen.waitUntil("the keyboard didn't come up", 10_000) { keyboard() }
+                screen.onNode(field).performTextInput("mine")
+                until(field and hasText("mine"))
+                until(inside("ask-card", hasTestTag("send-answer") and hasText(app.getString(R.string.send_answer))))
+            } finally {
+                shell("wm user-rotation free")
+            }
+        }
+    }
 
     /** The bar gives its room to the card for as long as somebody writes there. */
     @Test
@@ -76,7 +101,6 @@ class QuestionsTest {
                 }
                 screen.waitUntilExactlyOneExists(file, 10_000)
                 val field = inside("ask-card", hasTestTag("free-${questions.first().id}"))
-                screen.onNode(field).performScrollTo()
                 finger(field)
                 screen.waitUntilDoesNotExist(bar, 10_000)
                 screen.onNode(field).performTextInput("mine")
@@ -193,9 +217,11 @@ class QuestionsTest {
         var at = place()
         screen.waitUntil("it never came to rest", 10_000) {
             SystemClock.sleep(500)
+            // And out of view.
+            if (!inView(what)) screen.onNode(what).performScrollTo()
             val before = at
             at = place()
-            at == before
+            at == before && inView(what)
         }
         shell("input tap ${at.x.toInt()} ${at.y.toInt()}")
     }

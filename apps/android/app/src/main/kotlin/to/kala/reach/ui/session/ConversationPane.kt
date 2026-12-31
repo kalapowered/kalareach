@@ -298,21 +298,25 @@ fun ConversationPane(
             // question of a screen starts at its top again. A moved cursor keeps the place.
             val asked = (cards.firstOrNull()?.ask?.what as? AskWhat.InTerminal)?.let { it.text to it.keys }
             val down = key(inCard, asked) { rememberScrollState() }
+            val end = rememberScrollState()
+            // Questions and a page scroll inside, above their buttons, and leave a message that failed its place.
+            val inside = cards.firstOrNull()?.ask?.let { it.page != null || it.what is AskWhat.Question } == true
             LaunchedEffect(past?.id, past?.failed) {
                 if (past == null) return@LaunchedEffect
                 // Once it is laid out, and there is an end to go to.
                 withFrameNanos {}
-                if (reduced) down.scrollTo(down.maxValue) else down.animateScrollTo(down.maxValue)
+                val to = if (inside) end else down
+                if (reduced) to.scrollTo(to.maxValue) else to.animateScrollTo(to.maxValue)
             }
-            // Questions and a page scroll inside, above their buttons, and leave a message that failed its place.
-            val inside = cards.firstOrNull()?.ask?.let { it.page != null || it.what is AskWhat.Question } == true
             Column((if (inside) Modifier else Modifier.verticalScroll(down)).onFocusChanged { inField = it.hasFocus }) {
                 cards.firstOrNull()?.let {
                     val room = if (inside) Modifier.weight(1f, fill = false) else Modifier
                     AskCard(model, it, waiting, room.padding(bottom = Space.xs))
                 }
                 past?.let {
-                    Column(if (inside) Modifier.heightIn(max = 160.dp).verticalScroll(down) else Modifier) { SendingView(store, it) }
+                    // On a phone held sideways the card needs the room: there its last lines, with why it failed.
+                    val most = if (cramped()) 64.dp else 160.dp
+                    Column(if (inside) Modifier.heightIn(max = most).verticalScroll(end) else Modifier) { SendingView(store, it) }
                 }
             }
         }
