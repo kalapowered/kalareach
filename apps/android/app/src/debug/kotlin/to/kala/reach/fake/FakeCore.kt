@@ -237,7 +237,7 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
      */
     private fun compare(device: String?, listener: JoinListener): Joining {
         val computer = account.devices.any { it.id == device && it.computer }
-        val name = account.devices.firstOrNull { it.id == device }?.name ?: "Riley’s iPad"
+        val name = account.devices.firstOrNull { it.id == device }?.name ?: "Riley's iPad"
         var stopped = false
         val three = listOf("408 113", "271 828", "930 562")
         val numbers = if (computer) three else three + listOf("117 394", "605 248", "852 076")
@@ -247,8 +247,8 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
         }
         if (device == null) later(3_200) {
             if (stopped) return@later
-            nowAccount(account.copy(letIn = "Riley’s iPad"))
-            listener.step(JoinStep.Done("Riley’s iPad"))
+            nowAccount(account.copy(letIn = "Riley's iPad"))
+            listener.step(JoinStep.Done("Riley's iPad"))
         }
         return object : Joining(NoHandle) {
             override fun notMe() = listener.step(JoinStep.Failed("Nothing was let in. If you didn't just sign in on another phone, somebody can read your email: change its password.", again = false))
@@ -499,7 +499,7 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
         delay(500)
         listener.step(PairStep.Connecting)
         delay(500)
-        if (code.startsWith("bad")) throw Trouble.BadCode("That code didn’t work. Check it and try again.")
+        if (code.startsWith("bad")) throw Trouble.BadCode("That code didn't work. Check it and try again.")
         listener.step(PairStep.Checking)
         delay(400)
         val base = FakeData.scenario("demo")[0]
@@ -533,8 +533,8 @@ class FakeCore(private val context: Context, private val scenario: String) : Cor
         delay(phonesTake)
         val day = 86_400L
         return listOf(
-            Phone("p1", "Riley’s Pixel", FakeData.ago(12 * day), FakeData.ago(5), true, true),
-            Phone("p2", "Riley’s iPad", FakeData.ago(3 * day), FakeData.ago(2 * 3600), false, false),
+            Phone("p1", "Riley's Pixel", FakeData.ago(12 * day), FakeData.ago(5), true, true),
+            Phone("p2", "Riley's iPad", FakeData.ago(3 * day), FakeData.ago(2 * 3600), false, false),
         )
     }
 

@@ -45,7 +45,7 @@ struct WebAppView: View {
         let floor: Int
     }
 
-    private static let noHttps = "This phone can’t open https pages on localhost."
+    private static let noHttps = "This phone can't open https pages on localhost."
 
     private var canGoBack: Bool { (front?.page.backForwardList.backList.count ?? 0) > floor || !trail.isEmpty }
 
@@ -136,7 +136,7 @@ struct WebAppView: View {
         switch notice {
         case .asks(let port): "This page asks for localhost:\(String(port)) as well. Tap to open it."
         case .taken(let port):
-            "Another app on this phone uses port \(String(port)), so part of this page can’t load. Close that app, then open this again."
+            "Another app on this phone uses port \(String(port)), so part of this page can't load. Close that app, then open this again."
         case .trouble(let words): words
         }
     }
@@ -298,7 +298,7 @@ struct WebAppView: View {
             } else {
                 // "Try again" opens another one, and this wait alone would keep the port open.
                 close()
-                failure = "The page didn’t finish loading."
+                failure = "The page didn't finish loading."
             }
         }
         // The core closed the door, and not this screen: something else on the phone has its port.

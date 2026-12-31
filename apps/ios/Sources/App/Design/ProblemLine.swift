@@ -12,7 +12,7 @@ struct ProblemLine: View {
     var body: some View {
         ZStack {
             // A failure comes first. A computer that keeps a tap waiting is said until that is over.
-            if let message = model.problem ?? model.slow.last.map({ "\($0) hasn’t answered yet." }) {
+            if let message = model.problem ?? model.slow.last.map({ "\($0) hasn't answered yet." }) {
                 Text(message)
                     .font(Type.noteStrong)
                     .foregroundStyle(.ink)

@@ -57,7 +57,7 @@ class PairTest {
 
     @Test
     fun aWrongCodeIsPutRightWhereItStands() = open {
-        val wrong = hasText("That code didn’t work", substring = true)
+        val wrong = hasText("That code didn't work", substring = true)
         it.onActivity { app.model(null).go(Go.Pair(scan = false)) }
         try {
             screen.waitUntilAtLeastOneExists(hasTestTag("code"), 10_000)

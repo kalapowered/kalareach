@@ -674,7 +674,7 @@ async fn stream(shared: &Shared, door: &Door, mut tcp: TcpStream) -> Option<TcpS
             request = Some(whole);
         }
         Visit::Unmeasured => {
-            reply(&mut tcp, "411 Length Required", "", "This upload can’t be sent from a phone.")
+            reply(&mut tcp, "411 Length Required", "", "This upload can't be sent from a phone.")
                 .await;
             return None;
         }

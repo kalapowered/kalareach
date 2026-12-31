@@ -86,7 +86,7 @@ class LeaveTest {
         Thread.sleep(2_000)
         assertTrue("the app is away and its message isn't gone", core.active)
         until(30_000) { said().isNotEmpty() }
-        assertEquals("Your message hasn’t been sent yet. Open the app to send it.", said().single().second)
+        assertEquals("Your message hasn't been sent yet. Open the app to send it.", said().single().second)
 
         assertFalse("the wait is over", core.active)
 

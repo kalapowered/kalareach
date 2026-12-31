@@ -220,12 +220,12 @@ object FakeData {
         "riley@example.com",
         listOf(
             AccountDevice(
-                "mini", "Riley’s Mac mini", computer = true, signedIn = true, here = false, newer = true,
+                "mini", "Riley's Mac mini", computer = true, signedIn = true, here = false, newer = true,
                 getsInto = emptyList(),
             ),
             AccountDevice(
-                "ipad", "Riley’s iPad", computer = false, signedIn = true, here = false, newer = false,
-                getsInto = listOf("Riley’s Mac mini"),
+                "ipad", "Riley's iPad", computer = false, signedIn = true, here = false, newer = false,
+                getsInto = listOf("Riley's Mac mini"),
             ),
         ),
         emptyList(),
@@ -238,7 +238,7 @@ object FakeData {
             "account" -> card
             // A phone that has just signed in asks to be let in.
             "new-phone" -> card.copy(
-                devices = card.devices + ipad.copy(id = "new", name = "Riley’s Pixel", newer = true, getsInto = emptyList()))
+                devices = card.devices + ipad.copy(id = "new", name = "Riley's Pixel", newer = true, getsInto = emptyList()))
             // Studio Mac took this phone off, and is still on the account.
             "took-off" -> card.copy(
                 devices = listOf(
@@ -248,7 +248,7 @@ object FakeData {
             )
             // Everything that the account page can have to say at once.
             "told" -> card.copy(
-                waiting = HowCut.entries.map { Waiting("Riley’s old phone", mini.name, it) },
+                waiting = HowCut.entries.map { Waiting("Riley's old phone", mini.name, it) },
                 warning = "This phone had already been signed out of riley@example.com, so others may still be " +
                     "signed in there. Change your email password, then sign in and delete the account.",
             )
