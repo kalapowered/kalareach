@@ -53,6 +53,8 @@ async fn stays_for(seconds: u64) {
     assert_eq!([ran("echo before"), ran("echo meanwhile"), ran("echo after")], [1, 0, 1]);
     assert_eq!(*shell.phone.failed.lock().unwrap(), 1, "the message is still there");
     assert!(!*shell.phone.ended.lock().unwrap());
+    // Sent again while the phone still shows a command, it keeps its old number and is refused.
+    shell.over("echo after").await;
     talk.retry(said, shell.now().front);
     assert_eq!(shell.done("echo meanwhile").await.output.trim(), "meanwhile");
 }
