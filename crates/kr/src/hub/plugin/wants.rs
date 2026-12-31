@@ -178,17 +178,17 @@ impl Follower {
     }
 
     fn reopens(&self, with: Option<Reopens>) {
-        let Some(with) = with else { return self.cx.nothing_to_open() };
+        let left = !self.is_there();
+        let Some(with) = with else { return self.cx.nothing_to_open(left) };
         let shell = self.reads();
         let word = |word: &String| match shells::plain(word) {
             true => Some(word.clone()),
             false => shell.quote(word),
         };
         let words: Option<Vec<String>> = with.args.iter().map(word).collect();
-        let Some(words) = words else { return self.cx.nothing_to_open() };
+        let Some(words) = words else { return self.cx.nothing_to_open(left) };
         let folder = Some(with.folder.as_str()).filter(|folder| !folder.is_empty());
-        let (app, words, left) = (&self.module().id, words.join(" "), !self.is_there());
-        self.cx.goes_on_in(folder, app, &with.name, &words, left);
+        self.cx.goes_on_in(folder, &self.module().id, &with.name, &words.join(" "), left);
         if left {
             self.cx.forget_left(&self.runtime);
         }

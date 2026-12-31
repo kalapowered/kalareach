@@ -29,6 +29,8 @@ static ROWS: AtomicBool = AtomicBool::new(false);
 
 /// It notes its conversation once the program has ended.
 static LATE: AtomicBool = AtomicBool::new(false);
+/// It says some time after that that there is nothing to open again.
+static NOTHING: AtomicBool = AtomicBool::new(false);
 
 async fn start(started: Started) {
     let Started { cx, mut events, start, saved, parcel } = started;
@@ -99,6 +101,11 @@ async fn start(started: Started) {
         cx.goes_on("Small", &["again"]);
         cx.put("noted", What::Wrote { text: "noted it late".to_owned(), writing: false });
     }
+    if NOTHING.load(Relaxed) {
+        sleep(Duration::from_secs(3)).await;
+        cx.nothing_to_open();
+        cx.put("noted", What::Wrote { text: "noted nothing late".to_owned(), writing: false });
+    }
 }
 
 /// Words for it wait until it has drawn something.
@@ -143,6 +150,14 @@ fn person(cx: &Cx, id: u64, wish: Wish, done: Done) {
         Wish::Say { text, .. } if text == "break" => panic!("as the test wants it"),
         Wish::Say { text, .. } if text == "note late" => {
             LATE.store(true, Relaxed);
+            done.send(Did::Done);
+        }
+        Wish::Say { text, .. } if text == "note nothing late" => {
+            NOTHING.store(true, Relaxed);
+            done.send(Did::Done);
+        }
+        Wish::Say { text, .. } if text == "note now" => {
+            cx.goes_on("Small", &["again"]);
             done.send(Did::Done);
         }
         Wish::Say { text, .. } if text == "eat" => {

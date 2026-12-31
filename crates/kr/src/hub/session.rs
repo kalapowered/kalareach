@@ -358,10 +358,11 @@ impl Cx {
     }
 
     /// The person has left the agent, or begun a conversation without a message, which can't be
-    /// opened again.
-    pub fn nothing_to_open(&self) {
+    /// opened again. `left`: as for [`Self::goes_on_in`].
+    pub fn nothing_to_open(&self, left: bool) {
         self.hub.update(&self.session, |live| {
-            live.agent.take_if(|agent| !agent.stopped);
+            // Another one is there by now.
+            live.agent.take_if(|agent| !agent.stopped && (agent.left || !left));
         });
     }
 

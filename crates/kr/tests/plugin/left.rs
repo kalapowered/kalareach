@@ -46,14 +46,40 @@ async fn a_conversation_that_is_noted_after_the_end_is_soon_forgotten() {
     shell.say("note late", Vec::new());
     shell.say("leave", Vec::new());
     shell.wrote("noted it late").await;
-    let noted = || {
-        let list = std::fs::read(machine.home.join(".kalareach/sessions.json")).unwrap();
-        let list: serde_json::Value = serde_json::from_slice(&list).unwrap();
-        list["sessions"].as_array().unwrap().iter().any(|one| one["agent"].is_object())
-    };
-    wait("it is kept", || noted().then_some(())).await;
+    wait("it is kept", || noted(&machine).then_some(())).await;
     tokio::time::sleep(Duration::from_secs(32)).await;
-    assert!(!noted());
+    assert!(!noted(&machine));
+}
+
+/// Whether a conversation would open again after a restart of the computer.
+fn noted(machine: &Machine) -> bool {
+    let list = std::fs::read(machine.home.join(".kalareach/sessions.json")).unwrap();
+    let list: serde_json::Value = serde_json::from_slice(&list).unwrap();
+    list["sessions"].as_array().unwrap().iter().any(|one| one["agent"].is_object())
+}
+
+/// What one that has ended says of its own conversation is no word about the next one's.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_that_has_left_takes_no_conversation_from_the_next() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    small(&machine.home);
+    machine.restart();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.start_program("./small").await;
+    shell.kind(SessionKind::Agent).await;
+    shell.say("note nothing late", Vec::new());
+    shell.say("leave", Vec::new());
+    shell.prompt().await;
+    shell.start_program("./small").await;
+    shell.kind(SessionKind::Agent).await;
+    shell.say("note now", Vec::new());
+    wait("it is kept", || noted(&machine).then_some(())).await;
+    assert_eq!(shell.wrote_count("noted nothing late"), 0);
+    shell.wrote("noted nothing late").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(noted(&machine));
 }
 
 /// A person sees how long something has worked or waited. Another main process changes nothing of it,
@@ -113,4 +139,29 @@ async fn a_turn_and_a_question_are_as_old_as_before_a_restart() {
     let yes = Answer::Allow { always: None };
     shell.core.answer(shell.machine.clone(), ask, yes).await.expect("answered");
     shell.wrote("ran it").await;
+}
+
+/// The list names what waits in a session for the person. What an agent asked before it left is not
+/// the next one's.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_agent_asks_nothing_that_the_one_before_did() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    small(&machine.home);
+    machine.restart();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.start_program("./small").await;
+    shell.kind(SessionKind::Agent).await;
+    let book = machine.home.join(".small/book.jsonl");
+    let line = "{\"id\":\"asks\",\"text\":\"It is ready.\\n\\nShall I push?\",\"by\":\"small\"}\n";
+    std::fs::write(&book, line).unwrap();
+    wait("its question", || (shell.now().detail == "Shall I push?").then_some(())).await;
+    shell.say("leave", Vec::new());
+    shell.prompt().await;
+    std::fs::remove_file(&book).unwrap();
+    shell.start_program("./small").await;
+    shell.kind(SessionKind::Agent).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(![shell.now().detail, shell.now().line].contains(&"Shall I push?".to_owned()));
 }
