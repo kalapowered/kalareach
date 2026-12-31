@@ -71,8 +71,11 @@ def running():
     # Windows lets a plain user ask about their own processes this way, and not through WMI.
     import psutil
 
-    rows = psutil.process_iter(["pid", "ppid", "cmdline"])
-    return [(row.info["pid"], row.info["ppid"], " ".join(row.info["cmdline"] or [])) for row in rows]
+    rows = [row.info for row in psutil.process_iter(["pid", "ppid", "cmdline", "create_time"])]
+    began = {row["pid"]: row["create_time"] for row in rows}
+    # The number of a parent that has ended can be another process's by now: that one is younger.
+    parent = lambda row: row["ppid"] if began.get(row["ppid"], row["create_time"]) <= row["create_time"] else 0
+    return [(row["pid"], parent(row), " ".join(row["cmdline"] or [])) for row in rows]
 
 
 class Desk:
