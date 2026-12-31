@@ -1101,7 +1101,8 @@ def pickers(r):
     # With a conversation to read again, Claude Code asks before it switches.
     r.say("Reply with the word HELLO.")
     r.finished()
-    have = r.wait("the model list", lambda: "claude/model" in r.commands() and r.commands(), 30)
+    # After `--continue` only the first answer says which model it is, and so which efforts it has.
+    have = r.wait("the effort", lambda: "claude/effort" in r.commands() and r.commands(), 30)
     for wanted in ("claude/new", "claude/mode", "claude/effort", "claude/compact",
                    "claude/review", "claude/init", "claude/cmd/magic", "claude/skill/notes"):
         check(wanted in have, f"{wanted} in {sorted(have)}")
