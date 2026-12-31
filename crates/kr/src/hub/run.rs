@@ -4,7 +4,14 @@
 //! it was, because what it knows about a session is kept by the session's holder.
 
 use super::{Hub, Staying, attach, list, lock, log, settings, start};
-use crate::{agents, link, paths, plugins, push, shell, system, update};
+use crate::link;
+use crate::paths;
+use crate::plugins;
+use crate::plugins::apps;
+use crate::push;
+use crate::start_files;
+use crate::system;
+use crate::update;
 use kr_wire::{Event, Machine, MachineSettings};
 use std::fs::File;
 use std::process::ExitCode;
@@ -164,7 +171,7 @@ async fn serve() -> anyhow::Result<bool> {
             None
         }
     };
-    tokio::spawn(agents::apps::follow(hub.clone()));
+    tokio::spawn(apps::follow(hub.clone()));
     tokio::spawn(push::run(hub.clone()));
     tokio::spawn(stay_awake(hub.clone()));
     // Setup has macOS ask about the folders once a phone is paired. Where that was for a `kr` in
@@ -192,7 +199,7 @@ async fn serve() -> anyhow::Result<bool> {
         }
         // Not passing the trial doesn't excuse the shells from loading what fits this version.
         None => {
-            if let Err(error) = shell::write_files() {
+            if let Err(error) = start_files::write_files() {
                 tracing::warn!("shell files: {error}");
             }
         }

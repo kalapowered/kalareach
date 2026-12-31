@@ -5,11 +5,14 @@
 
 use super::screen::pack;
 use super::{Follower, people};
-use crate::agents::terminal_card::Key;
 use crate::hold::{self, TypedIf};
+use crate::hub::call::no;
+use crate::hub::terminal_card::Key;
+use crate::hub::typing::{self, type_to};
 use crate::hub::within;
+use crate::plugins;
+use crate::system;
 use crate::term::key_bytes;
-use crate::{agents, plugins, system};
 use kr_engine::Asked;
 use kr_plugin_api::{Not, On, Only, Reads, Reply, Type, Typed};
 use kr_wire::{Got, Why};
@@ -66,15 +69,15 @@ pub async fn type_all(follower: Weak<Follower>, mut jobs: mpsc::UnboundedReceive
 pub async fn press(follower: &Follower, key: &str) -> Got {
     let app_cursor = follower.state().picture.now().app_cursor;
     match key_bytes(key, app_cursor) {
-        Some(bytes) => agents::type_to(&follower.cx, follower.program(), &bytes).await,
-        None => agents::no(Why::Unsupported, "This key doesn't work here."),
+        Some(bytes) => type_to(&follower.cx, follower.program(), &bytes).await,
+        None => no(Why::Unsupported, "This key doesn't work here."),
     }
 }
 
 /// Presses the program's own Stop, if it has one. It waits for no other typing.
 pub async fn stop(follower: &Follower) -> Got {
     match plugins::stop_key(Some(&follower.module().manifest)) {
-        None => agents::no(Why::NotNow, "It couldn't be stopped. Look in Terminal."),
+        None => no(Why::NotNow, "It couldn't be stopped. Look in Terminal."),
         Some(key) => press(follower, key).await,
     }
 }
@@ -84,7 +87,7 @@ fn as_words(what: &Type, bytes: &[u8], paste: bool) -> Vec<u8> {
     let text = String::from_utf8_lossy(bytes);
     // Its own Enter at the end is no line break of the words.
     let (text, enter) = text.strip_suffix('\r').map_or((&*text, false), |text| (text, true));
-    let mut typed = agents::typed(text, paste && !what.by_hand);
+    let mut typed = typing::typed(text, paste && !what.by_hand);
     if what.by_hand {
         // Ctrl+J: a line break that sends nothing.
         typed.iter_mut().filter(|byte| **byte == b'\r').for_each(|byte| *byte = b'\n');

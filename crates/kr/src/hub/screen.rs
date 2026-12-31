@@ -6,7 +6,9 @@
 pub mod text;
 mod way;
 
-use crate::agents::{self, NAME_THE_FILE, button, fill, pick, typed, unnamed};
+use crate::hub::buttons::{button, fill, numbered, pick};
+use crate::hub::call::{no, not_now};
+use crate::hub::typing::{NAME_THE_FILE, NOT_WRITTEN, type_in, typed, unnamed, with_files};
 use crate::hub::{Cx, Done};
 use crate::plugins::{self, Module, Plugin, module};
 use crate::shells::{Button, Shell, plain};
@@ -166,7 +168,7 @@ impl Screen {
     fn palette(&self) -> Vec<PaletteCommand> {
         let plugin = self.plugin();
         if self.hides_agent {
-            return agents::numbered(ways_out(None));
+            return numbered(ways_out(None));
         }
         let mut all: Vec<PaletteCommand> =
             plugin.iter().flat_map(|plugin| own(&plugin.id, &plugin.buttons)).collect();
@@ -176,34 +178,34 @@ impl Screen {
         if let Some(plugin) = &plugin {
             leave_first(plugin, &mut all);
         }
-        agents::numbered(all)
+        numbered(all)
     }
 
     pub async fn say(&mut self, cx: &Cx, text: &str, files: &[String], _when: When) -> Got {
         if self.hides_agent {
             let text = "Nothing was sent. An agent that another program runs shows only in \
                         Terminal: type it there.";
-            return agents::no(Why::NotNow, text);
+            return no(Why::NotNow, text);
         }
         let plugin = self.plugin();
         let agent = plugin.as_ref().is_some_and(|plugin| plugin.program.agent);
         if !agent && unnamed(text, files) {
-            return agents::no(Why::Unsupported, NAME_THE_FILE);
+            return no(Why::Unsupported, NAME_THE_FILE);
         }
         let Some(words) = self.words(text, files, agent) else {
-            return agents::no(Why::Other, agents::NOT_WRITTEN);
+            return no(Why::Other, NOT_WRITTEN);
         };
         // Where the terminal keeps typing until a line ends, nothing says before Enter whether the
         // words were read.
         let each_key = !cx.line_mode().await;
-        let got = agents::type_in(cx, &typed(&words, self.paste)).await;
+        let got = type_in(cx, &typed(&words, self.paste)).await;
         if got != Got::Done || plugin.is_some_and(|plugin| plugin.screen.text) {
             return got;
         }
         // Enter goes by itself a moment later, as from a person: some programs take one that
         // comes with the words for a line of a paste.
         sleep(BEFORE_ENTER).await;
-        let got = agents::type_in(cx, b"\r").await;
+        let got = type_in(cx, b"\r").await;
         // A word such as "q" can end the program by itself: it was read, and nobody is left to
         // take Enter.
         let ended = each_key && got != Got::Done && !system::alive(self.pid);
@@ -214,7 +216,7 @@ impl Screen {
     /// paths it is given, so it gets those that aren't named too.
     fn words(&self, text: &str, files: &[String], agent: bool) -> Option<String> {
         let login = Shell::login();
-        let mut words = agents::with_files(text, files, |path| login.quote(path))?;
+        let mut words = with_files(text, files, |path| login.quote(path))?;
         if agent {
             for path in files {
                 let quoted = login.quote(path)?;
@@ -238,7 +240,7 @@ impl Screen {
 
     async fn press(&mut self, cx: &Cx, command: &str, value: Option<&str>) -> Got {
         if self.hides_agent && !ways_out(None).iter().any(|way| way.id == command) {
-            return agents::not_now();
+            return not_now();
         }
         let value = value.unwrap_or_default();
         let plugin = self.plugin();
@@ -249,7 +251,7 @@ impl Screen {
         };
         match parts {
             Some(parts) => type_parts(cx, &parts).await,
-            None => agents::not_now(),
+            None => not_now(),
         }
     }
 
@@ -264,7 +266,7 @@ impl Screen {
     pub async fn move_cursor(&mut self, cx: &Cx, view: &View, to: Spot) -> Got {
         self.way = None;
         if self.hides_agent {
-            return agents::not_now();
+            return not_now();
         }
         // A pager's page has no cursor: a tap that hits no address does nothing.
         if plugins::is_pager(&self.program) {
@@ -272,7 +274,7 @@ impl Screen {
         }
         if let Some(plugin) = self.plugin() {
             if !plugin.screen.cursor {
-                return agents::no(Why::NotNow, "This program has no cursor to move.");
+                return no(Why::NotNow, "This program has no cursor to move.");
             }
             let no_tap = &plugin.screen.no_tap;
             if !no_tap.is_empty()
@@ -280,7 +282,7 @@ impl Screen {
                 && no_tap.iter().any(|name| file.ends_with(name))
             {
                 let why = "A tap can't move the cursor in this program. Use the arrow keys.";
-                return agents::no(Why::NotNow, why);
+                return no(Why::NotNow, why);
             }
         }
         if self.edits(view) && (view.mouse() || view.cursor_shown()) {
@@ -288,18 +290,18 @@ impl Screen {
         }
         if !view.cursor_shown() {
             // Arrows would do something else there, such as go to the next pane.
-            return agents::no(Why::NotNow, "This program has no cursor to move.");
+            return no(Why::NotNow, "This program has no cursor to move.");
         }
         let (row, from) = view.cursor();
         if to.row != u32::from(row) {
-            return agents::no(Why::NotNow, "Only the line with the cursor can be changed.");
+            return no(Why::NotNow, "Only the line with the cursor can be changed.");
         }
         let arrow =
             |key, times| key_bytes(key, view.app_cursor()).unwrap_or_default().repeat(times);
         let column = u16::try_from(to.col).unwrap_or(u16::MAX);
         let mut bytes = arrow("left", view.chars(row, column, from));
         bytes.extend(arrow("right", view.chars(row, from, column)));
-        agents::type_in(cx, &bytes).await
+        type_in(cx, &bytes).await
     }
 
     /// An editor shows its file, and arrow keys move the cursor in it.
@@ -315,7 +317,7 @@ impl Screen {
         // Editors talk on the last row, and while the cursor is there, arrows bring back what was
         // typed there before.
         if row >= last || cursor.is_some_and(|at| at.0 == last) {
-            return agents::no(Why::NotNow, "The cursor can't go there now.");
+            return no(Why::NotNow, "The cursor can't go there now.");
         }
         let to = view.place(row, u16::try_from(to.col).unwrap_or(u16::MAX));
         if cursor == Some(to) {
@@ -325,7 +327,7 @@ impl Screen {
         if view.mouse() {
             let (row, column) = (to.0 + 1, to.1 + 1);
             let click = format!("\x1b[<0;{column};{row}M\x1b[<0;{column};{row}m");
-            return agents::type_in(cx, click.as_bytes()).await;
+            return type_in(cx, click.as_bytes()).await;
         }
         self.way = Some((Way::new(view, to), cx.desk().typed));
         self.step(cx, view).await
@@ -338,7 +340,7 @@ impl Screen {
         let next = if same { way.next(view) } else { Next::End };
         let got = match next {
             Next::Look => Got::Done,
-            Next::Keys(keys) => agents::type_in(cx, &keys).await,
+            Next::Keys(keys) => type_in(cx, &keys).await,
             Next::End => {
                 self.way = None;
                 return Got::Done;
@@ -391,11 +393,11 @@ impl Screen {
         } else {
             key(if back { "up" } else { "down" }).repeat(count)
         };
-        agents::type_in(cx, &bytes).await
+        type_in(cx, &bytes).await
     }
 
     pub async fn full_output(&mut self, _cx: &Cx, _item: &str) -> Got {
-        agents::not_now()
+        not_now()
     }
 }
 
@@ -444,14 +446,14 @@ fn leave_first(plugin: &Plugin, all: &mut [PaletteCommand]) {
 /// bring an old message back into its box.
 async fn wheel(cx: &Cx, view: &View, rows: i32) -> Got {
     if !view.full_screen() || !view.mouse() {
-        return agents::not_now();
+        return not_now();
     }
     let size = view.dimensions();
     let button = if rows < 0 { 64 } else { 65 };
     let step = format!("\x1b[<{button};{};{}M", size.cols / 2 + 1, size.rows / 2 + 1);
     // One is about three rows.
     let count = rows.unsigned_abs().min(200).div_ceil(3) as usize;
-    agents::type_in(cx, step.repeat(count).as_bytes()).await
+    type_in(cx, step.repeat(count).as_bytes()).await
 }
 
 /// The buttons for any program that is shown as its screen. One that no key stops has no Stop.
@@ -489,7 +491,7 @@ pub async fn type_parts(cx: &Cx, parts: &[Vec<u8>]) -> Got {
         if number > 0 {
             sleep(PAUSE).await;
         }
-        let got = agents::type_in(cx, part).await;
+        let got = type_in(cx, part).await;
         if got != Got::Done {
             return got;
         }

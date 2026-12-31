@@ -5,8 +5,8 @@
 //! what runs in it has the app's environment and `kr`'s permissions.
 
 use super::environment;
-use crate::agents::apps;
 use crate::paths;
+use crate::plugins::apps;
 #[cfg(windows)]
 use crate::shells::Shell;
 use anyhow::bail;

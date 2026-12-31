@@ -3,9 +3,9 @@
 //! The last thing that setup says: what to type next. The window that ran the install was open
 //! before the lines in its shell's start file were there, so it needs a line typed to join.
 
-use crate::agents::apps;
-use crate::shell::{Start, typed};
+use crate::plugins::apps;
 use crate::shells::{Marks, Shell};
+use crate::start_files::{Start, typed};
 use crate::{paths, plugins, window};
 
 /// The shell that the person is in.

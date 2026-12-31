@@ -8,7 +8,7 @@ use super::traces;
 use crate::hub::client::Main;
 use crate::hub::{FromMain, ToMain};
 use crate::paths::{self, reason, shown};
-use crate::shell;
+use crate::start_files;
 use crate::update::versions;
 use crate::{hub, link, plugins};
 use kr_wire::Got;
@@ -161,7 +161,7 @@ fn remove_each() -> bool {
             clean = false;
         }
     }
-    let (left, silent) = shell::remove();
+    let (left, silent) = start_files::remove();
     for (file, why) in &left {
         println!("Couldn't take KalaReach's lines out of {}: {}.", shown(file), reason(why));
     }

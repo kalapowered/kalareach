@@ -7,9 +7,10 @@
 use super::front::in_another_terminal;
 use super::typing::Job;
 use super::{Follower, process, talk};
-use crate::agents::{self, made};
 use crate::hub::Mail;
+use crate::hub::made;
 use crate::hub::session::now;
+use crate::hub::web_apps::links;
 use crate::shells::{self, Shell};
 use crate::system;
 use kr_engine::Asked;
@@ -132,7 +133,7 @@ pub fn want(follower: &Arc<Follower>, asked: Asked, want: Want, tail: Vec<u8>) {
             let bare = text.strip_prefix("http://localhost:").and_then(|port| port.parse().ok());
             match bare {
                 Some(port) => cx.web_app(port, None),
-                None => agents::look_for_web_apps(cx, &text),
+                None => links::look(cx, &text),
             }
             asked.done();
         }

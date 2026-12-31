@@ -5,7 +5,9 @@
 //! one, and the person who waits.
 
 use super::{Follower, lock};
-use crate::{agents, shells, system};
+use crate::hub::call::no;
+use crate::shells;
+use crate::system;
 use kr_engine::Asked;
 use kr_plugin_api::{self as api, AtPrompt, Error};
 use kr_wire::Why;
@@ -50,7 +52,7 @@ impl Drop for Parcel {
         drop(state);
         if was_left && gone {
             let why = format!("{} didn't start again.", self.from.module().name());
-            self.from.answer(self.person, agents::no(Why::NotNow, &why));
+            self.from.answer(self.person, no(Why::NotNow, &why));
         }
     }
 }

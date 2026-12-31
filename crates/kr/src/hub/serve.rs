@@ -6,7 +6,7 @@ use super::listen::{Listener, Stream};
 use super::proto::{FromMain, ToMain};
 use super::session::{Hook, HookReply, Mail};
 use super::{Hub, Times, Who, attach};
-use crate::agents::no;
+use crate::hub::call::no;
 use crate::link::{Link, PairNews};
 use kr_net::AccountError;
 use kr_wire::{Got, Why};

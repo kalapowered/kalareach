@@ -2,7 +2,7 @@
 
 //! The program that one of our shims stands in front of.
 
-use crate::agents::apps::usual_folders;
+use crate::plugins::apps::usual_folders;
 use std::path::{Path, PathBuf};
 
 /// The first `name` that isn't ours, on `PATH` or else where installers put programs.

@@ -3,8 +3,8 @@
 //! What is asked of Windows about processes, folders, the person and the machine.
 
 use super::{Program, names};
-use crate::agents::apps;
 use crate::paths;
+use crate::plugins::apps;
 use crate::shells::Shell;
 use kr_hold::windows::{console, pipe, sys};
 use std::ffi::{OsStr, OsString, c_void};

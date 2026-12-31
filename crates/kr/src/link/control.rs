@@ -10,6 +10,7 @@ use super::Link;
 use super::phones::Caller;
 use super::stream::failure;
 use crate::hub::{Looking, Now, Times, Who, size, split_asks, split_buttons};
+use crate::plugins::apps;
 use kr_net::iroh::endpoint::{Connection, SendStream};
 use kr_net::{Frames, send};
 use kr_wire::{Call, Event, Got, Hello, Item, Removal, Request, What, Why, closed};
@@ -58,7 +59,7 @@ pub async fn run(
     }
     link.inner.phones.greet(&caller, &hello);
     // What is installed is looked at again while a phone is there to see it.
-    crate::agents::apps::look_again();
+    apps::look_again();
     let _ = to.set_priority(2);
     let (out, queue) = mpsc::channel(64);
     let (now, changes) = link.inner.hub.watch();

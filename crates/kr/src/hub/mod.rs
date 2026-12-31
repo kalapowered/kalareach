@@ -10,8 +10,10 @@
 mod asks;
 mod attach;
 mod bounds;
-mod call;
+pub mod buttons;
+pub mod call;
 pub mod client;
+mod front;
 mod guard;
 mod list;
 #[cfg_attr(unix, path = "listen_unix.rs")]
@@ -19,17 +21,22 @@ mod list;
 mod listen;
 mod lock;
 pub mod log;
+mod made;
 mod password;
 mod plugin;
 mod proto;
 mod ran;
 mod run;
+mod screen;
 mod serve;
 mod session;
 mod settings;
+mod shell;
 mod start;
 mod stash;
 mod talk;
+mod terminal_card;
+mod typing;
 mod waits;
 mod watch;
 mod web_apps;
@@ -43,10 +50,11 @@ pub use run::main;
 pub use session::{Cx, Done, Mail, now, within};
 pub use talk::{Owner, Queued};
 
-use crate::agents::aliases::{self, Alias};
 use crate::hold::{Client, Desk};
 use crate::link::Link;
 use crate::plugins;
+use crate::plugins::apps;
+use crate::shells::aliases::{self, Alias};
 use crate::system;
 use kr_hold::holder::stops;
 use kr_wire::{
@@ -522,7 +530,7 @@ impl Hub {
 
     /// A phone shows this session now, so it stays and needs no push about it.
     pub fn looking(self: &Arc<Self>, session: &str, phone: &str) -> Looking {
-        crate::agents::apps::look_again();
+        apps::look_again();
         self.update(session, |live| {
             live.lookers.push(phone.to_owned());
             live.hidden = false;

@@ -7,8 +7,8 @@ use super::linux as os;
 #[cfg(target_os = "macos")]
 use super::mac as os;
 use super::{Program, names};
-use crate::agents::apps;
 use crate::plugins;
+use crate::plugins::apps;
 use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};

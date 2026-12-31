@@ -78,7 +78,7 @@ fn watch() {
 pub fn healthy(answers: fn() -> bool) {
     HEALTHY.store(true, Ordering::SeqCst);
     // What the shells load matches the version that runs, also after going back.
-    if let Err(error) = crate::shell::write_files() {
+    if let Err(error) = crate::start_files::write_files() {
         tracing::warn!("shell files: {error}");
     }
     std::thread::spawn(move || {
@@ -93,7 +93,7 @@ pub fn healthy(answers: fn() -> bool) {
         let Ok(Some(lock)) = versions::wait_for_updates(Duration::from_secs(20 * 60)) else {
             return;
         };
-        for left in crate::shell::refresh() {
+        for left in crate::start_files::refresh() {
             tracing::warn!("start files: {left}");
         }
         // With the lock nobody is switching, so a trial of another version is one that never took

@@ -34,9 +34,9 @@ pub use hooks::arrives;
 pub use prompt::{Parcel, Reopen};
 
 use super::{Cx, stash};
-use crate::agents::terminal_card::{Keys, Known};
 use crate::change;
 use crate::hold;
+use crate::hub::terminal_card::{Keys, Known};
 use crate::plugins::{Module, module};
 use crate::system;
 use kr_engine::{Instance, Readable, Settings};

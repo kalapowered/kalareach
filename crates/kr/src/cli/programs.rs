@@ -9,10 +9,10 @@
 //! release/plugins.sh.
 
 use super::out::{self, Tone, clean, paint};
-use crate::agents::apps;
+use crate::plugins::apps;
 use crate::plugins::{self, Plugin, module};
 use crate::setup::list as list_of;
-use crate::shell::{self, Stage};
+use crate::start_files::{self, Stage};
 use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::path::Path;
@@ -71,7 +71,7 @@ fn found(all: &[&Plugin]) -> Found {
         let ids = if is_here { &mut found.on } else { &mut found.missing };
         ids.insert(plugin.id.clone());
     }
-    for (shell, stage) in shell::stages() {
+    for (shell, stage) in start_files::stages() {
         match stage {
             Stage::Joins => drop(found.on.insert(shell.id().to_owned())),
             Stage::Missing => drop(found.missing.insert(shell.id().to_owned())),

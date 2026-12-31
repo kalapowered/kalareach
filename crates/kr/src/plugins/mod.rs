@@ -13,6 +13,7 @@
 //! - `list.rs`: the signed list.
 //! - `module.rs`: the code of those that have some.
 
+pub mod apps;
 mod args;
 mod file;
 pub mod files;

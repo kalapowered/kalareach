@@ -4,6 +4,7 @@
 
 use crate::hold;
 use crate::hub::Cx;
+use crate::hub::call::no;
 use kr_wire::{Got, Why};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -101,8 +102,8 @@ pub fn with_files(
 pub async fn type_to(cx: &Cx, program: hold::Program, bytes: &[u8]) -> Got {
     match cx.type_to(program, bytes).await {
         Ok(true) => Got::Done,
-        Ok(false) => super::no(Why::NotNow, "The program didn't take it, so nothing was typed."),
-        Err(_) => super::no(Why::Gone, "This session has ended."),
+        Ok(false) => no(Why::NotNow, "The program didn't take it, so nothing was typed."),
+        Err(_) => no(Why::Gone, "This session has ended."),
     }
 }
 
@@ -110,12 +111,12 @@ pub async fn type_in(cx: &Cx, bytes: &[u8]) -> Got {
     match cx.type_in(bytes).await {
         Ok(true) => Got::Done,
         Ok(false) => unread(),
-        Err(_) => super::no(Why::Gone, "This session has ended."),
+        Err(_) => no(Why::Gone, "This session has ended."),
     }
 }
 
 pub fn unread() -> Got {
-    super::no(Why::NotNow, "The program didn't read all of that. Look before you try again.")
+    no(Why::NotNow, "The program didn't read all of that. Look before you try again.")
 }
 
 #[cfg(test)]

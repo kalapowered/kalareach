@@ -5,6 +5,7 @@
 //! are pure, words in and words out, and none is asked for between a check of the terminal and the
 //! keys that follow it. Where one fails, nothing is typed.
 
+pub mod aliases;
 #[cfg(windows)]
 mod place;
 

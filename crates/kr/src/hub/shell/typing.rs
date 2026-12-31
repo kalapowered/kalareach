@@ -6,8 +6,9 @@
 
 use super::waiting::{SHELL_LINES, keep, keep_from, keep_rest};
 use super::{Shell, Unrun, run};
-use crate::agents;
 use crate::hold::{Closed, Desk, TypedIf};
+use crate::hub::call::no;
+use crate::hub::typing::{self, NOT_WRITTEN, type_in, unread, with_files};
 use crate::hub::{Cx, Done};
 use crate::term::View;
 use crate::{plugins, shells};
@@ -71,7 +72,7 @@ impl Shell {
         // Asked for first, so that nothing half-typed is put aside for a line that can't be typed.
         let reads = self.reads();
         if written_out(&line, &reads).and_then(|text| reads.open(&text)).is_none() {
-            return give_back(cx, line, agents::no(Why::Other, agents::NOT_WRITTEN));
+            return give_back(cx, line, no(Why::Other, NOT_WRITTEN));
         }
         if let Some(asking) = &mut self.asking {
             asking.behind.push(line);
@@ -82,7 +83,7 @@ impl Shell {
             return self.type_line(cx, line, b"", None).await;
         }
         if self.goes_on {
-            return give_back(cx, line, agents::no(Why::NotNow, IN_THE_WAY));
+            return give_back(cx, line, no(Why::NotNow, IN_THE_WAY));
         }
         let key = reads.aside_keys();
         // A program that the shell runs to pick something has no such key. And a shell that an
@@ -91,7 +92,7 @@ impl Shell {
             return self.type_line(cx, line, &key, None).await;
         }
         let (since, before) = (Instant::now(), cx.desk());
-        let refused = Some(agents::type_in(cx, &key).await).filter(|got| *got != Got::Done);
+        let refused = Some(type_in(cx, &key).await).filter(|got| *got != Got::Done);
         let (cx, behind) = (cx.clone(), Vec::new());
         let (twice, paste) = (false, self.paste);
         self.asking = Some(Asking { cx, line, behind, since, twice, before, paste, said: refused });
@@ -107,7 +108,7 @@ impl Shell {
     /// Something came in between, so what is about to be typed isn't.
     pub(super) fn not_typed(&mut self, why: &'static str) {
         if let Some(asking) = &mut self.asking {
-            asking.said = Some(agents::no(Why::NotNow, why));
+            asking.said = Some(no(Why::NotNow, why));
         }
     }
 
@@ -155,7 +156,7 @@ impl Shell {
         let (key, patience) = (self.reads().aside_keys(), self.patience());
         let Some(asking) = &mut self.asking else { return };
         let said = match asking.said.take() {
-            _ if asking.cx.is_late() => agents::no(Why::NotNow, LATE),
+            _ if asking.cx.is_late() => no(Why::NotNow, LATE),
             Some(said) => said,
             None if asking.since.elapsed() < patience => return,
             // Its keys are somebody else's now. That nothing stands there is what counts.
@@ -165,7 +166,7 @@ impl Shell {
                 let _ = asking.cx.type_in(&key).await;
                 return;
             }
-            None => agents::no(Why::NotNow, IN_THE_WAY),
+            None => no(Why::NotNow, IN_THE_WAY),
         };
         let Some(Asking { cx, line, behind, before, paste, .. }) = self.asking.take() else {
             return;
@@ -211,7 +212,7 @@ impl Shell {
         let typed = format!("{before}{}\n", line.text);
         let more = if at_prompt { reads.open(&typed) } else { Some(false) };
         let Some(more) = more.filter(|_| can_be) else {
-            return give_back(cx, line, agents::no(Why::Other, agents::NOT_WRITTEN));
+            return give_back(cx, line, no(Why::Other, NOT_WRITTEN));
         };
         if self.run.is_some() {
             // A program reads by itself since the Stop, and this mustn't be thrown away.
@@ -228,7 +229,7 @@ impl Shell {
             (self.ready, self.waiting.prompted) = (false, None);
         }
         let mut bytes = keys.to_vec();
-        bytes.extend(agents::typed(&line.text, self.paste));
+        bytes.extend(typing::typed(&line.text, self.paste));
         bytes.push(b'\r');
         if let (Of::Row(id), Some(message)) = (&line.of, &message) {
             // Sent from here on, so it is never typed twice.
@@ -237,15 +238,13 @@ impl Shell {
             self.must_save();
         }
         let got = match alone {
-            None => agents::type_in(cx, &bytes).await,
+            None => type_in(cx, &bytes).await,
             Some(since) => match cx.type_alone(&since, None, &bytes).await {
                 Ok(TypedIf::Done) => Got::Done,
-                Ok(TypedIf::Refused { failed }) if failed == "late" => {
-                    agents::no(Why::NotNow, LATE)
-                }
-                Ok(TypedIf::Refused { .. }) => agents::no(Why::NotNow, TYPED),
-                Ok(_) => agents::unread(),
-                Err(Closed) => agents::no(Why::Gone, "This session has ended."),
+                Ok(TypedIf::Refused { failed }) if failed == "late" => no(Why::NotNow, LATE),
+                Ok(TypedIf::Refused { .. }) => no(Why::NotNow, TYPED),
+                Ok(_) => unread(),
+                Err(Closed) => no(Why::Gone, "This session has ended."),
             },
         };
         if starts && got != Got::Done {
@@ -270,7 +269,7 @@ impl Shell {
 
 /// A line with the paths of its files in it. None if this shell's plugin can't write one.
 fn written_out(line: &Typing, reads: &shells::Shell) -> Option<String> {
-    agents::with_files(&line.text, &line.files, |file| reads.quote(file))
+    with_files(&line.text, &line.files, |file| reads.quote(file))
 }
 
 /// Says why a line wasn't typed.
@@ -279,7 +278,7 @@ pub(super) fn give_back(cx: &Cx, line: Typing, why: Got) {
         Of::Phone(done) => answer(cx, done, why),
         // The second line of a message before it, in a shell that takes no paste as one: so this one
         // goes on waiting for the prompt after that. What the desk starts holds it by itself.
-        Of::Row(_) if why == agents::no(Why::NotNow, STARTED) => {}
+        Of::Row(_) if why == no(Why::NotNow, STARTED) => {}
         Of::Row(id) => match why {
             Got::No { failure } => keep_from(cx, &id, &failure.text),
             _ => keep_rest(cx, &id),

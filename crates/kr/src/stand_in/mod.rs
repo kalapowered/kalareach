@@ -80,6 +80,30 @@ impl<W: Into<String>> From<W> for Plainly {
 /// Which process group's stand-in started this process.
 const STANDS: &str = "KR_STANDS_IN";
 
+type Launch = Box<dyn Fn(Vec<OsString>) -> ExitCode>;
+
+/// What runs the program that this process was started as, and the words for it.
+pub fn to_run() -> Option<(Launch, Vec<OsString>)> {
+    let (name, args) = asked()?;
+    let known = crate::plugins::for_command(&name);
+    // While KalaReach is off, nothing is hidden: another program that reaches the phone is then the
+    // only one that does.
+    if let Some(plugin) = &known
+        && !crate::system::switched_off()
+    {
+        crate::plugins::files::hide(&plugin.session);
+    }
+    let run: Launch = match plugin::of(&name) {
+        Some(module) => Box::new(move |args| plugin::launch(&module, args)),
+        // Only its variables were to change, or no plugin has this shim any more.
+        None => {
+            let packages = known.map(|plugin| plugin.program.packages.clone()).unwrap_or_default();
+            Box::new(move |args| plainly(&name, &packages, &args))
+        }
+    };
+    Some((run, args))
+}
+
 /// Which of the commands that `kr` stands in front of this process was started as, through our shim
 /// or as `kr <name>`, and the words after it. A shim whose plugin is gone stays, because an open shell
 /// may remember where it is, and its words are never `kr`'s own.

@@ -2,7 +2,7 @@
 
 //! One command and its output, as the item in the conversation that it becomes.
 
-use super::links;
+use crate::hub::web_apps::links;
 use crate::hub::{Cx, now};
 use crate::term::{Place, Settler};
 use kr_wire::{RunState, What};

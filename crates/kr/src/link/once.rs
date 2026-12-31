@@ -6,6 +6,7 @@
 //!
 //! The file gets one line when a request starts, and one with its reply.
 
+use crate::hub::call::no;
 use crate::hub::now;
 use crate::system;
 use kr_wire::{Got, Why};
@@ -175,11 +176,11 @@ impl Once {
 }
 
 pub fn too_late() -> Got {
-    crate::agents::no(Why::NotNow, "That got here too late, so nothing was done.")
+    no(Why::NotNow, "That got here too late, so nothing was done.")
 }
 
 fn unsure() -> Got {
-    crate::agents::no(Why::Unsure, "That may not have gone through. Look before you try again.")
+    no(Why::Unsure, "That may not have gone through. Look before you try again.")
 }
 
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {

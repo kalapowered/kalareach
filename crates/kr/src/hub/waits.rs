@@ -3,9 +3,9 @@
 //! Whether the program in front waits for an answer, and the card that a phone gets for it: the
 //! question, the screen, and what to press.
 
-use crate::agents::UNRUN;
-use crate::agents::terminal_card::{self, Keys, Offer, TerminalCard};
 use crate::hub::Cx;
+use crate::hub::shell::UNRUN;
+use crate::hub::terminal_card::{self, Keys, Offer, TerminalCard};
 use crate::plugins;
 use crate::shells::Shell;
 use crate::system;

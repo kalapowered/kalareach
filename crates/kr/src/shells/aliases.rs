@@ -3,7 +3,7 @@
 //! The person's own shortcuts: the aliases that their shell knows, how often their history says
 //! they use each, and the buttons for them.
 
-use crate::agents::button;
+use crate::hub::buttons::button;
 use crate::plugins::{self, command_name, module};
 use crate::shells::Shell;
 use crate::{paths, system};

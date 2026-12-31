@@ -5,9 +5,11 @@
 //! done as for any program on the screen.
 
 use super::{Follower, lock, process, talk, typing};
-use crate::agents::screen::{text, ways_out};
-use crate::agents::{self, Screen, terminal_card::Keys};
 use crate::hold;
+use crate::hub::buttons::numbered;
+use crate::hub::call::{no, not_now};
+use crate::hub::screen::{Screen, text, ways_out};
+use crate::hub::terminal_card::Keys;
 use crate::hub::{Cx, Done, Mail};
 use crate::plugins::{self, Module};
 use crate::system::{self, Program};
@@ -185,7 +187,7 @@ impl InFront {
             cx.commands(Vec::new());
         }
         if plain && self.follower.module().is_agent() {
-            cx.commands(agents::numbered(ways_out(Some(&self.follower.module().manifest))));
+            cx.commands(numbered(ways_out(Some(&self.follower.module().manifest))));
         }
     }
 
@@ -257,7 +259,7 @@ impl InFront {
     pub fn not_followed(&self) -> Got {
         let module = self.follower.module();
         let name = module.name();
-        agents::no(
+        no(
             Why::NotNow,
             &format!("Nothing was sent. This {name} shows only in Terminal: type it there."),
         )
@@ -337,7 +339,7 @@ impl InFront {
                         .iter()
                         .any(|way| way.id == button) =>
             {
-                agents::not_now()
+                not_now()
             }
             Wish::Run { button, value } => {
                 return self.plain.run(cx, &own(&button), value.as_deref(), done).await;
@@ -357,7 +359,7 @@ impl InFront {
                 self.plain.move_cursor(cx, view, to).await
             }
             Wish::Scroll { rows } => self.plain.scroll(cx, view, rows.into()).await,
-            _ => agents::not_now(),
+            _ => not_now(),
         };
         // Whoever asked may be gone, and that is fine.
         let _ = done.send(got);

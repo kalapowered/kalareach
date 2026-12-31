@@ -4,12 +4,12 @@
 //! that a phone pairs with.
 
 use super::{interrupt, next, traces, uninstall};
-use crate::agents::apps;
 use crate::hub;
 use crate::paths::{self, reason, shown};
 use crate::plugins;
-use crate::shell;
+use crate::plugins::apps;
 use crate::shells::Shell;
+use crate::start_files;
 use crate::update::{self, VERSION, manifest, state, versions};
 use anyhow::Context;
 use std::io::IsTerminal;
@@ -180,7 +180,7 @@ fn place(test: bool, chosen: bool) -> anyhow::Result<String> {
 
 /// Has every new terminal join, in each shell that the person has. Returns the shells that have
 /// the lines now.
-fn add_lines() -> Vec<shell::Start> {
+fn add_lines() -> Vec<start_files::Start> {
     #[cfg(windows)]
     match super::windows::add_to_path() {
         Ok(added) => {
@@ -191,10 +191,10 @@ fn add_lines() -> Vec<shell::Start> {
         Err(error) => println!("Couldn't add kr to your PATH: {error}"),
     }
     // Also the one that the person is in, however little they have set it up.
-    let (mut wanted, silent) = shell::wanted(next::current().shell.as_ref());
+    let (mut wanted, silent) = start_files::wanted(next::current().shell.as_ref());
     for name in silent {
         let why = format!("KalaReach couldn't tell which start files {name} has");
-        println!("{}", shell::without(&Shell::reading(&name), &why));
+        println!("{}", start_files::without(&Shell::reading(&name), &why));
     }
     wanted.retain(|start| match start.add() {
         Ok(()) => true,

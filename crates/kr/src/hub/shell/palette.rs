@@ -2,11 +2,12 @@
 
 //! The buttons at a shell prompt, and while a command runs.
 
-use crate::agents::aliases::{self, Alias};
-use crate::agents::screen;
-use crate::agents::{self, apps, button, choice, fill, pick};
+use crate::hub::buttons::{button, choice, fill, numbered, pick};
+use crate::hub::screen;
 use crate::plugins;
+use crate::plugins::apps;
 use crate::shells::Button;
+use crate::shells::aliases::{self, Alias};
 use kr_wire::{InstalledApp, PaletteCommand, PickChoice};
 use std::collections::VecDeque;
 
@@ -55,7 +56,7 @@ pub fn prompt(
         all.push(pick("shell/folder", "Go to folder", "cd", "folder", others));
     }
     all.extend(screen::own("shell", own));
-    agents::numbered(all)
+    numbered(all)
 }
 
 /// While a command runs. The app has its own button to stop it, except while the command `waits`
@@ -78,11 +79,11 @@ pub fn running(waits: bool) -> Vec<PaletteCommand> {
         all.retain(|command| !matches!(command.id.as_str(), "shell/yes" | "shell/no"));
         all.push(button("shell/stop", "Stop", "^C", "stop"));
     }
-    agents::numbered(all)
+    numbered(all)
 }
 
 /// While a command asks for a password, where Enter, y and n would be words for it. An app that has
 /// its own button to stop leaves this one out.
 pub fn asking() -> Vec<PaletteCommand> {
-    agents::numbered(vec![button("shell/stop", "Stop", "^C", "stop")])
+    numbered(vec![button("shell/stop", "Stop", "^C", "stop")])
 }

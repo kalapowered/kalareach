@@ -72,10 +72,10 @@ pub async fn follow(hub: Arc<Hub>) {
         }
         // The shells' scripts have something of these files in them. The first time they are
         // written once this version has shown that it runs. What can't be written is tried again.
-        let again = crate::shell::files_missing();
+        let again = crate::start_files::files_missing();
         if files.is_some()
             && (changed || again)
-            && let Err(error) = crate::shell::write_files()
+            && let Err(error) = crate::start_files::write_files()
             && !again
         {
             tracing::warn!("shell files: {error}");

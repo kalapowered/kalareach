@@ -4,10 +4,10 @@
 //! background. The history is read here and only the counts go on. Nothing is printed or logged,
 //! because an alias can hold a secret.
 
-use crate::agents::aliases;
 use crate::hub::ToMain;
 use crate::hub::client::Main;
 use crate::shells::Shell;
+use crate::shells::aliases;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::process::ExitCode;

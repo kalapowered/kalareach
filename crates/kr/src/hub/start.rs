@@ -4,8 +4,9 @@
 
 use super::attach::{self, Pending, Window};
 use super::{Hub, list, session};
-use crate::agents::{apps, no};
 use crate::hold;
+use crate::hub::call::no;
+use crate::plugins::apps;
 use crate::shells::Shell;
 use crate::{paths, system};
 use kr_wire::{Got, TermSize, Why};

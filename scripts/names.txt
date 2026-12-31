@@ -5,7 +5,7 @@
 crates/kr/src/system/tools.rs bash caffeinate cmd osascript powershell
 
 # The folders in which these installers put programs, and an ending that a program has on Windows.
-crates/kr/src/agents/apps/find.rs bun cmd deno npm
+crates/kr/src/plugins/apps/find.rs bun cmd deno npm
 
 # One file that is many programs, so its name says nothing of what runs.
 crates/kr-hold/src/unix/procs.rs busybox

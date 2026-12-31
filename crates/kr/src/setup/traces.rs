@@ -145,7 +145,7 @@ pub fn undo(said: &str) {
     }
     #[cfg(windows)]
     for program in said.lines().filter_map(|line| line.strip_prefix(CHECK)) {
-        crate::shell::undo_check(program.as_ref());
+        crate::start_files::undo_check(program.as_ref());
     }
     // The inner ones were listed last.
     let other = |line: &&str| {

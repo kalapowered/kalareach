@@ -6,6 +6,8 @@
 //!
 //! One task for each session looks, and nothing else changes what a card says.
 
+pub mod links;
+
 use super::{Cx, Hub, Live, now};
 use crate::{system, web};
 use futures_util::future::join_all;

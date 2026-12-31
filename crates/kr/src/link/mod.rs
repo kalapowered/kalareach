@@ -25,7 +25,7 @@ pub use once::too_late;
 pub use pairing::PairNews;
 pub use show::{can_show, get_the_app, show_pairing};
 
-use crate::agents::no;
+use crate::hub::call::no;
 use crate::hub::{Hub, Who};
 use crate::paths;
 use kr_net::iroh::endpoint::Connection;

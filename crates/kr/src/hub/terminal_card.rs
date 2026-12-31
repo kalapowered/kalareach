@@ -4,8 +4,8 @@
 //! phone gets that piece of the screen as it is, and can press keys on it. Nothing on it is read as
 //! an answer, and no key is typed that a person didn't press.
 
-use super::no;
 use crate::hold::TypedIf;
+use crate::hub::call::no;
 use crate::hub::{AskTicket, Cx, Tap};
 use crate::system;
 use crate::term::key_bytes;

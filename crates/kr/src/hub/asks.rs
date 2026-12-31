@@ -7,8 +7,8 @@
 
 use super::session::now;
 use super::{Hub, Who};
-use crate::agents::no;
 use crate::change::{self, Files};
+use crate::hub::call::no;
 use crate::{paths, really};
 use kr_net::hidden;
 use kr_wire::{Answer, Ask, AskOver, AskWhat, Event, Got, MAX_FRAME, Question, Why};

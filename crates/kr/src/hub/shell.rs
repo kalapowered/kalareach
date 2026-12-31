@@ -5,7 +5,6 @@
 //! A command starts only at the mark for it, so a prompt that redraws adds nothing.
 
 mod files;
-pub(super) mod links;
 mod palette;
 mod run;
 mod typing;
@@ -14,12 +13,16 @@ mod wipe;
 use typing::{Of, Typing, answer};
 pub use waiting::{Reader, SHELL_LINES, Told, Unstarted};
 
-use crate::agents::aliases::{self, Alias};
-use crate::agents::{self, NAME_THE_FILE, apps, screen, unnamed};
+use crate::hub::buttons::numbered;
+use crate::hub::call::{no, not_now};
+use crate::hub::screen;
+use crate::hub::typing::{NAME_THE_FILE, type_in, unnamed};
 use crate::hub::{Cx, Done};
 use crate::plugins;
-use crate::shell::kr_in;
+use crate::plugins::apps;
+use crate::shells::aliases::{self, Alias};
 use crate::shells::{self, Marks};
+use crate::start_files::kr_in;
 use crate::system;
 use crate::term::{Gift, Mark, Marked, Place, View, key_bytes};
 use data_encoding::BASE64;
@@ -575,7 +578,7 @@ impl Shell {
 
     fn palette(&self, cx: &Cx) -> Vec<PaletteCommand> {
         if self.live {
-            agents::numbered(screen::keys_palette(None))
+            numbered(screen::keys_palette(None))
         } else if let Some(run) = &self.run {
             match (run.asking(), run.waiting()) {
                 (true, _) => palette::asking(),
@@ -631,7 +634,7 @@ impl Shell {
     /// Types the line and submits it. While a command runs, it goes to that command.
     pub async fn say(&mut self, cx: &Cx, text: &str, files: &[String], done: Done) {
         if unnamed(text, files) {
-            return answer(cx, done, agents::no(Why::Unsupported, NAME_THE_FILE));
+            return answer(cx, done, no(Why::Unsupported, NAME_THE_FILE));
         }
         let (text, files) = (text.to_owned(), files.to_vec());
         self.say_line(cx, Typing { text, files, of: Of::Phone(done), own: false }).await;
@@ -640,7 +643,7 @@ impl Shell {
     /// Types it at the prompt, or has it wait for the next one.
     async fn say_line(&mut self, cx: &Cx, line: Typing) {
         if self.begun {
-            return typing::give_back(cx, line, agents::no(Why::NotNow, typing::IN_THE_WAY));
+            return typing::give_back(cx, line, no(Why::NotNow, typing::IN_THE_WAY));
         }
         let first = !self.marked && self.begins;
         if self.run.is_some() || !self.marked && !first {
@@ -670,10 +673,10 @@ impl Shell {
     /// Types a command at the prompt.
     async fn submit(&mut self, cx: &Cx, line: &str, done: Done) {
         if self.run.is_some() {
-            return answer(cx, done, agents::no(Why::NotNow, "A command is still running."));
+            return answer(cx, done, no(Why::NotNow, "A command is still running."));
         }
         if self.stuck() {
-            return answer(cx, done, agents::no(Why::NotNow, STUCK));
+            return answer(cx, done, no(Why::NotNow, STUCK));
         }
         let (text, of) = (line.to_owned(), Of::Phone(done));
         self.say_line(cx, Typing { text, files: Vec::new(), of, own: true }).await;
@@ -712,13 +715,13 @@ impl Shell {
 
     /// The line that starts the agent again that a restart of the computer ended.
     async fn stopped_agent_line(&self, cx: &Cx) -> Result<String, Got> {
-        let agent = cx.stopped_agent().ok_or_else(agents::not_now)?;
+        let agent = cx.stopped_agent().ok_or_else(not_now)?;
         let here = cx.info().map(|info| info.folder).unwrap_or_default();
         let there = agent.folder.clone();
         let same = move || crate::hub::same_folder(&there, &here);
         if system::aside(same).await != Some(true) {
             let text = format!("Go to {} first. The conversation is there.", agent.folder);
-            return Err(agents::no(Why::NotNow, &text));
+            return Err(no(Why::NotNow, &text));
         }
         // An alias of the person's may do more than start it.
         let (aliases, reads) = (self.aliases_now(), self.reads());
@@ -730,7 +733,7 @@ impl Shell {
             Some(alias) => Some(alias.name.clone()),
             None => apps::start_line(&agent.app, "", &reads),
         };
-        let start = start.ok_or_else(agents::not_now)?;
+        let start = start.ok_or_else(not_now)?;
         let past = aliases::past(aliases, &start, &agent.app, &reads);
         Ok(format!("{past}{start} {}", agent.opens))
     }
@@ -747,21 +750,21 @@ impl Shell {
                     // Nothing was stopped, and they go on typing.
                     self.wipe = None;
                 }
-                agents::no(Why::NotNow, "That command has ended.")
+                no(Why::NotNow, "That command has ended.")
             }
             "shell/up" | "shell/down" | "shell/tab" | "shell/escape" => {
                 match key_bytes(command.trim_start_matches("shell/"), self.app_cursor) {
-                    Some(keys) => agents::type_in(cx, &keys).await,
-                    None => agents::not_now(),
+                    Some(keys) => type_in(cx, &keys).await,
+                    None => not_now(),
                 }
             }
-            "shell/enter" => agents::type_in(cx, b"\r").await,
-            "shell/yes" => agents::type_in(cx, b"y\r").await,
-            "shell/no" => agents::type_in(cx, b"n\r").await,
-            "shell/stop" => agents::type_in(cx, b"\x03").await,
+            "shell/enter" => type_in(cx, b"\r").await,
+            "shell/yes" => type_in(cx, b"y\r").await,
+            "shell/no" => type_in(cx, b"n\r").await,
+            "shell/stop" => type_in(cx, b"\x03").await,
             _ => match self.own_keys(command) {
                 Some(parts) => screen::type_parts(cx, &parts).await,
-                None => agents::not_now(),
+                None => not_now(),
             },
         }
     }
@@ -784,7 +787,7 @@ impl Shell {
         });
         match text {
             Some(text) => Got::Text { text },
-            None => agents::no(Why::Gone, "That output isn't kept any more."),
+            None => no(Why::Gone, "That output isn't kept any more."),
         }
     }
 

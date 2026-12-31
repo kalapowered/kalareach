@@ -4,7 +4,7 @@
 //! module does.
 
 use super::{Follower, Plugins, lock, talk, typing};
-use crate::agents::{self, no};
+use crate::hub::call::{no, not_now};
 use crate::hub::session::now;
 use crate::hub::{Done, Mail};
 use kr_plugin_api::{Did, Event, Stands, Wish};
@@ -268,7 +268,7 @@ impl Follower {
     pub fn send_held(self: &Arc<Self>, item: &str, read: Instant, done: Done) {
         let session = &self.cx.session;
         if !self.state().hears {
-            let _ = done.send(agents::not_now());
+            let _ = done.send(not_now());
             return;
         }
         let order = lock(&self.messages);

@@ -4,11 +4,11 @@
 
 use super::session::{Act, Done, Mail, is_stop};
 use super::{Hub, Times, Who, settings, start};
-use crate::agents::{self, no};
+use crate::plugins::apps;
 use crate::really::away;
 use crate::term::key_bytes;
 use crate::{paths, plugins, system};
-use kr_wire::{Call, Got, MachineSettings, SessionKind, SessionState, Why};
+use kr_wire::{Call, Failure, Got, MachineSettings, SessionKind, SessionState, Why};
 use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -84,7 +84,7 @@ pub(super) async fn call(
         Call::Rename { name } => rename(hub, &name),
         Call::SetSettings { settings } => set(hub, settings),
         Call::AppSeen { app } => {
-            agents::apps::seen(hub, &app);
+            apps::seen(hub, &app);
             Got::Done
         }
         Call::Ping => Got::Done,
@@ -256,8 +256,7 @@ impl Hub {
             Some(pid) => info.front == pid || now.as_ref().is_some_and(|now| now.pid == pid),
         };
         // Also without its module an agent reads, and its task knows which keys may go in then.
-        let agent =
-            now.as_ref().and_then(agents::apps::known).is_some_and(|known| known.program.agent);
+        let agent = now.as_ref().and_then(apps::known).is_some_and(|known| known.program.agent);
         if !is_it || plugin.is_none() && agent {
             return None;
         }
@@ -299,6 +298,14 @@ impl Hub {
 
 fn gone() -> Got {
     no(Why::Gone, "This session has ended.")
+}
+
+pub fn no(why: Why, text: &str) -> Got {
+    Got::No { failure: Failure { why, text: text.to_owned() } }
+}
+
+pub fn not_now() -> Got {
+    no(Why::NotNow, "That doesn't work in this program.")
 }
 
 #[cfg(test)]

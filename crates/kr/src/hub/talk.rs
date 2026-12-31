@@ -2,7 +2,7 @@
 
 //! The conversation of one session: items by id, in order, each with a revision.
 
-use crate::agents::SHELL_LINES;
+use crate::hub::shell::SHELL_LINES;
 use kr_wire::{Event, FileRef, Item, What};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

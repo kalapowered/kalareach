@@ -4,8 +4,8 @@
 //! first. The command, a window and an agent's hook can be a newer or an older `kr` than it is, so
 //! fields are only added.
 
-use crate::agents::aliases::Alias;
 use crate::link::Reach;
+use crate::shells::aliases::Alias;
 use kr_wire::{Ask, Call, Got, InstalledApp, Machine, Phone, Session, TermSize};
 use serde::{Deserialize, Serialize};
 

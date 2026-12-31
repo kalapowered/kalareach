@@ -5,10 +5,8 @@
 //! and that a key goes in on the very screen that the person has read, is looked after here.
 
 use super::Follower;
-use crate::agents::{
-    self,
-    terminal_card::{self, Key, TerminalCard},
-};
+use crate::hub::call::no;
+use crate::hub::terminal_card::{self, Key, TerminalCard};
 use kr_plugin_api::{Card, Not, Typed};
 use kr_wire::{Got, Why};
 use std::collections::BTreeMap;
@@ -109,6 +107,6 @@ impl Follower {
                 (Why::Unsure, "That may not have arrived. Look in Terminal.".to_owned())
             }
         };
-        agents::no(why, &text)
+        no(why, &text)
     }
 }

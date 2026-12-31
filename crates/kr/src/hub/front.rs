@@ -1,67 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! One module per program that KalaReach knows. A session's task ([`crate::hub`]) owns the module
-//! for the program in front, gives it a [`Cx`], and calls it when something happens.
-//!
-//! - `shell`: commands and output, from the marks that our shell lines print.
-//! - `screen`: any full-screen program.
-//! - `apps`: the programs that can be started, and which of them are installed.
-//! - `aliases`: the shortcuts that the person's own shell knows.
-//!
-//! What a plugin of code knows runs in [`crate::hub`]'s `plugin`. All others here have the functions of
-//! [`Front`].
+//! What is in front of a session: its shell, a screen, or a program that a plugin's module follows. The
+//! session's task owns it, gives it a [`Cx`], and calls it when something happens.
 
-pub mod aliases;
-pub mod apps;
-pub mod made;
-mod runs;
-pub mod screen;
-mod shell;
-pub(crate) mod terminal_card;
-mod typing;
-
-pub use screen::Screen;
-use shell::Shell;
-pub use shell::links::look as look_for_web_apps;
-pub use shell::{Reader, SHELL_LINES, STUCK, Told, UNRUN, Unstarted, is_line};
-pub use typing::{
-    NAME_THE_FILE, NOT_WRITTEN, type_in, type_to, typed, unnamed, unread, with_files,
-};
-
+use crate::hub::call::not_now;
+use crate::hub::screen::Screen;
+use crate::hub::shell::Shell;
 use crate::hub::{Cx, Done, InFront};
+use crate::plugins::apps;
 use crate::plugins::{self, module};
 use crate::shells;
-use crate::stand_in;
-use crate::system::{self, Program};
+use crate::shells::aliases;
+use crate::system::Program;
 use crate::term::{Marked, View};
-use kr_wire::{Does, Failure, Got, PaletteCommand, PickChoice, Spot, When, Why};
-use std::ffi::OsString;
-use std::process::ExitCode;
+use kr_wire::{Got, Spot, When};
 use tokio::time::Instant;
-
-type Launch = Box<dyn Fn(Vec<OsString>) -> ExitCode>;
-
-/// What runs the program that this process was started as, and the words for it.
-pub fn asked() -> Option<(Launch, Vec<OsString>)> {
-    let (name, args) = stand_in::asked()?;
-    let plugin = plugins::for_command(&name);
-    // While KalaReach is off, nothing is hidden: another program that reaches the phone is then the
-    // only one that does.
-    if let Some(plugin) = &plugin
-        && !system::switched_off()
-    {
-        plugins::files::hide(&plugin.session);
-    }
-    let run: Launch = match stand_in::plugin::of(&name) {
-        Some(module) => Box::new(move |args| stand_in::plugin::launch(&module, args)),
-        // Only its variables were to change, or no plugin has this shim any more.
-        None => {
-            let packages = plugin.map(|plugin| plugin.program.packages.clone()).unwrap_or_default();
-            Box::new(move |args| stand_in::plainly(&name, &packages, &args))
-        }
-    };
-    Some((run, args))
-}
 
 /// The module for the program in front of one session.
 ///
@@ -291,55 +244,4 @@ pub fn from_screen(program: &Program, full_screen: bool) -> Option<Front> {
 /// Whether there is something on its screen that a phone can use.
 fn shows(program: &Program, full_screen: bool) -> bool {
     full_screen || plugins::shows(program)
-}
-
-/// A button that runs when it is tapped.
-pub fn button(id: &str, name: &str, hint: &str, icon: &str) -> PaletteCommand {
-    PaletteCommand {
-        id: id.to_owned(),
-        name: name.to_owned(),
-        hint: hint.to_owned(),
-        icon: icon.to_owned(),
-        does: Does::Run,
-        order: 0,
-        used: 0,
-        start: false,
-    }
-}
-
-/// A button that asks for a line of text first.
-pub fn fill(id: &str, name: &str, hint: &str, icon: &str, ask: &str) -> PaletteCommand {
-    PaletteCommand { does: Does::Fill { hint: ask.to_owned() }, ..button(id, name, hint, icon) }
-}
-
-/// One of the choices of such a button.
-pub fn choice(value: &str) -> PickChoice {
-    PickChoice { id: value.to_owned(), name: value.to_owned(), detail: String::new() }
-}
-
-/// A button that shows choices first.
-pub fn pick(
-    id: &str,
-    name: &str,
-    hint: &str,
-    icon: &str,
-    choices: Vec<PickChoice>,
-) -> PaletteCommand {
-    PaletteCommand { does: Does::Pick { choices, now: None }, ..button(id, name, hint, icon) }
-}
-
-/// The buttons in the order they are given.
-pub fn numbered(mut all: Vec<PaletteCommand>) -> Vec<PaletteCommand> {
-    for (order, command) in (0..).zip(&mut all) {
-        command.order = order;
-    }
-    all
-}
-
-pub fn no(why: Why, text: &str) -> Got {
-    Got::No { failure: Failure { why, text: text.to_owned() } }
-}
-
-pub fn not_now() -> Got {
-    no(Why::NotNow, "That doesn't work in this program.")
 }

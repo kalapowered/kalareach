@@ -3,7 +3,7 @@
 //! The screen as a plugin gets it: a picture with a number, and of each next one the rows that
 //! changed. What a plugin says about a picture is looked up here, also when others came after it.
 
-use crate::agents::terminal_card::Keys;
+use crate::hub::terminal_card::Keys;
 use crate::term::View;
 use kr_plugin_api::{Only, Reads, Row, Screen};
 use std::collections::{BTreeMap, VecDeque};

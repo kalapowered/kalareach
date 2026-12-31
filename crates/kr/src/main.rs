@@ -6,7 +6,6 @@
 #[macro_use]
 mod print;
 
-mod agents;
 mod change;
 mod cli;
 mod hold;
@@ -17,9 +16,9 @@ mod plugins;
 mod push;
 mod really;
 mod setup;
-mod shell;
 mod shells;
 mod stand_in;
+mod start_files;
 mod system;
 mod term;
 mod update;
@@ -32,7 +31,7 @@ fn main() -> std::process::ExitCode {
     update::mark_in_use();
     // A program in a session that a plugin stands in for, which is `kr` under that name. It takes
     // its words as they are.
-    if let Some((launch, args)) = agents::asked() {
+    if let Some((launch, args)) = stand_in::to_run() {
         return launch(args);
     }
     #[cfg(windows)]

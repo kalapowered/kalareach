@@ -7,14 +7,18 @@ use super::list::Agent;
 use super::password::{self, Asker, Question};
 use super::waits::{self, Waits};
 use super::{AskTicket, Hub, Queued, Times, attach, bounds, plugin, ran, stash};
-use crate::agents::aliases::Alias;
-use crate::agents::screen::text;
-use crate::agents::terminal_card::Keys;
-use crate::agents::{self, Front};
 use crate::change::Files;
 use crate::hold::{self, Client, Desk, News};
+use crate::hub::call::no;
+use crate::hub::front::{Front, for_program};
+use crate::hub::screen::text;
+use crate::hub::shell::{Reader, SHELL_LINES, STUCK, Told, Unstarted, is_line};
+use crate::hub::terminal_card::Keys;
+use crate::hub::typing::type_in;
 use crate::paths;
+use crate::plugins::apps;
 use crate::plugins::{self, Plugin, module};
+use crate::shells::aliases::Alias;
 use crate::shells::{Marks, Shell, Split};
 use crate::system::{self, Program};
 use crate::term::{Mark, Marked, View, key_bytes};
@@ -136,7 +140,7 @@ pub enum Mail {
     /// is nothing while that has neither read it nor left it.
     Tried {
         id: String,
-        told: agents::Told,
+        told: Told,
     },
     /// Save now, the main process is about to end. It hears whether that worked.
     Save(oneshot::Sender<bool>),
@@ -466,7 +470,7 @@ impl Cx {
         });
         claimed
             .unwrap_or(Err("That message isn't waiting any more."))
-            .map_err(|why| agents::no(Why::NothingThere, why))
+            .map_err(|why| no(Why::NothingThere, why))
     }
 
     /// The agent has taken this message. False if it isn't one that a phone's row holds, and then
@@ -773,7 +777,7 @@ impl Cx {
     /// that nothing else stands there, so without a question it gets one only as what it runs would.
     pub async fn offer(
         &self,
-        reader: agents::Reader,
+        reader: Reader,
         bytes: &[u8],
         within: Duration,
     ) -> Result<hold::Typed, hold::Closed> {
@@ -1271,7 +1275,7 @@ impl Task {
 
     /// It is there, if this program in front is the one.
     fn has_come(&mut self, program: Option<&Program>) {
-        let known = program.filter(|_| self.over.is_some()).and_then(agents::apps::known);
+        let known = program.filter(|_| self.over.is_some()).and_then(apps::known);
         self.due.take_if(|(due, _)| known.is_some_and(|known| known.id == due.id));
     }
 
@@ -1827,25 +1831,24 @@ impl Task {
 
     /// Types what a phone sent for a password question, into the program that asked and no other.
     async fn password(&mut self, prompt: u64, text: &str) -> Got {
-        let ended = || agents::no(Why::Gone, "This session has ended.");
+        let ended = || no(Why::Gone, "This session has ended.");
         let Ok(info) = self.cx.hold.info().await else { return ended() };
         // The screen may be behind what the program has printed, and that may be another question.
         if info.next > self.view.offset() {
-            return agents::no(
+            return no(
                 Why::NotNow,
                 "Nothing was sent: something new was printed. Look, then send it again.",
             );
         }
         self.look_for_question().await;
         let Some(front) = self.question.asked_by(prompt) else {
-            return agents::no(Why::NotNow, "Nothing was sent: that password isn't asked for now.");
+            return no(Why::NotNow, "Nothing was sent: that password isn't asked for now.");
         };
         // It is one line. A key such as Ctrl+C in it would act on the program.
         if text.len() > LONGEST_PASSWORD || text.chars().any(|c| c.is_control() && c != '\t') {
-            return agents::no(Why::Unsupported, "That can't be typed as a password.");
+            return no(Why::Unsupported, "That can't be typed as a password.");
         }
-        let gone =
-            || agents::no(Why::NotNow, "Nothing was sent: the program that asked has ended.");
+        let gone = || no(Why::NotNow, "Nothing was sent: the program that asked has ended.");
         let Some(asked) = system::member(front) else { return gone() };
         // Ctrl+U first: what was half typed at the desk is not part of it.
         let mut bytes = vec![0x15];
@@ -1854,22 +1857,19 @@ impl Task {
         match self.cx.hold.type_unshown(asked, info.desk.stops, &bytes).await {
             Ok(hold::Typed::Read) => {}
             Ok(hold::Typed::Untouched) => {
-                return agents::no(
-                    Why::NotNow,
-                    "Nothing was sent: that password isn't asked for now.",
-                );
+                return no(Why::NotNow, "Nothing was sent: that password isn't asked for now.");
             }
             // It may have read it and ended at once, so this can't say that nothing was sent.
             Ok(hold::Typed::Gone | hold::Typed::Part) => {
                 self.answered_here();
-                return agents::no(
+                return no(
                     Why::NotNow,
                     "It no longer asks. Look in Terminal to see whether it got the password.",
                 );
             }
             // A session that an earlier version holds: it can't make sure that nothing else reads it.
             Ok(hold::Typed::Unsupported) => {
-                return agents::no(
+                return no(
                     Why::Unsupported,
                     "Nothing was sent: this session started before KalaReach was updated. Type \
                      the password at the computer.",
@@ -2075,7 +2075,7 @@ impl Task {
         let shell = self.own_shell();
         if self.our_lines.as_ref().is_none_or(|(known, _)| *known != shell) {
             let asked = shell.clone();
-            let found = system::aside(move || crate::shell::has_lines(&asked)).await;
+            let found = system::aside(move || crate::start_files::has_lines(&asked)).await;
             self.our_lines = Some((shell, found == Some(true)));
         }
         self.has_our_lines()
@@ -2160,12 +2160,12 @@ impl Task {
             match cx.type_alone(&since, reads, format!("{line}\r").as_bytes()).await {
                 Ok(hold::TypedIf::Refused { failed }) => match failed.as_str() {
                     // What somebody has typed may stand at the prompt, or run.
-                    "keys" | "stops" | "half" => Some(agents::Unstarted::TypedFirst),
+                    "keys" | "stops" | "half" => Some(Unstarted::TypedFirst),
                     _ => None,
                 },
                 // All of it was taken back.
                 Ok(hold::TypedIf::Part { read: Some(0), .. }) => None,
-                Ok(hold::TypedIf::Part { .. }) => Some(agents::Unstarted::HalfRead),
+                Ok(hold::TypedIf::Part { .. }) => Some(Unstarted::HalfRead),
                 Ok(_) | Err(_) => {
                     self.starting = None;
                     self.save().await;
@@ -2175,7 +2175,7 @@ impl Task {
         } else {
             // What was saved before still has it as to be typed, also after a crash.
             self.unnoted += 1;
-            (self.unnoted >= NOTES).then_some(agents::Unstarted::NotNoted)
+            (self.unnoted >= NOTES).then_some(Unstarted::NotNoted)
         };
         (self.starting, self.due) = (None, None);
         match (why, &mut self.shell) {
@@ -2265,7 +2265,7 @@ impl Task {
             self.shell.shown(&self.cx, &self.view);
         }
         let full_screen = self.view.full_screen();
-        let known = program.as_ref().and_then(agents::apps::known).is_some();
+        let known = program.as_ref().and_then(apps::known).is_some();
         if !known && self.command.is_some() && self.tries > 0 {
             // The shell marks a command before its program has taken the terminal, and a wrapper
             // takes a moment to start what it wraps.
@@ -2332,7 +2332,7 @@ impl Task {
         self.over = None;
         self.over = program
             .as_ref()
-            .and_then(|program| agents::for_program(&self.cx, program, full_screen, info.shell));
+            .and_then(|program| for_program(&self.cx, program, full_screen, info.shell));
         // Nobody took it as long as nothing shows.
         if let (Some(ours), Some(parcel)) = (ours, plugins.brings(&self.cx.session, None)) {
             self.arriving = Some((ours, parcel));
@@ -2491,7 +2491,7 @@ impl Task {
     /// The name, the program and the front number, as the phones see them.
     fn describe(&mut self) {
         self.waits.restless = self.unfollowed();
-        let known = self.program.as_ref().and_then(agents::apps::known);
+        let known = self.program.as_ref().and_then(apps::known);
         let app = match (&self.program, &known) {
             (None, _) => Some("shell".to_owned()),
             (Some(_), app) => app.as_ref().map(|app| app.id.clone()),
@@ -2639,7 +2639,7 @@ impl Task {
                     }
                     _ => {
                         let text = "Nothing was done: that program isn't in front any more.";
-                        let _ = done.send(agents::no(Why::NotNow, text));
+                        let _ = done.send(no(Why::NotNow, text));
                     }
                 }
             }
@@ -2687,7 +2687,7 @@ impl Task {
             // What is installed, or what a plugin says about it, changed.
             Mail::Apps => {
                 // A plugin that has just arrived may be for what is in front already.
-                let known = self.program.as_ref().and_then(agents::apps::known);
+                let known = self.program.as_ref().and_then(apps::known);
                 if self.over.is_none() && known.is_some() {
                     self.program = None;
                     self.look_in_front().await;
@@ -2719,7 +2719,7 @@ impl Task {
                         Got::Done
                     }
                     Err(hold::Closed) => {
-                        agents::no(Why::Other, "The session doesn't answer. Try again in a moment.")
+                        no(Why::Other, "The session doesn't answer. Try again in a moment.")
                     }
                 };
                 let _ = done.send(got);
@@ -2745,7 +2745,7 @@ impl Task {
         // It waited, here or on its way, while a phone stopped the program that it was for. Only
         // deleting a message types nothing.
         let stopped = |cx: &Cx| cx.stopped_since(times.read);
-        let too_old = || agents::no(Why::NotNow, "Stop was tapped before this was typed.");
+        let too_old = || no(Why::NotNow, "Stop was tapped before this was typed.");
         let deletes = matches!(&act, Act::Run { command, .. } if command == "held/delete");
         if !deletes && stopped(&self.cx) {
             let _ = done.send(too_old());
@@ -2756,7 +2756,7 @@ impl Task {
             && command == "held/send"
             && id.starts_with("line-")
         {
-            let got = match self.cx.claim(id, agents::SHELL_LINES) {
+            let got = match self.cx.claim(id, SHELL_LINES) {
                 Ok(_) => {
                     self.looked = true;
                     Got::Done
@@ -2772,7 +2772,7 @@ impl Task {
             && matches!(&self.shell, Front::Shell(shell) if shell.offering() == Some(id))
         {
             let text = "It is being typed into the program right now. Try again in a moment.";
-            let _ = done.send(agents::no(Why::NotNow, text));
+            let _ = done.send(no(Why::NotNow, text));
             return;
         }
         // Deleting a held message reaches no program, whatever is in front by now.
@@ -2786,7 +2786,7 @@ impl Task {
                     self.save().await;
                     Got::Done
                 }
-                false => agents::no(Why::NothingThere, "That message isn't waiting any more."),
+                false => no(Why::NothingThere, "That message isn't waiting any more."),
             };
             let _ = done.send(got);
             return;
@@ -2866,7 +2866,7 @@ impl Task {
         // Or for the first prompt. A button's line is never an answer.
         let early = match &act {
             Act::Say { .. } => self.begins(true).await,
-            Act::Run { command, .. } => agents::is_line(command) && self.begins(false).await,
+            Act::Run { command, .. } => is_line(command) && self.begins(false).await,
             _ => false,
         };
         if !stops_line && !for_line && !current && !on_the_way && !early {
@@ -2884,7 +2884,7 @@ impl Task {
                 why = "That command had already ended. The lines that still waited are not sent. \
                        Tap Send under one to run it.";
             }
-            let _ = done.send(agents::no(Why::NotNow, why));
+            let _ = done.send(no(Why::NotNow, why));
             return;
         }
         // Words for an agent that this session is starting and that nothing reads yet: typed now
@@ -2893,7 +2893,7 @@ impl Task {
             && let Some(slow) = self.coming()
         {
             let why = format!("{} is still starting. Send this again in a moment.", slow.name);
-            let _ = done.send(agents::no(Why::NotNow, &why));
+            let _ = done.send(no(Why::NotNow, &why));
             return;
         }
         // With a card up, words for the program may be meant for the question on it. With more
@@ -2903,7 +2903,7 @@ impl Task {
             && self.cx.hold.info().await.is_ok_and(|info| info.next > self.view.offset())
         {
             let text = "Nothing was sent: something new was printed. Look, then send it again.";
-            let _ = done.send(agents::no(Why::NotNow, text));
+            let _ = done.send(no(Why::NotNow, text));
             return;
         }
         // Said before anything counts as typed, so that the card of that line can still be used.
@@ -2912,7 +2912,7 @@ impl Task {
             && self.command.is_none()
             && matches!(&self.shell, Front::Shell(shell) if shell.stuck())
         {
-            let _ = done.send(agents::no(Why::NotNow, agents::STUCK));
+            let _ = done.send(no(Why::NotNow, STUCK));
             return;
         }
         // A line while a question is up may answer it.
@@ -2946,7 +2946,7 @@ impl Task {
                     self.tell_unsent();
                     Got::Done
                 }
-                _ => agents::no(Why::NotNow, "Not done: a password is asked for here."),
+                _ => no(Why::NotNow, "Not done: a password is asked for here."),
             };
             let _ = done.send(got);
             return;
@@ -2957,7 +2957,7 @@ impl Task {
             && !matches!(self.over, Some(Front::Plugin(_)))
         {
             let text = "The agent has quit. Start it again to send this.";
-            let _ = done.send(agents::no(Why::NothingThere, text));
+            let _ = done.send(no(Why::NothingThere, text));
             return;
         }
         // Again, after the looks above.
@@ -2974,7 +2974,7 @@ impl Task {
             true => self.in_front(asked),
             false => self.reader(asked),
         };
-        let sees = |now: &agents::Reader| match first {
+        let sees = |now: &Reader| match first {
             // It gets the line if it reads now, and else the line waits: the card stays while what
             // an answer has started runs, and the next line is for the prompt.
             true => answers || self.shows_first(),
@@ -3070,12 +3070,12 @@ impl Task {
     }
 
     /// The program of the command that runs, as one that a line can be offered to.
-    fn reader(&self, asks: bool) -> Option<agents::Reader> {
+    fn reader(&self, asks: bool) -> Option<Reader> {
         self.command.as_ref().filter(|line| self.over.is_none() && !line.interactive)?;
         self.in_front(asks)
     }
 
-    fn in_front(&self, asks: bool) -> Option<agents::Reader> {
+    fn in_front(&self, asks: bool) -> Option<Reader> {
         let program = self.program.as_ref().map_or(self.shell_pid, |program| program.pid);
         let name = self.program.as_ref().map_or("", |program| program.name.as_str());
         // The card of a question may take some seconds.
@@ -3096,8 +3096,7 @@ impl Task {
         let (front, shell) = (self.number, program == self.shell_pid);
         // A program that takes the keys one by one may look for them between two sleeps.
         let rests = !may_ask && system::line_mode(&self.tty) && system::front_rests(program);
-        let reader =
-            agents::Reader { program, front, shell, asks, may_ask, answered: false, blind, rests };
+        let reader = Reader { program, front, shell, asks, may_ask, answered: false, blind, rests };
         (program != 0).then_some(reader)
     }
 
@@ -3149,13 +3148,13 @@ impl Task {
         for key in keys {
             match key_bytes(key, self.view.app_cursor()) {
                 Some(key) => bytes.extend(key),
-                None => return agents::no(Why::Unsupported, "This key doesn't work here."),
+                None => return no(Why::Unsupported, "This key doesn't work here."),
             }
         }
         if bytes.contains(&b'\r') {
             self.answered_here();
         }
-        agents::type_in(cx, &bytes).await
+        type_in(cx, &bytes).await
     }
 }
 

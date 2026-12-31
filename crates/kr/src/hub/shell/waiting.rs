@@ -6,8 +6,9 @@
 
 use super::Shell;
 use super::typing::{Of, Typing};
-use crate::agents::{self, NAME_THE_FILE, unnamed};
 use crate::hold;
+use crate::hub::call::no;
+use crate::hub::typing::{self, NAME_THE_FILE, NOT_WRITTEN, unnamed, with_files};
 use crate::hub::{Cx, Done, Mail, Queued, now};
 use crate::link::file_ref;
 use crate::plugins::runs_shell;
@@ -206,7 +207,7 @@ impl Shell {
         done: Done,
     ) {
         if unnamed(text, files) {
-            let _ = done.send(agents::no(Why::Unsupported, NAME_THE_FILE));
+            let _ = done.send(no(Why::Unsupported, NAME_THE_FILE));
             return;
         }
         let line = self.new_line(text, files);
@@ -269,7 +270,7 @@ impl Shell {
             if !shown {
                 show(cx, &line);
             }
-            return keep_from(cx, &line.id, agents::NOT_WRITTEN);
+            return keep_from(cx, &line.id, NOT_WRITTEN);
         };
         let (id, taken_back) = (line.id.clone(), self.waiting.taken_back);
         if let Some(run) = &self.run {
@@ -577,8 +578,8 @@ impl Shell {
     /// The line as the shell names its command, and as keys with the Enter that submits it.
     fn written(&self, line: &Line) -> Option<(String, Vec<u8>)> {
         let reads = self.reads();
-        let text = agents::with_files(&line.text, &line.files, |file| reads.quote(file))?;
-        let mut bytes = agents::typed(&text, self.paste);
+        let text = with_files(&line.text, &line.files, |file| reads.quote(file))?;
+        let mut bytes = typing::typed(&text, self.paste);
         bytes.push(b'\r');
         Some((text.trim().to_owned(), bytes))
     }
