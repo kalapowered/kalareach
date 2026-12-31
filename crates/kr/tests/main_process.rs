@@ -790,8 +790,9 @@ fn what_nobody_ever_used_does_not_come_back_after_a_restart_of_the_computer() {
 }
 
 /// A holder can be too slow to answer while the main process starts, as on a computer that has run
-/// out of memory. Its session stays in the list, because the computer may restart before it is
-/// looked at again a minute later. One whose holder has died by then goes.
+/// out of memory. The phones don't wait for it, and its session stays in the list, because the
+/// computer may restart before it answers. As soon as it does the session is back. One whose holder
+/// dies instead goes.
 #[test]
 fn a_session_that_does_not_answer_at_first_stays_in_the_list() {
     let home = Home::new("silent");
@@ -808,7 +809,11 @@ fn a_session_that_does_not_answer_at_first_stays_in_the_list() {
     };
     [to_go_on, to_die].iter().for_each(|holder| signal(*holder, libc::SIGSTOP));
 
+    let began = Instant::now();
     let _main = Main::start(&home);
+    // This is answered once the phones can get in.
+    assert_eq!(status(&home).len(), 0);
+    assert!(began.elapsed() < Duration::from_secs(9), "{:?}", began.elapsed());
     let new = start(&home, "three");
     let listed = || {
         let list = home.list();
@@ -828,11 +833,9 @@ fn a_session_that_does_not_answer_at_first_stays_in_the_list() {
 
     signal(to_go_on, libc::SIGCONT);
     signal(to_die, libc::SIGKILL);
-    let start = Instant::now();
-    while listed() != sorted(vec![&slow, &new]) || status(&home).len() != 2 {
-        assert!(start.elapsed() < Duration::from_secs(90), "{:?}", listed());
-        std::thread::sleep(Duration::from_millis(500));
-    }
+    until("one is back and one is gone", || {
+        listed() == sorted(vec![&slow, &new]) && status(&home).len() == 2
+    });
 }
 
 /// Terminal apps open their windows again after a restart, all at once. Each takes the place of a

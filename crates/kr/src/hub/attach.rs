@@ -10,11 +10,17 @@ use crate::shells::Shell;
 use crate::term::View;
 use crate::{paths, plugins, system};
 use kr_wire::{Session, SessionKind, SessionState, What};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinSet;
-use tokio::time::sleep;
+use tokio::time::{Instant, sleep, timeout};
+
+/// A holder that hasn't answered for this long hangs, unless the others are as slow.
+const HANGS: Duration = Duration::from_secs(2);
+/// How long after an answer that a holder can't be taken in it is asked again.
+const AGAIN: Duration = Duration::from_secs(60);
 
 /// What is known about a session before its holder is there.
 #[derive(Default)]
@@ -46,43 +52,45 @@ pub struct Window {
     pub started: oneshot::Sender<bool>,
 }
 
-/// Every holder that has a socket, side by side: one that doesn't answer holds up no other. Gives
-/// back those that are there and couldn't be taken in.
+/// Every holder that has a socket, side by side. Gives back those that are there and couldn't be
+/// taken in, or haven't answered yet while no other one did for a while: the phones wait for this.
 pub async fn all(hub: &Arc<Hub>) -> Vec<String> {
     let Ok(sockets) = std::fs::read_dir(paths::sockets()) else { return Vec::new() };
-    let mut all = JoinSet::new();
+    let (mut all, mut missing) = (JoinSet::new(), HashSet::new());
     for socket in sockets.flatten() {
         // Windows keeps the number of a pipe in a file of its own beside the socket's.
         if let Ok(id) = socket.file_name().into_string()
             && !id.contains('.')
         {
+            missing.insert(id.clone());
             let hub = hub.clone();
-            all.spawn(async move { (!attach(&hub, &id).await).then_some(id) });
+            all.spawn(async move { (attach(&hub, &id).await, id) });
         }
     }
-    let mut missing = Vec::new();
-    while let Some(one) = all.join_next().await {
-        missing.extend(one.ok().flatten().filter(|id| paths::session_socket(id).exists()));
+    while let Ok(Some(one)) = timeout(HANGS, all.join_next()).await {
+        if let Ok((true, id)) = one {
+            missing.remove(&id);
+        }
     }
-    missing
+    // One that is only slow is still taken in.
+    all.detach_all();
+    missing.retain(|id| paths::session_socket(id).exists());
+    missing.into_iter().collect()
 }
 
-/// Tries again now and then to take in holders that didn't answer, until they do or are gone.
-pub async fn keep_trying(hub: Arc<Hub>, mut missing: Vec<String>) {
-    while !missing.is_empty() {
-        sleep(Duration::from_secs(60)).await;
-        let mut still = Vec::new();
-        for id in missing {
-            if attach(&hub, &id).await {
-                continue;
-            }
-            if paths::session_socket(&id).exists() {
-                still.push(id);
-            } else {
-                hub.forget_later(&id);
-            }
+/// Tries again to take in a holder that didn't answer, until it does or is gone.
+pub async fn keep_trying(hub: Arc<Hub>, id: String) {
+    loop {
+        let since = Instant::now();
+        if attach(&hub, &id).await {
+            return;
         }
-        missing = still;
+        if !paths::session_socket(&id).exists() {
+            return hub.forget_later(&id);
+        }
+        // One that hangs may go on at any moment, and trying takes as long as it is waited for. One
+        // that says at once that it can't be taken in won't change its mind soon.
+        sleep(if since.elapsed() < HANGS { AGAIN } else { HANGS }).await;
     }
 }
 

@@ -223,10 +223,9 @@ async fn until_new_version(hub: &Arc<Hub>, listener: Listener, due: Vec<list::En
         move || busy.in_a_code(),
     ));
 
-    let missing = attach::all(hub).await;
-    if !missing.is_empty() {
-        missing.iter().for_each(|id| hub.keep_silent(id));
-        tokio::spawn(attach::keep_trying(hub.clone(), missing));
+    for id in attach::all(hub).await {
+        hub.keep_silent(&id);
+        tokio::spawn(attach::keep_trying(hub.clone(), id));
     }
     // What was open before the computer restarted starts again, without holding up the phones.
     tokio::spawn(start::restore(hub.clone(), due));
