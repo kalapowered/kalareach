@@ -22,7 +22,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListState
@@ -271,13 +273,13 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
         )
         // More than fits here, or the computer sent only its start: say so, and open what there is.
         val more by remember(changes) { derivedStateOf { changes.canScrollForward || changes.canScrollBackward } }
-        if (cut) {
-            Text(
-                stringResource(R.string.not_all_shown), Modifier.padding(bottom = Space.xs),
+        when {
+            cut -> Text(
+                stringResource(R.string.not_all_shown), Modifier.padding(vertical = Space.xs),
                 style = Type.footnoteStrong, color = p.inkSecond,
             )
-        } else if (more) {
-            TextAction(stringResource(R.string.show_all_changes), { inFull = true })
+            more -> TextAction(stringResource(R.string.show_all_changes), { inFull = true })
+            else -> Spacer(Modifier.height(Space.xs))
         }
         if (inFull) FullChange(what.detail, diff, cut, seen = { readInFull = true }, close = { inFull = false })
     }
