@@ -4629,8 +4629,8 @@ async fn a_line_for_a_program_that_is_busy_for_a_moment_is_no_command() {
     shell.back().await;
 
     // Of two that come at once, as from two phones, it reads one and ends, at once or a moment later.
-    // The other was an answer too. If a busy computer gets to that one only later, it is the next
-    // command, or refused if the phone had seen the program, and the two are sent once more.
+    // The other was an answer too. If a busy computer gets to that one only later, it is refused, or
+    // the next command if the phone hadn't seen the program, and then the two are sent once more.
     let ran = || {
         shell.items().into_iter().rev().find_map(|item| match item.what {
             What::Ran { title, .. } if title == "touch both" => Some(item.id),
@@ -4659,18 +4659,14 @@ async fn a_line_for_a_program_that_is_busy_for_a_moment_is_no_command() {
             };
             let (id, held) = wait("what became of the other", what).await;
             if let Some((id, why)) = refused() {
-                assert!(why.starts_with("The program changed") && again < 9, "{more}: {why}");
+                assert!(why.starts_with("The program changed"), "{more}: {why}");
                 talk.cancel(id);
                 let gone = || (*shell.phone.failed.lock().unwrap() == 0).then_some(());
                 wait("no message", gone).await;
-                shell.back().await;
-                assert!(!work.join("both").exists(), "{more}");
-                again += 1;
-                continue;
+                break None;
             }
-            *shell.phone.refused.lock().unwrap() = None;
             if held {
-                break id;
+                break Some(id);
             }
             // Its name says when it was looked at.
             let at = id.split('-').nth(1).and_then(|at| at.parse::<u128>().ok()).unwrap();
@@ -4682,6 +4678,8 @@ async fn a_line_for_a_program_that_is_busy_for_a_moment_is_no_command() {
         shell.back().await;
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(!work.join("both").exists(), "{more}");
+        *shell.phone.refused.lock().unwrap() = None;
+        let Some(both) = both else { continue };
         shell.row("held/delete", &both).await;
         wait("it is gone", || shell.waits("touch both").is_none().then_some(())).await;
     }
