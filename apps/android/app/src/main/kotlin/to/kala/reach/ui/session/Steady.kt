@@ -13,14 +13,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.layout
 
 /** How high a text is, and at what width and size of letters. */
 private data class Shape(val height: Int, val width: Int, val letters: Float)
 
 /**
- * For a text that is being written, the item [id] in a [list] that is laid out from its end, where
- * each new line would push up what somebody reads further up. The list hears of a new height only
+ * For a row that grows, the item [id] in a [list] that is laid out from its end, where each new line
+ * would push up what somebody reads further up, and the row itself that was opened. The list hears of a new height only
  * together with going that much further from its end, so that what they read stays where it is, also
  * under a finger that scrolls. [following]: the end is in view and is to stay so.
  */
@@ -52,7 +54,10 @@ fun Modifier.steady(list: LazyListState, id: String, following: Boolean): Modifi
             }
         }
     }
-    return layout { measurable, constraints ->
+    // What the list hasn't heard of yet doesn't lie over the next row.
+    return drawWithContent {
+        clipRect(-size.width, 0f, 2 * size.width, size.height) { this@drawWithContent.drawContent() }
+    }.layout { measurable, constraints ->
         val placeable = measurable.measure(constraints)
         shape = Shape(placeable.height, constraints.maxWidth, density * fontScale)
         val height = known?.height.takeUnless { follows } ?: placeable.height

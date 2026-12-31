@@ -37,6 +37,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -100,6 +101,10 @@ fun ConversationPane(
     val reduced = LocalReducedMotion.current
     val shell = session.kind == SessionKind.SHELL
     var following by remember { mutableStateOf(true) }
+    // A row is being opened or closed at the end, by a tap.
+    var unfolds by remember { mutableStateOf(false) }
+    // One was, and the person hasn't scrolled since: only that makes the commands go.
+    var opened by remember { mutableStateOf(false) }
     // Something arrived while the person was reading further up.
     var unread by remember { mutableStateOf(false) }
     val cards = model.cards(store.ref)
@@ -144,9 +149,33 @@ fun ConversationPane(
             item.id to before
         }
     }
+    fun atEnd() = list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < 80
     LaunchedEffect(list) {
-        snapshotFlow { list.isScrollInProgress to (list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < 80) }
-            .collect { (scrolling, atEnd) -> if (scrolling) following = atEnd else if (atEnd) following = true }
+        snapshotFlow { list.isScrollInProgress to atEnd() }.collect { (scrolling, atEnd) ->
+            if (scrolling) {
+                following = atEnd
+                unfolds = false
+                opened = false
+            } else if (atEnd && !unfolds) following = true
+        }
+    }
+    // What was tapped stays where it is and opens below itself, so the end goes out of view.
+    val unfolding = remember(list) {
+        Unfolding(
+            begins = {
+                if (following) opened = true
+                unfolds = true
+                following = false
+            },
+            ended = {
+                scope.launch {
+                    // The list hears of the last height a frame later.
+                    repeat(2) { withFrameNanos {} }
+                    unfolds = false
+                    if (atEnd() && !list.isScrollInProgress) following = true
+                }
+            },
+        )
     }
     // Far enough up that the end is out of sight and there is something to go back to.
     val far = with(LocalDensity.current) { 120.dp.toPx() }
@@ -227,8 +256,10 @@ fun ConversationPane(
                                     is Entry.Own -> SendingView(store, entry.sending)
                                     is Entry.Of -> {
                                         val item = entry.item
-                                        Box(if (item.what is What.Wrote) Modifier.steady(list, item.id, following) else Modifier) {
-                                            ItemView(model, store, item, shell, home, folders[item.id], asks[item.id])
+                                        Box(Modifier.steady(list, item.id, following)) {
+                                            CompositionLocalProvider(LocalUnfolding provides unfolding) {
+                                                ItemView(model, store, item, shell, home, folders[item.id], asks[item.id])
+                                            }
                                         }
                                     }
                                 }
@@ -273,7 +304,7 @@ fun ConversationPane(
         // The row folds away while reading back, and comes back at the end.
         AnimatedVisibility(
             // Nor before what is starting is there to take a command.
-            !held && (following || WindowInsets.isImeVisible) && !cramped(),
+            !held && (following || opened || WindowInsets.isImeVisible) && !cramped(),
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {

@@ -12,7 +12,6 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.RemoveCircleOutline
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -429,9 +428,10 @@ fun SendingView(store: ConversationStore, sending: Sending) {
 @Composable
 private fun Folded(title: String, content: @Composable () -> Unit) {
     var open by rememberSaveable { mutableStateOf(false) }
-    Column(Modifier.animateContentSize()) {
+    val unfolding = LocalUnfolding.current
+    Column(Modifier.unfolds()) {
         Row(
-            Modifier.clickable { open = !open }.heightIn(min = TouchTarget).fillMaxWidth(),
+            Modifier.clickable { unfolding.begins(); open = !open }.heightIn(min = TouchTarget).fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(title, style = Type.secondary, color = kala.inkThird)
@@ -466,13 +466,14 @@ private fun ToolRow(
     val p = kala
     var open by rememberSaveable { mutableStateOf(false) }
     var cut by remember(title, detail) { mutableStateOf(false) }
+    val unfolding = LocalUnfolding.current
     val opens = content != null || cut || open
     fun laid(words: TextLayoutResult) { if (words.hasVisualOverflow) cut = true }
-    Column(Modifier.animateContentSize()) {
+    Column(Modifier.unfolds()) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .then(if (opens) Modifier.clickable(role = Role.Button) { open = !open } else Modifier)
+                .then(if (opens) Modifier.clickable(role = Role.Button) { unfolding.begins(); open = !open } else Modifier)
                 // Lower than a finger: what is tapped reaches past the row, and the rows of one turn
                 // stand as close as its text does.
                 .heightIn(min = 32.dp),
@@ -631,6 +632,7 @@ private fun Output(store: ConversationStore, item: String, rev: ULong, output: S
     var failed by remember(item) { mutableStateOf<String?>(null) }
     var attempt by remember(item) { mutableIntStateOf(0) }
     val didntWork = stringResource(R.string.didnt_work)
+    val unfolding = LocalUnfolding.current
     val latest by rememberUpdatedState(rev)
     // A command that goes on changes the item many times a second. A fetch on its way is never given
     // up, or over a slow connection none would arrive: the next one starts a little after it, and the
@@ -652,7 +654,7 @@ private fun Output(store: ConversationStore, item: String, rev: ULong, output: S
     val lines = text.trimEnd('\n').split('\n')
     val folded = !all && lines.size > SHORT
     val shown = if (folded) lines.takeLast(SHORT).joinToString("\n") else lines.joinToString("\n")
-    Column(Modifier.animateContentSize()) {
+    Column(Modifier.unfolds()) {
         val styled = remember(shown, p.dark) { ansi(shown, p.dark, p.inkSecond, p.ground) }
         val across = rememberScrollState()
         SelectionContainer {
@@ -667,7 +669,7 @@ private fun Output(store: ConversationStore, item: String, rev: ULong, output: S
                 // Only the end is here when there is more, and its count would be wrong.
                 if (folded && !more) pluralStringResource(R.plurals.lines_show_all, lines.size, lines.size)
                 else stringResource(R.string.show_all),
-                { all = true; attempt++ },
+                { unfolding.begins(); all = true; attempt++ },
             )
         }
         failed?.let { Text(it, style = Type.footnote, color = p.danger) }
