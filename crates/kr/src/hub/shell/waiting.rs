@@ -424,8 +424,9 @@ impl Shell {
                     // As for one that is sent a moment later.
                     keep_from(cx, &next, BUSY);
                 }
-            } else if offered.reader.for_it() {
-                // The one that asked has gone.
+            } else if offered.reader.for_it() || !offered.reader.shell && !same {
+                // The one that asked or read has gone. The shell itself may have read the line at
+                // its prompt.
                 let meant = |next: &&String| offered.last.as_ref().is_none_or(|last| *next <= last);
                 for next in behind.iter().filter(meant) {
                     keep(cx, next);

@@ -107,6 +107,40 @@ async fn words_behind_the_last_line_that_a_program_read_are_no_command() {
     }
 }
 
+/// Two lines come at once, and the program reads one and ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn words_right_behind_the_last_line_that_a_program_read_are_no_command() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.run("echo zero").await;
+    *shell.phone.refused.lock().unwrap() = Some(Vec::new());
+    let reads = "sh -c 'read x; sleep 0.2; echo $x > notes'";
+    for line in ["head -1 > notes", "head -1 > notes; sleep 2", reads, &format!("{reads}; sleep 2")]
+    {
+        shell.start_program(line).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        shell.say("first", Vec::new());
+        shell.say("touch late", Vec::new());
+        // The second one may still find the program there.
+        let held = || shell.waits("touch late").filter(|row| row.2);
+        let refused = || shell.phone.refused.lock().unwrap().as_mut()?.pop();
+        wait("only the person sends it", || {
+            (held().is_some() || refused().is_some()).then_some(())
+        })
+        .await;
+        shell.back().await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!machine.home.join("work/late").exists());
+        assert_eq!(std::fs::read_to_string(machine.home.join("work/notes")).unwrap(), "first\n");
+        if let Some((row, ..)) = held() {
+            shell.row("held/delete", &row).await;
+            wait("no row", || held().is_none().then_some(())).await;
+        }
+    }
+}
+
 /// The program has ended, but not the command line that it was a part of.
 #[tokio::test(flavor = "multi_thread")]
 async fn words_for_one_program_of_a_line_are_no_command_behind_that_line() {
