@@ -21,6 +21,33 @@ extension View {
 
     /// For what scrolls: an edge fades while there is more past it.
     func fadingEdges() -> some View { modifier(FadingEdges()) }
+
+    /// For the buttons inside a row that fades at its ends: where the fade hides one, it takes no tap. A
+    /// finger that misses what stands beside the row would press it. The cover is part of what scrolls, so
+    /// that a swipe which begins on it still scrolls.
+    func hiddenEndsTakeNoTap() -> some View {
+        overlay {
+            GeometryReader { row in
+                if let seen = row.bounds(of: .scrollView(axis: .horizontal)) {
+                    if seen.minX > 1 { EndCover().offset(x: seen.minX) }
+                    if seen.maxX < row.size.width - 1 { EndCover().offset(x: seen.maxX - EndCover.width) }
+                }
+            }
+        }
+    }
+}
+
+private struct EndCover: View {
+    /// The outer half of the fade.
+    static let width: CGFloat = 22
+
+    var body: some View {
+        Color.clear
+            .frame(width: Self.width)
+            .contentShape(Rectangle())
+            .onTapGesture {}
+            .accessibilityHidden(true)
+    }
 }
 
 private struct FadingEdges: ViewModifier {

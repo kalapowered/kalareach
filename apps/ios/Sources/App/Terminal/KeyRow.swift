@@ -52,6 +52,7 @@ struct KeyRow: View {
                 key(symbol: "doc.on.clipboard", "Paste") { terminal.paste() }
             }
             .padding(.leading, Space.xs)
+            .hiddenEndsTakeNoTap()
         }
         .scrollIndicators(.hidden)
         .scrollDisabled(held)

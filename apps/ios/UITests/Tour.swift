@@ -1267,6 +1267,80 @@ class Screens: XCTestCase {
         XCTAssertTrue(element.isHittable, "\(name) is out of reach")
     }
 
+    /// What the fade at the end of a row hides takes no tap, and a swipe that begins there still scrolls.
+    func testHiddenEndsOfTheRows() {
+        open("quiet")
+        pull("session-site")
+        tap("session-site")
+        let all = app.buttons["all-commands"].firstMatch
+        XCTAssertTrue(all.waitForExistence(timeout: 6))
+        var end = all.frame.minX - 8
+        shot("85-ends-commands")
+        // Below the last button in sight, wherever it stands: its first letters show, and its end doesn't.
+        guard let last = command(over: end - 10) else { return XCTFail("nothing is cut at the end") }
+        at(end - 10, last.frame.midY).tap()
+        XCTAssertFalse(went(last, all), "a tap on what is hidden at the end ran it")
+        var stood = last.frame.minX
+        slideRow(from: end - 10, to: end - 150, last.frame.midY)
+        XCTAssertLessThan(last.frame.minX, stood - 30, "a swipe from there doesn't scroll")
+        XCTAssertFalse(went(last, all), "the swipe ran it")
+        guard let first = command(over: 10) else { return XCTFail("nothing is cut at the start") }
+        at(10, first.frame.midY).tap()
+        XCTAssertFalse(went(first, all), "a tap on what is hidden at the start ran it")
+        last.tap()
+        XCTAssertTrue(went(last, all), "what is in sight takes no tap")
+
+        open("quiet")
+        tap("session-shell")
+        tap("pane-terminal")
+        let keyboard = app.buttons["Show keyboard"].firstMatch
+        let alt = app.buttons["Alt"].firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 6) && alt.exists)
+        end = keyboard.frame.minX - 8
+        slide(alt, to: end - 40)
+        shot("86-ends-keys")
+        at(end - 12, alt.frame.midY).tap()
+        sleep(1)
+        XCTAssertEqual(alt.value as? String, "off", "a tap on what is hidden pressed it")
+        at(end - 27, alt.frame.midY).tap()
+        sleep(1)
+        XCTAssertEqual(alt.value as? String, "on for one key", "what is in sight takes no tap")
+        stood = alt.frame.minX
+        slideRow(from: end - 12, to: end - 150, alt.frame.midY)
+        XCTAssertLessThan(alt.frame.minX, stood - 60, "a swipe from there doesn't scroll")
+    }
+
+    private func at(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+    }
+
+    private func slideRow(from: CGFloat, to: CGFloat, _ y: CGFloat) {
+        at(from, y).press(forDuration: 0.05, thenDragTo: at(to, y), withVelocity: .slow, thenHoldForDuration: 0.3)
+    }
+
+    /// Slides a row until this button begins about there.
+    private func slide(_ button: XCUIElement, to x: CGFloat) {
+        for _ in 0..<12 where abs(button.frame.minX - x) > 8 {
+            let way = max(-150, min(150, x - button.frame.minX))
+            // The first points of a drag go into telling it from a tap.
+            let from: CGFloat = way < 0 ? 210 : 60
+            slideRow(from: from, to: from + way + (way < 0 ? -10 : 10), button.frame.midY)
+        }
+        XCTAssertEqual(button.frame.minX, x, accuracy: 8, "the row doesn't go there")
+    }
+
+    /// The command in the row that lies over this place.
+    private func command(over x: CGFloat) -> XCUIElement? {
+        app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'command-'"))
+            .allElementsBoundByIndex.first { $0.frame.minX < x && $0.frame.maxX > x }
+    }
+
+    /// The command was sent, which the stand-in writes down, or its choices came up over everything.
+    private func went(_ command: XCUIElement, _ all: XCUIElement) -> Bool {
+        app.staticTexts[String(command.identifier.dropFirst("command-".count))].firstMatch.waitForExistence(timeout: 2)
+            || !all.isHittable
+    }
+
     private func answerTwo(_ name: String) {
         let choice = { [app] (words: String) in
             app.buttons.matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch

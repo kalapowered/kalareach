@@ -83,6 +83,7 @@ struct CommandRow: View {
                 rows(two: !low)
                     .padding(.leading, working ? 0 : Space.s)
                     .padding(.trailing, Space.xs)
+                    .hiddenEndsTakeNoTap()
                     .id("chips")
             }
             .scrollIndicators(.hidden)
