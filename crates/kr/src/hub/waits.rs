@@ -3,6 +3,7 @@
 //! Whether the program in front waits for an answer, and the card that a phone gets for it: the
 //! question, the screen, and what to press.
 
+use crate::hold;
 use crate::hub::Cx;
 use crate::hub::shell::UNRUN;
 use crate::hub::stash::Carded;
@@ -24,6 +25,8 @@ const AGAIN: Duration = Duration::from_millis(300);
 
 pub struct Waits {
     card: TerminalCard,
+    /// The program that the card is for.
+    of: hold::Program,
     /// When to look at the screen.
     pub look: Option<Instant>,
     /// A card was up since the last command ended.
@@ -43,6 +46,7 @@ impl Default for Waits {
         let (card, look, typed) = (TerminalCard::default(), None, None);
         Self {
             card,
+            of: hold::Program::default(),
             look,
             carded: false,
             printed: Instant::now(),
@@ -55,7 +59,7 @@ impl Default for Waits {
 
 /// Who may be asking.
 pub struct Front<'a> {
-    pub pid: u32,
+    pub program: hold::Program,
     pub name: &'a str,
     pub tty: &'a str,
     /// Since when a line typed at the shell's prompt hasn't run, and the shell's words if it has
@@ -75,12 +79,13 @@ impl Waits {
     /// The card, for the next main process.
     pub fn kept(&self) -> Option<Carded> {
         let Known { seen, id, typed, answered, .. } = self.card.kept()?;
-        Some(Carded { id, seen, stamp: self.stamp, typed: typed.terminal, answered })
+        let (of, stamp, typed) = (self.of, self.stamp, typed.terminal);
+        Some(Carded { id, of, seen, stamp, typed, answered })
     }
 
     /// If the same question is still on the screen, it goes on with its card.
-    pub fn restore(&mut self, Carded { id, seen, stamp, typed, answered }: Carded) {
-        self.stamp = stamp;
+    pub fn restore(&mut self, Carded { id, of, seen, stamp, typed, answered }: Carded) {
+        (self.of, self.stamp) = (of, stamp);
         let typed = Keys { terminal: typed, below: 0 };
         self.card.restore(Some(Known { seen, id, typed, answered, stands_since: 0 }));
     }
@@ -96,6 +101,10 @@ impl Waits {
         } else {
             self.look = Some(self.printed + STILL);
         }
+    }
+
+    pub fn look_again(&mut self) {
+        self.look = Some(Instant::now() + AGAIN);
     }
 
     /// Something was typed, at the desk or by a phone.
@@ -138,6 +147,14 @@ impl Waits {
         if front.is_none() && !self.card.up() {
             return;
         }
+        if let Some(front) = &front
+            && front.program != self.of
+        {
+            // It may ask the same in the same place, and what a phone answers the one before is on
+            // its way.
+            self.card.withdraw();
+            self.of = front.program;
+        }
         let rows = view.text_rows();
         let (row, _) = view.cursor();
         let unrun = front.as_ref().and_then(|front| front.unrun.clone());
@@ -156,7 +173,7 @@ impl Waits {
             .filter(|asked| !asked.above || self.typed.is_none_or(|typed| self.printed > typed));
         let lost = front.as_ref().is_some_and(|front| front.back_only);
         let found = found.filter(|asked| !lost || asked.keys.iter().any(|key| key == "esc"));
-        let (pid, name) = front.map_or((0, ""), |front| (front.pid, front.name));
+        let (pid, name) = front.map_or((0, ""), |front| (front.program.pid, front.name));
         // Some programs rename themselves to nothing that reads as a name.
         let name = if name.is_empty() { "Terminal" } else { name };
         let plugin = plugins::for_command(name);

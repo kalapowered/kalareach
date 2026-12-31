@@ -1847,6 +1847,11 @@ impl Task {
     /// Looks whether a program that runs has asked something and waits, and says so on a card.
     /// `answer`: what a phone pressed on the card goes in.
     fn look_for_ask(&mut self, answer: bool) {
+        if self.kept.is_some() {
+            // Nobody has looked yet which program is in front since this main process started.
+            self.waits.look_again();
+            return;
+        }
         // Without marks, a program in front is all that we know of work going on. A module says
         // itself what its program asks, and the password line what is not to be shown.
         let unrun = self.shell.unrun().filter(|_| self.command.is_none() && self.over.is_none());
@@ -1861,14 +1866,14 @@ impl Task {
             && !self.shows_another()
             && self.question.open().is_none();
         let shell = self.own_shell();
-        let (pid, name) = match &self.program {
-            Some(program) => (program.pid, program.name.as_str()),
-            None => (self.shell_pid, shell.kind()),
+        let (program, name) = match &self.program {
+            Some(program) => (program.id(), program.name.as_str()),
+            None => (hold::Program { pid: self.shell_pid, started: 0 }, shell.kind()),
         };
         // The plugin of any other agent leaves its questions to this look.
         let lost = |over: &Front| matches!(over, Front::Plugin(plugin) if plugin.unfollowed());
         let back_only = self.over.as_ref().is_some_and(lost);
-        let front = may.then(|| waits::Front { pid, name, tty: &self.tty, unrun, back_only });
+        let front = may.then(|| waits::Front { program, name, tty: &self.tty, unrun, back_only });
         self.waits.look(&self.cx, &self.view, front, answer);
         // A card about a line that hasn't run asks nothing that a line could answer.
         if self.waits.up() && (self.command.is_some() || !self.marked) {

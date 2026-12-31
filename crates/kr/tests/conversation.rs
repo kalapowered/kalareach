@@ -2256,6 +2256,38 @@ async fn a_question_of_a_command_is_the_same_one_after_a_restart() {
     assert!(done.output.trim_end().ends_with("got-y-n"), "{}", done.output);
 }
 
+/// The answer to the one before may still be on its way.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_question_of_another_program_is_another_one() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    // Asks in an empty screen, and gives up once there is a file of this name.
+    let ask = "printf '\\033[2J\\033[HDelete it? [y/N] '
+until read -t 1 answer; do [ -e \"$1\" ] && exit; done
+echo \"$1 got $answer\"
+";
+    std::fs::write(machine.home.join("ask"), ask).unwrap();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    let line = "bash ~/ask ~/one; bash ~/ask ~/two; bash ~/ask ~/three";
+    shell.say(line, Vec::new());
+    let first = shell.carded("Delete it? [y/N]").await;
+    std::fs::write(machine.home.join("one"), "").unwrap();
+    let other = |before: &str| shell.card().filter(|now| now.ask != before);
+    let second = wait("the second question", || other(&first.ask)).await;
+    // Longer than it takes until a question is kept.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    machine.kill_and(|home| {
+        std::fs::write(home.join("two"), "").unwrap();
+        std::thread::sleep(Duration::from_secs(2));
+    });
+    let third = wait("the third question", || other(&second.ask)).await;
+    assert_ne!(third.ask, first.ask);
+    shell.tap(&third, "y").await;
+    let done = shell.done(line).await;
+    assert!(done.output.trim_end().ends_with("/three got y"), "{}", done.output);
+}
+
 /// A list that the shell's line opens, as fzf on Ctrl+R, runs in the shell's own group. The phone
 /// shows it as it is, and what is said picks from it.
 #[tokio::test(flavor = "multi_thread")]

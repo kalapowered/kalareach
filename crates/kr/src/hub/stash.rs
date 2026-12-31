@@ -5,7 +5,7 @@
 
 use super::Cx;
 use super::talk::Talk;
-use crate::hold::{Client, Closed};
+use crate::hold::{self, Client, Closed};
 use kr_wire::{SessionState, TermSize};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -47,6 +47,8 @@ pub struct Left {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Carded {
     pub id: String,
+    /// The program that asks.
+    pub of: hold::Program,
     /// Its picture, and the stamp that is part of that.
     pub seen: u64,
     pub stamp: u64,
