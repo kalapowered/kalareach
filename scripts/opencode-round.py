@@ -634,6 +634,8 @@ def dialog(r):
     assert time.time() - opened < 3, "the card was slow"
     assert ask["what"]["text"] == "", ask
     assert any("Search themes" in row for row in ask["what"]["rows"]), ask
+    # A phone sees which one Enter takes.
+    assert sum(row.startswith("› ") for row in ask["what"]["rows"]) == 1, ask
     assert r.session()["state"]["is"] == "needs_you"
 
     def dismissed():
