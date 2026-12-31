@@ -134,11 +134,10 @@ extension Session {
 
     var isAgent: Bool { kind == .agent }
 
-    /// The last message to an agent that is at rest. Empty for anything else, and from a computer that
-    /// doesn't send it.
-    var lastMessage: String {
-        guard isAgent else { return "" }
-        return switch state {
+    /// What one at rest was last told: the message to an agent, the command in a shell. Empty for anything
+    /// else, and from a computer that doesn't send it.
+    var lastTold: String {
+        switch state {
         case .idle, .finished: detail
         default: ""
         }
