@@ -370,6 +370,59 @@ async fn a_module_asks_from_the_folder_of_its_program() {
     assert!(!shown(&second).see_first, "{:?}", shown(&second));
 }
 
+/// The shell is at its prompt, and before anybody has looked who is in front, the module says that
+/// its program works. Nothing would take that back until the next command.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_has_left_the_terminal_does_not_work_there() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    small(&machine.home);
+    machine.restart();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    let unseen = machine.home.join("work/unseen");
+    machine.kill_and(|home| {
+        let (unseen, prompt) = (unseen.clone(), std::sync::atomic::AtomicBool::new(false));
+        between::stand(home, &shell.session, move |bytes| {
+            let passes = String::from_utf8_lossy(bytes);
+            if passes.contains("\x1b]133;A") && unseen.exists() {
+                prompt.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            // Nobody hears from now on who is in front.
+            while passes.contains("\"op\":\"info\"")
+                && prompt.load(std::sync::atomic::Ordering::Relaxed)
+                && unseen.exists()
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            true
+        });
+    });
+    // Has it look for sessions that it couldn't take in.
+    machine.status();
+    shell.start_program("./small").await;
+    shell.kind(SessionKind::Agent).await;
+    shell.say("sleep unseen", Vec::new());
+    wait("the prompt", || {
+        let ended = |item: Item| match item.what {
+            What::Ran { title, state, .. } if title == "./small" => {
+                (!matches!(state, RunState::Running | RunState::Open)).then_some(())
+            }
+            _ => None,
+        };
+        shell.items().into_iter().find_map(ended)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let word = "{\"id\":\"late\",\"text\":\"\",\"by\":\"work\"}\n";
+    std::fs::write(machine.home.join(".small/book.jsonl"), word).unwrap();
+    let works = || matches!(shell.now().state, SessionState::Working { .. });
+    wait("its word", || works().then_some(())).await;
+    std::fs::remove_file(unseen).unwrap();
+    shell.back().await;
+    wait("rest", || (!works()).then_some(())).await;
+}
+
 /// A session is saved when its output pauses, and that of this program doesn't.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_a_stop_held_is_held_after_a_crash_while_the_program_draws() {

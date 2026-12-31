@@ -73,6 +73,9 @@ pub struct Follower {
     /// The process of the session's own shell.
     shell: u32,
     runtime: Handle,
+    /// Held from the look at whether the instance is in front until what follows from that is shown,
+    /// so that nothing of it comes over what the next program shows. Taken before all others.
+    showing: Mutex<()>,
     state: Mutex<State>,
     /// Whoever holds this may not ask for `state`: the instance's own thread tells its first news
     /// with `state` held, and needs this for it.
@@ -334,6 +337,7 @@ impl Cx {
             drawn,
             shell,
             runtime: Handle::current(),
+            showing: Mutex::default(),
             state: Mutex::new(state),
             instance: Mutex::default(),
             config: Arc::new(Mutex::new(config)),

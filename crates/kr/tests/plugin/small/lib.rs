@@ -108,7 +108,9 @@ fn read(cx: &Cx, batch: &Batch) {
         let line: Value = serde_json::from_slice(line).unwrap_or_default();
         let (Some(id), Some(text)) = (line["id"].as_str(), line["text"].as_str()) else { continue };
         let text = text.to_owned();
-        if line["by"] == "small" {
+        if line["by"] == "work" {
+            cx.state(SessionState::Working { since: now() });
+        } else if line["by"] == "small" {
             cx.put(id, What::Wrote { text, writing: false });
             cx.state(SessionState::Finished { at: now(), failed: false });
         } else if !cx.took(id) {

@@ -77,8 +77,7 @@ pub fn want(follower: &Arc<Follower>, asked: Asked, want: Want, tail: Vec<u8>) {
             asked.done();
         }
         Want::Card { card } => {
-            let card = card.filter(|_| follower.state().front.is_some());
-            follower.cards.send_modify(|wanted| wanted.card = card);
+            follower.wants_card(card);
             asked.done();
         }
 

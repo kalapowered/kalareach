@@ -164,7 +164,9 @@ def works(words):
         time.sleep(1)
         termios.tcsetattr(0, termios.TCSADRAIN, before)
         os._exit(1)
-    elif words == "sleep":
+    elif words in ("sleep", "sleep unseen"):
+        if words == "sleep unseen":
+            open("unseen", "w").close()
         # As Ctrl+Z does it.
         termios.tcsetattr(0, termios.TCSADRAIN, before)
         os.kill(os.getpid(), signal.SIGTSTP)

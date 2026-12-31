@@ -4,7 +4,7 @@
 //! from the program, and what it shows is what phones show. What the module leaves to the host is
 //! done as for any program on the screen.
 
-use super::{Follower, process, talk, typing};
+use super::{Follower, lock, process, talk, typing};
 use crate::agents::screen::{text, ways_out};
 use crate::agents::{self, Screen, terminal_card::Keys};
 use crate::hold;
@@ -12,7 +12,7 @@ use crate::hub::{Cx, Done, Mail};
 use crate::plugins::{self, Module};
 use crate::system::{self, Program};
 use crate::term::{Marked, View};
-use kr_plugin_api::{Event, Reads, Show, Shown, Wish, talk as api};
+use kr_plugin_api::{Card, Event, Reads, Show, Shown, Wish, talk as api};
 use kr_wire::{Got, ScreenText, SessionKind, Spot, When, Why};
 use std::sync::Arc;
 use std::time::Duration;
@@ -146,6 +146,8 @@ impl InFront {
     /// Its program is in front now, or what it shows has to be said again.
     pub fn shown(&mut self, cx: &Cx, view: &View) {
         let number = cx.info().map(|info| info.front).unwrap_or_default();
+        let follower = Arc::clone(&self.follower);
+        let _showing = lock(&follower.showing);
         let (news, show) = {
             let mut state = self.follower.state();
             let news = state.front != Some(number);
@@ -387,6 +389,7 @@ fn read(cx: &Cx) -> Instant {
 impl Follower {
     /// Another program has the terminal.
     fn behind(&self) {
+        let _showing = lock(&self.showing);
         if self.state().front.take().is_some() {
             self.tell(Event::Behind);
         }
@@ -419,6 +422,7 @@ impl Follower {
     /// Something new that the module wants to be shown.
     pub(super) fn wants_shown(self: &Arc<Self>, show: Show) {
         let way = |shown: &Option<Shown>| shown.as_ref().map(std::mem::discriminant);
+        let _showing = lock(&self.showing);
         let mut state = self.state();
         let before = way(&state.show.screen);
         note(&mut state.show, show.clone());
@@ -438,6 +442,12 @@ impl Follower {
                 self.shows_another_way();
             }
         }
+    }
+
+    pub(super) fn wants_card(&self, card: Option<Card>) {
+        let _showing = lock(&self.showing);
+        let card = card.filter(|_| self.state().front.is_some());
+        self.cards.send_modify(|wanted| wanted.card = card);
     }
 
     /// Shows what the instance wants to be shown, while it is in front.

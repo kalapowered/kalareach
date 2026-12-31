@@ -2462,15 +2462,18 @@ impl Task {
         }
         let marked = self.marked;
         let running = self.program.is_some();
+        // The module of the program that was in front may have said something after the prompt came.
+        let rests = !marked || self.command.is_none();
         self.cx.hub.update(&self.cx.session, |live| {
             let works = matches!(live.state, SessionState::Working { .. });
+            let busy = works || matches!(live.state, SessionState::NeedsYou { .. });
             if waits_for_person {
                 live.state = SessionState::Idle;
                 live.line.clear();
             } else if !marked && running && !works {
                 // Without marks, a program in front is all that we know about work being done.
                 live.state = SessionState::Working { since: now() };
-            } else if !running && (works && !marked || live.state == SessionState::Unknown) {
+            } else if !running && (busy && rests || live.state == SessionState::Unknown) {
                 live.state = SessionState::Idle;
             }
         });
