@@ -31,11 +31,9 @@ pub(crate) const GROWN: Duration = Duration::from_secs(2);
 /// How long an endpoint has to get onto a relay before another takes its place, while no computer can
 /// be reached. iroh waits up to 16 seconds between its tries, and its `network_change` does nothing
 /// as long as the phone's own addresses are the same, as they are when only the router has lost its
-/// line. A new endpoint tries at once, and often.
-const TIRED: Duration = Duration::from_secs(8);
-/// After so many that got onto none, each has as long again: a line can be so slow that one needs
-/// more.
-const TIRES: u32 = 4;
+/// line. A new endpoint tries at once, and often. On a line that is only slow, one needs up to ten
+/// seconds, and as long again if it loses its relay.
+const TIRED: Duration = Duration::from_secs(12);
 /// One that has chosen its relay has heard from it, so there is a line. On a slow one it takes up to
 /// 20 seconds more until it is connected, and a new endpoint would only begin anew.
 const SLOW: Duration = Duration::from_secs(24);
@@ -68,8 +66,8 @@ struct Times {
     made: Option<Instant>,
     /// When the network last changed, or the app came to the front.
     moved: Option<Instant>,
-    /// How many endpoints in a row got onto no relay.
-    tired: u32,
+    /// When an endpoint was last seen on a relay.
+    relayed: Option<Instant>,
 }
 
 /// An endpoint, which closes once nothing uses it any more.
@@ -151,7 +149,6 @@ impl Net {
     pub(crate) fn moved(&self) {
         let mut times = self.times();
         times.moved = Some(Instant::now());
-        times.tired = 0;
     }
 
     fn times(&self) -> MutexGuard<'_, Times> {
@@ -181,14 +178,13 @@ impl Net {
     fn is_tired(&self, endpoint: &Bound) -> bool {
         let mut times = self.times();
         if endpoint.on_relay() {
-            times.tired = 0;
+            times.relayed = Some(Instant::now());
             return false;
         }
         let chosen = !endpoint.home_relay_status().get().is_empty();
-        let time = if chosen { SLOW } else { TIRED * (1 + times.tired / TIRES) };
-        let tired = times.made.is_some_and(|made| made.elapsed() >= time);
-        times.tired += u32::from(tired);
-        tired
+        let time = if chosen { SLOW } else { TIRED };
+        times.made.is_some_and(|made| made.elapsed() >= time)
+            && times.relayed.is_none_or(|relayed| relayed.elapsed() >= TIRED)
     }
 
     /// On Android only the app hears of a change, so the endpoint is told: it then looks for its
@@ -202,7 +198,6 @@ impl Net {
 
     pub(crate) fn connected(&self) -> Connected {
         self.lines.fetch_add(1, Ordering::SeqCst);
-        self.times().tired = 0;
         Connected(self.lines.clone())
     }
 
@@ -338,14 +333,11 @@ mod tests {
         };
         assert!(stays(TIRED / 2, true).await, "it had no time");
         assert!(stays(TIRED * 9, false).await, "the phone has no network");
-        for _ in 0..TIRES {
-            assert!(!stays(TIRED, true).await, "it had its time");
-        }
-        assert!(stays(TIRED, true).await, "the line is slow, so it has longer");
-        assert!(!stays(TIRED * 2, true).await, "that was longer");
-        net.moved();
-        net.renew().await;
-        assert!(!stays(TIRED, true).await, "another network begins anew");
+        assert!(!stays(TIRED, true).await, "it had its time");
+        net.times().relayed = Some(ago(TIRED / 2));
+        assert!(stays(TIRED * 9, true).await, "it has only just lost its relay");
+        net.times().relayed = Some(ago(TIRED));
+        assert!(!stays(TIRED * 9, true).await, "it had its time to get back");
     }
 
     #[tokio::test]
