@@ -414,6 +414,10 @@ enum FakeData {
     static func scenario(_ name: String) -> [MachineCard] {
         var cards = demo()
         switch name {
+        // In "back-60" that many rows come while the person is away. In "since-60" they have come already.
+        case _ where name.hasPrefix("back-") || name.hasPrefix("since-"):
+            cards[0].asks = []
+            for i in cards[0].sessions.indices { cards[0].sessions[i].state = .idle }
         // The computer that is paired in "first-ask" has a question waiting. In "broken" the connection
         // breaks at the last step, and the computer has kept the phone all the same.
         case "empty", "first-ask", "broken":
@@ -654,6 +658,54 @@ enum FakeData {
         return list
     }
 
+    /// One that leads eight others, as it was when the person left it half an hour ago, after a long day.
+    static var led: [Item] {
+        let noon = Date.now.timeIntervalSince(Calendar.current.startOfDay(for: .now)) + 12 * 3600
+        let days: [Double] = [noon + 86_400, noon, noon - 700, 3 * 3600, 3 * 3600 - 700, 3500, 2800]
+        var items = days.enumerated().flatMap { day, ago in
+            // Each part of the day lies in ten minutes of its own, a minute after they begin.
+            let began = ((Date.now.timeIntervalSince1970 - ago) / 600).rounded(.down) * 600 + 60
+            return leads(8 * day + 1, (0..<8).map { Date.now.timeIntervalSince1970 - began - Double(30 * $0) })
+        }
+        // Written again long after what stands below it.
+        items[36].what = .todo(entries: [TodoEntry(text: "Ask all eight", state: .done), TodoEntry(text: "Decide", state: .open)])
+        items[36].at = ago(1900)
+        return items
+    }
+
+    /// What it did in the half hour since.
+    static func sinceThen(_ rows: Int) -> [Item] {
+        var items = leads(57, (0..<rows).map { 1790 - Double($0) * 1700 / Double(rows) })
+        // The person said this at the computer: it is no news.
+        items[0].what = .said(text: "Thanks. Go on.", files: [], queued: false, held: false)
+        items[1].what = .note(text: "api has finished", bad: false)
+        items[1].at = items[0].at + 1000
+        items[rows - 1].what = .wrote(text: "All \(rows) reports are in.", writing: false)
+        items[rows - 1].at = ago(90)
+        return items
+    }
+
+    /// Rows with these ages, as the one that leads makes them.
+    private static func leads(_ first: Int, _ ages: [Double]) -> [Item] {
+        let others = ["api", "site", "docs", "engine", "tools", "web", "infra", "mobile"]
+        return ages.enumerated().map { n, age in
+            let other = others[n / 2 % 8]
+            let what: What = switch (first + n) % 8 {
+            case 1: first == 57 ? .note(text: "\(other) has started again", bad: false)
+                : .said(text: "Go on with part \((first + n) / 8 + 1).", files: [], queued: false, held: false)
+            case 2, 3, 4, 6: .ran(
+                title: "Asked \(other) for its report", detail: "", state: .good, output: "", more: false, exit: nil,
+                took: 600_000, folder: nil, icon: "agent")
+            case 5: .wrote(text: "**\(other)** is done with its part. Its tests pass, and nothing else depends on it.", writing: false)
+            default: .wrote(text: "Report \(first + n): \(other) needs a decision about the certificate. It costs 12 a year, and without it the page says that it isn't safe.\n\nShould we pay for it today?", writing: false)
+            }
+            // A run has the time of its end.
+            var item = item(first + n, what, at: age)
+            if case .ran = what { item.at += 600_000 }
+            return item
+        }
+    }
+
     static func file(_ name: String, _ size: UInt64, _ mime: String) -> FileRef {
         FileRef(path: home + "/work/shop/" + name, name: name, size: size, mime: mime)
     }
@@ -683,6 +735,9 @@ enum FakeData {
         """ + (1...max(60, orders)).map {
             "\n\n### Order \($0)\n\nIt opens only for its own shop, and its total is the sum of its lines after the discount."
         }.joined() + "\n\nThat is all that I found."
+
+    /// The number at the end of a name such as "back-60".
+    static func rows(_ scenario: String) -> Int { Int(scenario.split(separator: "-").last ?? "") ?? 0 }
 
     static func items(_ session: String, scenario: String = "") -> [Item] {
         // As a session looks just after "claude" was typed: hardly anything.
@@ -797,6 +852,8 @@ enum FakeData {
         if scenario == "long-talk", session == "claude" {
             return long
         }
+        if scenario.hasPrefix("back-"), session == "claude" { return led }
+        if scenario.hasPrefix("since-"), session == "claude" { return led + sinceThen(rows(scenario)) }
         return switch session {
         case "site":
             [

@@ -74,10 +74,29 @@ final class StreamedReply: XCTestCase {
         XCTAssertTrue(end.exists, "no way back to the end")
     }
 
+    /// Its time stands above a reply from its first words, so that nothing moves when it is finished.
+    func testEndOfAReplyMovesNothing() {
+        let app = reply("stream-long", settle: 3)
+        let text = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "The totals are kept")).firstMatch
+        XCTAssertTrue(text.waitForExistence(timeout: 10), "no reply")
+        let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+        middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: 60)),
+                     withVelocity: 60, thenHoldForDuration: 0.2)
+        let read = settled(text)
+        let time = app.staticTexts.matching(identifier: "time").allElementsBoundByIndex.last
+        XCTAssertNotNil(time, "no time above the reply")
+        let above = read - (time?.frame.maxY ?? 0)
+        XCTAssertTrue(arrives(text, 500), "the reply was finished before")
+        // Finished once nothing more comes.
+        while arrives(text, 1, within: 3) {}
+        XCTAssertEqual(text.frame.minY, read, accuracy: 1, "the page moved")
+        XCTAssertEqual(text.frame.minY - (time?.frame.maxY ?? 0), above, accuracy: 1, "the line moved")
+    }
+
     /// Waits for words, not for time.
-    private func arrives(_ text: XCUIElement, _ more: Int) -> Bool {
+    private func arrives(_ text: XCUIElement, _ more: Int, within seconds: TimeInterval = 30) -> Bool {
         let from = text.label.count
-        let deadline = Date().addingTimeInterval(30)
+        let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
             if text.label.count >= from + more { return true }
             Thread.sleep(forTimeInterval: 0.1)

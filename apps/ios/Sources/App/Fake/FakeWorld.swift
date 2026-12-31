@@ -305,6 +305,26 @@ final class FakeWorld {
     func unwatch(_ machine: String, _ session: String, _ listener: any ConversationListener) {
         let key = "\(machine)/\(session)"
         if conversations[key] === listener { conversations[key] = nil }
+        if !gone, scenario.hasPrefix("back-"), items[key]?.last?.id == "item-56" {
+            gone = true
+            items[key]? += FakeData.sinceThen(FakeData.rows(scenario))
+        }
+    }
+
+    /// The person was away once.
+    private var gone = false
+    private var started = false
+
+    /// The app is in front again, or the Terminal is. What comes meanwhile takes a moment to get here.
+    func reached() {
+        guard started else { return started = true }
+        guard !gone, scenario.hasPrefix("back-"), let key = conversations.keys.first else { return }
+        gone = true
+        after(700) { [self] in
+            let new = FakeData.sinceThen(FakeData.rows(scenario))
+            items[key]? += new
+            conversations[key]?.items(items: new, fresh: false, older: false)
+        }
     }
 
     func watch(_ machine: String, _ session: String, _ listener: any ConversationListener) {
@@ -344,7 +364,7 @@ final class FakeWorld {
             listener.link(link: cards[c].link)
             let all = items[key] ?? []
             // A phone has the last rows of a long conversation, and the computer the rest.
-            let here = scenario == "long-way" ? all.suffix(100) : all[...]
+            let here = scenario == "long-way" ? all.suffix(100) : scenario.hasPrefix("since-") ? all.suffix(40) : all[...]
             first[key] = here.first?.place
             listener.items(items: Array(here), fresh: true, older: here.count < all.count)
             if now.app == "nano" { listener.screen(screen: screen) }
@@ -357,24 +377,29 @@ final class FakeWorld {
     func older(_ machine: String, _ session: String) async {
         let key = "\(machine)/\(session)"
         let before = (items[key] ?? []).filter { $0.place < first[key] ?? 0 }
-        // Late, when the finger is off: a page that they move shows it. The agent goes on meanwhile.
-        try? await Task.sleep(for: .seconds(1.5))
-        if scenario == "long-way" {
-            add(machine, session, .wrote(text: "Said while the older rows are on their way.", writing: false))
+        // The last ones come late, when somebody reads near them and the finger is off: a page that they move
+        // shows it. In two scenarios the agent goes on meanwhile, and right after.
+        let late = scenario.hasPrefix("since-late")
+        let goesOn = scenario == "long-way" || late
+        let wait = late ? 12_000 : before.count > 60 && !goesOn ? 50 : 2_000
+        if goesOn {
+            after(wait * 3 / 4) { [self] in
+                add(machine, session, .wrote(text: "Said while the older rows are on their way.", writing: false))
+            }
         }
-        try? await Task.sleep(for: .seconds(0.5))
+        try? await Task.sleep(for: .milliseconds(wait))
         guard let page = before.suffix(60).first else { return }
         first[key] = page.place
         conversations[key]?.items(items: before.suffix(60), fresh: false, older: before.count > 60)
-        guard scenario == "long-way" else { return }
+        guard goesOn else { return }
         try? await Task.sleep(for: .seconds(0.1))
         add(machine, session, .wrote(text: "Said right after they came.", writing: false))
     }
 
-    private func add(_ machine: String, _ session: String, _ what: What) {
+    private func add(_ machine: String, _ session: String, _ what: What, in minutes: UInt64 = 0) {
         let key = "\(machine)/\(session)"
         let n = (items[key]?.map(\.place).max() ?? 0) + 1
-        let item = Item(id: "item-\(n)", rev: 1, place: n, at: Date.now.millis, what: what)
+        let item = Item(id: "item-\(n)", rev: 1, place: n, at: Date.now.millis + minutes * 60_000, what: what)
         items[key, default: []].append(item)
         let older = first[key] ?? 0 > items[key]?.first?.place ?? 0
         conversations[key]?.items(items: [item], fresh: false, older: older)
@@ -412,6 +437,11 @@ final class FakeWorld {
             if text.hasPrefix("Count") { return count(machine, session, text) }
             add(machine, session, .said(text: text, files: [], queued: false))
             return after(700) { [self] in add(machine, session, .wrote(text: "Done: \(text).", writing: false)) }
+        }
+        // One that ran half an hour ago changes once more, with the time of now.
+        if scenario.hasPrefix("back-"), var run = items[key]?.first(where: { $0.id == "item-59" }) {
+            run.at = Date.now.millis
+            put(key, run)
         }
         let failed: Failure? = scenario == "errors" || scenario == "left" || text.hasPrefix("refuse")
             ? Failure(why: .other, text: "Studio Mac didn't answer. It is kept here.") : nil
@@ -469,7 +499,8 @@ final class FakeWorld {
             let done = words + 16 >= all.count
             let what = What.wrote(text: all.prefix(words + 16).joined(separator: " "), writing: !done)
             if words == 0 {
-                add(machine, session, what)
+                // So much later that it has a time line of its own.
+                add(machine, session, what, in: scenario == "stream" ? 0 : 10)
             } else if var item = items[key]?.last, let count = items[key]?.count {
                 item.rev += 1
                 item.what = what

@@ -19,6 +19,8 @@ struct Kept: Codable {
     var messages: [SessionRef: Message] = [:]
     /// By the ask's `id`.
     var answers: [String: AnswerDraft] = [:]
+    /// Nothing in what an app from before this wrote.
+    var stopped: [SessionRef: Stopped]?
 
     struct Message: Codable {
         var text: String

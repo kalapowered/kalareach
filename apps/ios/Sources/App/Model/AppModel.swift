@@ -135,11 +135,13 @@ final class AppModel {
     /// Numbers are being compared, so nothing comes up over them.
     var comparing = false
     /// The sheet that asks for an answer is up, and no other sheet can come over it.
-    @ObservationIgnored var askUp = false
+    var askUp = false
     /// The account page, from the first screen.
     var accountSheet = false
     /// The app's own sheets that are on the screen, by what asked for them.
     var sheetsUp: Set<UUID> = []
+    /// Nothing stands in front of the screen.
+    var nothingOver: Bool { covers.isEmpty && sheetsUp.isEmpty && !askUp }
     let accountPage = UUID()
     /// The one that is asked for.
     var sheetAsked: UUID? { pairing?.id ?? newSession?.id ?? (accountSheet ? accountPage : nil) ?? join?.id }
@@ -159,6 +161,8 @@ final class AppModel {
     @ObservationIgnored private var stores: [SessionRef: ConversationStore] = [:]
     /// Messages kept from before the app was ended, for conversations not opened since.
     @ObservationIgnored private var unwritten: [SessionRef: Kept.Message] = [:]
+    /// Where the person stopped in each conversation, from before the app was ended too.
+    @ObservationIgnored private var stopped: [SessionRef: Stopped] = [:]
     /// Not with the stand-in core: its sessions come and go with each run.
     @ObservationIgnored private let keeps: Bool
 
@@ -406,11 +410,21 @@ final class AppModel {
         if kept.pairing, offered || machines.isEmpty { pairing = PairingRequest(start: .typing) }
         drafts = kept.answers
         unwritten = kept.messages
+        stopped = kept.stopped ?? [:]
     }
+
+    /// The app is in front again after it was away.
+    func comesBack() {
+        if let onScreen { stores[onScreen]?.comesBack() }
+    }
+
+    /// The app leaves the front. What comes under the app switcher isn't seen any more.
+    func leaves() { stores.values.forEach { $0.reads(false) } }
 
     /// As the app leaves the front, after which the system may end it without a word.
     func keep() {
         guard keeps else { return }
+        for (ref, store) in stores { stopped[ref] = store.stopped }
         var path = path
         // A swipe changes the session shown and leaves the path as it was.
         if case .session? = path.last, let shown { path[path.count - 1] = .session(shown) }
@@ -420,11 +434,13 @@ final class AppModel {
         messages = messages.filter { card($0.key.machine) != nil }
         // A half-written answer is kept for as long as its question waits.
         let open = Set(openAsks.map(\.id))
+        // A computer that has just started doesn't name all its sessions yet, so time decides.
+        stopped = stopped.filter { card($0.key.machine) != nil && $0.value.seen > .now.addingTimeInterval(-30 * 86_400) }
         var terminal = false
         if case .session(let ref)? = path.last { terminal = ref == (inTerminal ?? terminalWanted) }
         Kept(
             path: path, terminal: terminal, tab: tab, account: accountSheet, pairing: pairing != nil,
-            messages: messages, answers: drafts.filter { open.contains($0.key) }
+            messages: messages, answers: drafts.filter { open.contains($0.key) }, stopped: stopped
         ).write()
     }
 
@@ -435,6 +451,7 @@ final class AppModel {
         if let store = stores[ref] { return store }
         let store = ConversationStore(core: core, ref: ref, session: session(ref))
         stores[ref] = store
+        if let stopped = stopped[ref] { store.restore(stopped) }
         if let message = unwritten.removeValue(forKey: ref) {
             store.restore(message)
             if !message.files.isEmpty {
@@ -449,6 +466,7 @@ final class AppModel {
         stores[ref]?.stop()
         stores[ref] = nil
         unwritten[ref] = nil
+        stopped[ref] = nil
     }
 
     // MARK: Going places

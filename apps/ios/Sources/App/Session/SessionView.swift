@@ -109,6 +109,8 @@ struct SessionView: View {
             // The keyboard went with the session that was swiped away.
             model.typing = false
             model.conversation(old).leave(screen)
+            // Another page, also of a session that this screen has shown before.
+            screen = UUID()
             model.conversation(new).follow(for: screen)
         }
         .onChange(of: store.ended) { _, ended in

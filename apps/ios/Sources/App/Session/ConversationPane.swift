@@ -44,7 +44,7 @@ struct ConversationPane: View {
                         .barSize()
                 } else {
                     ItemList(
-                        store: store, session: session, commands: commands, fading: fading,
+                        store: store, session: session, commands: commands, visible: visible, fading: fading,
                         openTerminal: openTerminal, atEnd: $atEnd)
                 }
             } else {
@@ -371,6 +371,7 @@ private struct ItemList: View {
     let store: ConversationStore
     let session: Session?
     let commands: Commands
+    let visible: Bool
     /// What was asked on it comes into the list once its card is gone: the page moves once.
     let fading: OpenAsk?
     let openTerminal: () -> Void
@@ -391,22 +392,36 @@ private struct ItemList: View {
     /// heights of the rows it hasn't drawn, and with long answers its guesses moved the page to where
     /// nothing was drawn.
     @State private var drawn = 60
+    /// The page went to where the person stopped, so there is a way to the end, however near that is.
+    @State private var jumped = false
     /// Earlier rows are coming in above what is read, which stays where it is.
     @State private var revealing = false
-    /// The first row before they came in.
+    /// The first row that is drawn, as it was before they came in.
     @State private var first: String?
+    /// The place of the line about what is new, while that is on the screen.
+    @State private var lineInView: UInt64?
+    /// The page goes to that line: once its rows are drawn, and until it is there.
+    @State private var going = Going.no
+    @AccessibilityFocusState private var readsLine: Bool
+    @State private var today = Date.now
+
+    private enum Going { case no, drawing, there }
 
     var body: some View {
+        let tail = tail
+        // What is new begins above the screen, and the person hasn't been there since they came back.
+        let up = following && tail.new > 0 && store.newSince.map { !$0.found && $0.place != lineInView } == true
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                let (rows, more) = tail
-                if more || store.older {
+                let rows = tail.rows
+                if tail.more || store.older {
                     QuietLine(text: "Earlier messages", busy: loadingOlder)
                         .frame(maxWidth: .infinity)
                 }
                 ForEach(rows) { row in
                     switch row {
-                    case .item(let item, let tight, let asked):
+                    case .item(let item, let tight, let asked, let above):
+                        if let above { line(above) }
                         ItemView(item: item, store: store, session: session, asked: asked)
                             // Tool lines belong together.
                             .padding(.top, tight ? -10 : 0)
@@ -432,7 +447,7 @@ private struct ItemList: View {
             .frame(maxWidth: 760)
             .frame(maxWidth: .infinity)
             .background {
-                ScrollHandProbe(hand: hand, up: stop) { reached($0, lifted: true) }
+                ScrollHandProbe(hand: hand, up: pulled) { reached($0, lifted: true) }
                     .frame(width: 0, height: 0)
                     .accessibilityHidden(true)
             }
@@ -447,6 +462,7 @@ private struct ItemList: View {
         // The phase and the geometry arrive after the fact: they start the following again, at the end
         // with no finger on the conversation. A finger ends it at once, through its own gesture.
         .onScrollPhaseChange { _, new, context in
+            if new == .interacting { going = .no }
             if new == .idle { reached(context.geometry.below) }
         }
         .onScrollGeometryChange(for: ScrollGeometry.self) { @Sendable scroll in scroll } action: { old, new in
@@ -454,12 +470,21 @@ private struct ItemList: View {
             // Rows came in above somebody who reads there. SwiftUI's anchor only holds a page that is at its end.
             // Before and after they arrive, only what comes in at the end makes the page longer.
             let grown = new.contentSize.height - old.contentSize.height
-            if revealing, !following, tail.rows.first?.id != first, grown > 0, new.below - old.below > grown / 2 {
-                first = tail.rows.first?.id
+            if revealing || store.search != nil, !following, grown > 0, self.tail.rows.first?.id != first,
+               new.below - old.below > grown / 2 {
+                first = self.tail.rows.first?.id
                 return hand.goesOn(by: grown)
             }
             let resized = new.contentInsets != old.contentInsets || new.containerSize != old.containerSize
             if resized { hand.resized = .now }
+            // Where the person stopped is at the top. From here on it is a page like any other: SwiftUI would
+            // hold it at that point while rows come in above it.
+            let arrived = going == .there && abs(new.contentOffset.y - hand.line) < 2
+            if arrived {
+                going = .no
+                jumped = true
+                position.isPositionedByUser = true
+            }
             // The page went up, no finger or glide moves it and nothing else changed: VoiceOver, the status
             // bar or a key did. A bounce at the end is a glide, so it never counts. Nor does what comes right
             // after the room changed: the commands that appear move the page to and fro in several steps.
@@ -474,16 +499,18 @@ private struct ItemList: View {
             }
             // Within a screen of the first row that is drawn, what came before it comes in. This is
             // asked on every move: that the line about it came into view is only told once.
-            if new.visibleRect.minY < new.containerSize.height, tail.more || store.older { loadOlder() }
+            if new.visibleRect.minY < new.containerSize.height, self.tail.more || store.older { loadOlder() }
             reached(new.below)
             // The commands fold away only well above the end, because folding changes this distance,
-            // and only under the hand, so that they don't go by themselves.
-            if !following, hand.scrolling, new.below > 200 { atEnd = false }
+            // and only under the hand or on the way to where the person stopped, so that they don't go by
+            // themselves.
+            if !following, hand.scrolling || arrived, new.below > 200 { atEnd = false }
         }
         // One handler for all three, so that no second scroll cuts a glide short.
         .onChange(of: [saying, store.items.count, store.changes]) { old, new in
-            // Somebody who reads further up keeps what is above them.
-            if !following, new[1] > old[1] { drawn += new[1] - old[1] }
+            // Somebody who reads further up keeps what is above them. A page of older ones changes nothing at
+            // the end.
+            if !following, new[1] > old[1], new[2] != old[2] { drawn += new[1] - old[1] }
             if new[0] > old[0] {
                 // What the person just sent is always brought into view.
                 follow()
@@ -503,33 +530,77 @@ private struct ItemList: View {
             follow()
             store.seen()
         }
-        .onChange(of: phase) { _, phase in if phase == .active, following { toEnd(animated: false) } }
+        .onChange(of: phase) { _, phase in
+            guard phase == .active else { return }
+            today = .now
+            if following { toEnd(animated: false) }
+        }
+        .onChange(of: following, initial: true) { _, following in store.standsAtEnd = following }
+        // In Terminal nobody sees what comes here.
+        .onChange(of: visible) { _, visible in if visible { withAnimation(nil) { store.comesBack() } } }
+        // A page that is only swiped past is not read, nor is one that has nothing yet.
+        .task(id: looked && following && !store.items.isEmpty) {
+            let reads = looked && following && !store.items.isEmpty
+            if reads, (try? await Task.sleep(for: .seconds(1))) == nil { return }
+            store.reads(reads)
+        }
+        // A full-screen program takes its place.
+        .onDisappear { store.reads(false) }
+        // A line that only flew past has not been seen.
+        .task(id: looked ? lineInView : nil) {
+            guard looked, lineInView != nil, (try? await Task.sleep(for: .milliseconds(500))) != nil else { return }
+            store.foundNew()
+        }
         .modifier(Settles(following: following) { if !hand.scrolling { toEnd(animated: true) } })
         .overlay(alignment: .bottomTrailing) {
             // Only the button fades: what arrives in the conversation must not move with it.
             ZStack {
-                if !atEnd || unread {
-                    toEndButton
-                }
+                if up || !atEnd || unread || jumped { arrow(up: up, new: tail.new, more: tail.more) }
             }
-            .animation(Motion.fade, value: !atEnd || unread)
+            .animation(Motion.fade, value: up || !atEnd || unread || jumped)
         }
         // A list that was made empty and filled a moment later now and then stayed on its first
         // message. Made anew with what has arrived, it opens at the end.
         .id(store.loaded)
     }
 
-    private var toEndButton: some View {
+    /// The conversation is in front, with nothing over it.
+    private var looked: Bool { visible && phase == .active && model.nothingOver }
+
+    @ViewBuilder private func line(_ says: TimeLine.Says) -> some View {
+        if case .new = says, let place = store.newSince?.place {
+            TimeLine(says: says, today: today)
+                .accessibilityFocused($readsLine)
+                .accessibilityIdentifier("new-since")
+                .onGeometryChange(for: Bool.self) { here in
+                    let frame = here.frame(in: .scrollView)
+                    return frame.maxY > 0 && frame.minY < here.bounds(of: .scrollView)?.height ?? 0
+                } action: { inView in
+                    if inView { lineInView = place } else if lineInView == place { lineInView = nil }
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .conversation).minY } action: { top in
+                    hand.line = top
+                    if going == .drawing { toLine() }
+                }
+        } else {
+            TimeLine(says: says, today: today).accessibilityIdentifier("time")
+        }
+    }
+
+    /// To where the person stopped, and from there on to the end.
+    private func arrow(up: Bool, new: Int, more: Bool) -> some View {
         Button {
+            if up { return showLine(new, more: more) }
             follow()
             store.seen()
             toEnd(animated: true)
         } label: {
-            Image(systemName: "arrow.down")
+            let filled = up || unread
+            Image(systemName: up ? "arrow.up" : "arrow.down")
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(unread ? Color.onSage : Color.inkSecond)
+                .foregroundStyle(filled ? Color.onSage : Color.inkSecond)
                 .frame(width: 40, height: 40)
-                .background(unread ? Color.sageFill : .clear, in: Circle())
+                .background(filled ? Color.sageFill : .clear, in: Circle())
                 // Glass that answers the finger itself can take the tap away from the button on iOS 26.
                 .glassEffect(.regular, in: Circle())
                 .frame(width: 48, height: 48)
@@ -538,38 +609,67 @@ private struct ItemList: View {
         .buttonStyle(PressStyle(scale: 0.92))
         .padding(Space.xs)
         .transition(.opacity)
-        .accessibilityLabel(unread ? "Go to the new messages" : "Go to the end")
-        .accessibilityIdentifier("to-end")
+        .accessibilityLabel(up ? "Go to where you stopped" : unread ? "Go to the new messages" : "Go to the end")
+        .accessibilityIdentifier(up ? "to-line" : "to-end")
     }
 
-    /// A finger moved the page up: from here nothing brings it along.
+    /// All that is new is drawn first, if it isn't yet, while the page still stands at the end. With some of what
+    /// is above it: that needn't come in right after the jump.
+    private func showLine(_ new: Int, more: Bool) {
+        guard more, new + 60 > drawn else { return toLine() }
+        going = .drawing
+        drawn = new + 60
+    }
+
+    /// The line goes to the top of the page. It jumps there: the way can be hundreds of rows long.
+    private func toLine() {
+        store.goesBack()
+        stop()
+        going = .there
+        position.scrollTo(y: hand.line)
+        readsLine = true
+    }
+
+    /// A finger moved the page up.
+    private func pulled() {
+        going = .no
+        stop()
+    }
+
+    /// From here nothing brings the page along.
     private func stop() {
         guard following else { return }
         following = false
+        first = tail.rows.first?.id
         // The page is held at the end until SwiftUI counts the scroll as the person's. Say so now.
         position.isPositionedByUser = true
     }
 
     /// At the end again with no finger on it: what arrives brings the view along once more.
     private func reached(_ below: CGFloat, lifted: Bool = false) {
-        guard below < 1, lifted || !hand.down, !following || !atEnd else { return }
+        guard below < 1, lifted || !hand.down, going != .there, !following || !atEnd else { return }
         follow()
         store.seen()
     }
 
     private func follow() {
         following = true
+        going = .no
+        jumped = false
         atEnd = true
         unread = false
     }
 
     private enum Row: Identifiable {
-        case item(Item, tight: Bool, asked: RunAsk?)
+        case item(Item, tight: Bool, asked: RunAsk?, above: TimeLine.Says?)
         case sending(Sending)
+
+        var isItem: Bool { if case .item = self { true } else { false } }
+        var isFirstNew: Bool { if case .item(_, _, _, .new) = self { true } else { false } }
 
         var id: String {
             switch self {
-            case .item(let item, _, _): item.id
+            case .item(let item, _, _, _): item.id
             case .sending(let sending): "sending/\(sending.id)"
             }
         }
@@ -579,16 +679,17 @@ private struct ItemList: View {
     /// more of them than before.
     private var saying: Int { store.sending.count + store.sending.count { $0.after == nil } }
 
-    /// The rows that are drawn, and whether there are more above them. Only items count, so that a failed message
-    /// that is deleted brings in nothing at the top.
-    private var tail: (rows: ArraySlice<Row>, more: Bool) {
+    /// The rows that are drawn, whether there are more above them, and how many are new to the person. Only items
+    /// count, so that a failed message that is deleted brings in nothing at the top.
+    private var tail: (rows: ArraySlice<Row>, more: Bool, new: Int) {
         let all = rows
         var left = drawn
         let start = all.lastIndex { row in
-            if case .item = row { left -= 1 }
+            if row.isItem { left -= 1 }
             return left == 0
         } ?? 0
-        return (all[start...], start > 0)
+        let new = all.firstIndex(where: \.isFirstNew).map { all[$0...].count(where: \.isItem) } ?? 0
+        return (all[start...], start > 0, new)
     }
 
     /// The conversation, with each message that failed where it did, and what is on its way at the end.
@@ -618,6 +719,10 @@ private struct ItemList: View {
         // The command that started the agent in front says only that it is open.
         let agent = session?.isAgent == true
         var previous = false
+        // When the row above began. Of the first one here nothing is known while there are older ones.
+        var last: UInt64?
+        let zone = TimeZone.current.secondsFromGMT()
+        var new = store.newSince
         var rows: [Row] = []
         var sending = store.sending[...]
         for item in store.items where !merged.contains(item.id) && !(agent && item.isOpenRun) {
@@ -626,7 +731,16 @@ private struct ItemList: View {
                 previous = false
             }
             let tool = item.isToolLine && !item.isCommand(in: session)
-            rows.append(.item(item, tight: tool && previous, asked: asks[item.id]))
+            var above: TimeLine.Says?
+            if let began = store.began(item) {
+                if last.map({ $0.tenMinutes(zone) != began.tenMinutes(zone) }) ?? !store.older { above = .time(began) }
+                last = began
+            }
+            if let since = new, item.place >= since.place, !item.isSaid {
+                above = .new(since: since.seen)
+                new = nil
+            }
+            rows.append(.item(item, tight: tool && previous && above == nil, asked: asks[item.id], above: above))
             previous = tool
         }
         return rows + sending.map(Row.sending)

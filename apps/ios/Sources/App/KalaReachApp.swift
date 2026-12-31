@@ -6,6 +6,8 @@ import SwiftUI
 struct KalaReachApp: App {
     @UIApplicationDelegateAdaptor private var delegate: AppDelegate
     @Environment(\.scenePhase) private var phase
+    /// The app was in the background.
+    @State private var away = false
 
     var body: some Scene {
         WindowGroup {
@@ -24,10 +26,18 @@ struct KalaReachApp: App {
             }
             .tint(Color.sageText)
         }
-        .onChange(of: phase, initial: true) { _, phase in
+        .onChange(of: phase, initial: true) { old, phase in
+            if case .ready(let model) = delegate.launch {
+                if old == .active { model.leaves() }
+                if phase == .background { away = true }
+                if phase == .active, away {
+                    away = false
+                    model.comesBack()
+                }
+            }
             if phase != .inactive {
                 wake(phase == .active)
-            } else if case .ready(let model) = delegate.launch {
+            } else if old == .active, case .ready(let model) = delegate.launch {
                 // The app switcher, from where it can be swiped away.
                 model.keep()
             }

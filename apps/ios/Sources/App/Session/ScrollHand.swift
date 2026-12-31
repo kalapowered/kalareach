@@ -16,6 +16,9 @@ final class ScrollHand {
     /// How long the page is, as SwiftUI has it. UIKit still has the old length when a row has just opened.
     var length: CGFloat = 0
 
+    /// Where the line about what is new stands on the page.
+    var line: CGFloat = 0
+
     /// When the room for the page last changed.
     var resized = ContinuousClock.now
 

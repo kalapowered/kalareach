@@ -31,7 +31,7 @@ final class FakeCore: CoreProtocol, @unchecked Sendable {
 
     // MARK: Machines
 
-    func active(active: Bool) {}
+    func active(active: Bool) { if active { main { $0.reached() } } }
     func networkChanged(online: Bool) {}
     func appearance(dark: Bool) {}
     func pushWaiting() -> [String] { [] }
@@ -86,6 +86,7 @@ final class FakeCore: CoreProtocol, @unchecked Sendable {
 
     func terminal(machine: String, session: String, fits: TermSize, screen: any TerminalScreen) -> RemoteTerminal {
         let terminal = FakeTerminal(noHandle: .init())
+        main { $0.reached() }
         terminal.screen = screen
         shown = terminal
         terminal.typed = { [weak self] bytes in MainActor.assumeIsolated { self?.world.typedIntoTerminal(bytes) } }

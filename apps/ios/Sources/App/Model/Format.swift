@@ -63,6 +63,20 @@ enum Words {
         millis.date.formatted(date: .omitted, time: .shortened)
     }
 
+    /// "08:13", "Yesterday 23:50", "28 Dec, 23:50". `inside` a sentence yesterday is a small word.
+    static func moment(_ date: Date, today: Date, inside: Bool = false) -> String {
+        let time = date.formatted(date: .omitted, time: .shortened)
+        let calendar = Calendar.current
+        let day = calendar.startOfDay(for: date)
+        if day == calendar.startOfDay(for: today) { return time }
+        if calendar.date(byAdding: .day, value: 1, to: day) == calendar.startOfDay(for: today) {
+            return "\(inside ? "yesterday" : "Yesterday") \(time)"
+        }
+        let style = Date.FormatStyle.dateTime.day().month(.abbreviated)
+        let year = calendar.isDate(date, equalTo: today, toGranularity: .year)
+        return "\(date.formatted(year ? style : style.year())), \(time)"
+    }
+
     /// "0.1 s", "12 s", "4 min".
     static func took(_ millis: UInt64) -> String {
         if millis < 10_000 { return String(format: "%.1f\u{A0}s", Double(millis) / 1000) }
