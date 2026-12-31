@@ -553,10 +553,12 @@ private struct ItemList: View {
         .modifier(Settles(following: following) { if !hand.scrolling { toEnd(animated: true) } })
         .overlay(alignment: .bottomTrailing) {
             // Only the button fades: what arrives in the conversation must not move with it.
+            // One that is made while Terminal is in front can stay deaf to every tap.
+            let shows = visible && (up || !atEnd || unread || jumped)
             ZStack {
-                if up || !atEnd || unread || jumped { arrow(up: up, new: tail.new, more: tail.more) }
+                if shows { arrow(up: up, new: tail.new, more: tail.more) }
             }
-            .animation(Motion.fade, value: up || !atEnd || unread || jumped)
+            .animation(Motion.fade, value: shows)
         }
         // A list that was made empty and filled a moment later now and then stayed on its first
         // message. Made anew with what has arrived, it opens at the end.

@@ -160,7 +160,12 @@ extension Screens {
     }
 
     /// They leave again before the place where they had stopped is here. It isn't lost.
-    func testLeavesWhileTheRestComes() {
+    func testLeavesWhileTheRestComes() { leaves(for: 1) }
+
+    /// It comes while they are in Terminal. The arrow is there as they return, and takes the first tap.
+    func testTheRestComesBehindTheTerminal() { leaves(for: 14) }
+
+    private func leaves(for seconds: TimeInterval) {
         opened("back-60", extra: ["-keeps"])
         XCUIDevice.shared.press(.home)
         Thread.sleep(forTimeInterval: 2)
@@ -171,7 +176,7 @@ extension Screens {
         Thread.sleep(forTimeInterval: 2)
         XCTAssertFalse(up.exists, "too late to leave before")
         tap("pane-terminal")
-        Thread.sleep(forTimeInterval: 1)
+        Thread.sleep(forTimeInterval: seconds)
         tap("pane-conversation")
         XCTAssertTrue(up.waitForExistence(timeout: 30), "no way to where the person stopped")
         up.tap()
