@@ -1741,7 +1741,6 @@ async fn a_row_that_grew_before_its_page_came_goes_on_growing() {
     talk.older().await;
     wait("all of them", || places().len() == 9).await;
     fake.say_event(more(12, 8, ", three"));
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let second = phone.screen.items.lock().unwrap()[1].what.clone();
-    assert_eq!(second, line("One, two, three"));
+    let grown = line("One, two, three");
+    wait("the third piece", || phone.screen.items.lock().unwrap()[1].what == grown).await;
 }
