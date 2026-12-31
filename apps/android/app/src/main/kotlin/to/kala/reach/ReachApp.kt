@@ -29,9 +29,16 @@ class ReachApp : Application() {
     val scope = MainScope()
     private var model: AppModel? = null
 
-    var front = false
-        private set
+    private var front = false
     private var held = 0
+
+    /** Whether the app's own window is up. The question for the unlock that a notification opens is not. */
+    var shown = false
+        set(value) {
+            field = value
+            // The app shows by itself what hasn't gone yet, and what has since.
+            if (value) Notifications.opened(this)
+        }
 
     /**
      * Keeps the core connected while something runs without a screen, such as an answer from a
@@ -116,8 +123,6 @@ class ReachApp : Application() {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 front = true
-                // The app shows by itself what hasn't gone yet, and what has since.
-                Notifications.opened(this@ReachApp)
                 activate()
                 if (!model.picking) model.bringBackAll()
                 PushSetup.refresh(this@ReachApp, model)

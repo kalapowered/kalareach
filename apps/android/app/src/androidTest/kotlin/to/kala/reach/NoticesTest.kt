@@ -67,7 +67,7 @@ class NoticesTest {
         Thread.sleep(2_000)
         val (opened, id) = push("studio", title)
         until { shown(title) != null }
-        Notifications.outcome(app, id, opened, Outcome(end.name, end, inApp), app.front)
+        Notifications.outcome(app, id, opened, Outcome(end.name, end, inApp), app.shown)
         until { words(title) == end.name }
         assertEquals(end.name, words(title))
         return id
@@ -126,7 +126,7 @@ class NoticesTest {
     fun anAnswerThatCountsIsNotSaidOverTheApp() = open { scenario ->
         val (allowed, id) = push("studio", "allowed over the app")
         until { shown("allowed over the app") != null }
-        Notifications.outcome(app, id, allowed, Outcome("Allowed", End.SETTLED, inApp = true), app.front)
+        Notifications.outcome(app, id, allowed, Outcome("Allowed", End.SETTLED, inApp = true), app.shown)
         until { shown("allowed over the app") == null }
         assertNull(shown("allowed over the app"))
         tapped("refused over the app", End.REFUSED)
@@ -135,7 +135,7 @@ class NoticesTest {
 
         // The app comes to the front through that very tap.
         scenario.moveToState(Lifecycle.State.CREATED)
-        until { !app.front }
+        until { !app.shown }
         tapped("allowed before it came", End.SETTLED, inApp = true)
         scenario.moveToState(Lifecycle.State.RESUMED)
         until { shown("allowed before it came") == null }

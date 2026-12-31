@@ -382,7 +382,7 @@ object Notifications {
             .setContentTitle(note?.title ?: context.getString(R.string.app_name))
             .setContentText(outcome.words)
             .setStyle(NotificationCompat.BigTextStyle().bigText(outcome.words))
-            .setOnlyAlertOnce(settled)
+            .setSilent(settled)
             .setAutoCancel(true)
         if (settled) result.setTimeoutAfter(10_000)
         if (settled && outcome.inApp) result.addExtras(onCard)

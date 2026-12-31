@@ -100,6 +100,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        (application as ReachApp).shown = true
         if (screens.parent == null) fillOnceDrawn()
         // What the keys are sealed with can be out of reach for a moment, right after the phone was
         // switched on for one.
@@ -113,6 +114,7 @@ class MainActivity : ComponentActivity() {
         start = null
         stoppedSince = true
         super.onStop()
+        (application as ReachApp).shown = false
         model?.let { unsent?.write(it.unsent()) }
     }
 

@@ -101,7 +101,7 @@ class AnswerService : Service() {
         val app = application as ReachApp
         if (tap.act == Tap.REMOVE) {
             Notifications.post(this, Notifications.id(tap.push), working(title).build())
-        } else if (app.front) {
+        } else if (saidInApp(tap)) {
             Notifications.hide(this, tap.push)
         } else {
             Notifications.post(this, Notifications.id(tap.push), working(title).addExtras(Notifications.onCard).build())
@@ -120,6 +120,12 @@ class AnswerService : Service() {
         }
         return START_NOT_STICKY
     }
+
+    /**
+     * The app is up, and the card of the ask can say it all. Android keeps the field of a typed reply
+     * until its notification has changed, so such a one isn't taken away.
+     */
+    private fun saidInApp(tap: Tap) = (application as ReachApp).shown && tap.act != Tap.TEXT
 
     private fun working(title: String) = Notifications.builder(this)
         .setContentTitle(title)
@@ -201,7 +207,7 @@ class AnswerService : Service() {
         if (outcome == null) {
             Notifications.again(this, done.tap, R.string.unlock_to_answer, ownPrompt = true)
         } else {
-            Notifications.outcome(this, push, done.note, outcome, inFront = (application as ReachApp).front)
+            Notifications.outcome(this, push, done.note, outcome, inFront = saidInApp(done.tap))
         }
         Unanswered.remove(this, push)
         rest()
