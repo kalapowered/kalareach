@@ -661,6 +661,23 @@ def question(r):
     r.finished()
 
 
+def two_questions(r):
+    """Each question has a row of its own, with its answer below it."""
+    before = len(r.items())
+    ask = r.ask_for(
+        "Use the AskUserQuestion tool once, with two questions in it: 'Tea or coffee?' with the "
+        "choices Tea and Coffee, and 'Morning or evening?' with the choices Morning and Evening. "
+        "Then reply with exactly the word THANKS.", "question")
+    first, second = ask["what"]["questions"]
+    got = r.answer(ask, **{"is": "replies", "replies": [
+        {"question": first["id"], "choices": ["Coffee"]}, {"question": second["id"], "text": "Noon"}]})
+    check(got["got"] == "done", f"two answers: {got}")
+    r.finished()
+    rows = [(i["what"]["title"], i["what"]["reply"]) for i in r.items()[before:]
+            if i["what"]["is"] == "asked"]
+    check(rows == [("Tea or coffee?", "Coffee"), ("Morning or evening?", "Noon")], rows)
+
+
 def plan(r):
     r.say("/plan")
     time.sleep(3)
@@ -1327,11 +1344,18 @@ def web_app(r):
     r.wait("the link", up(port), 30)
     r.wait("the page's title on the card", named(port), 15)
     r.finished()
+    # The card opens the page that Claude names, and is called like it.
+    with open(os.path.join(r.folder, "tides.html"), "w") as page:
+        page.write("<title>Tides</title>")
+    page = f"http://localhost:{port}/tides.html"
+    r.say(f"Reply with exactly the word {page}")
+    r.wait("the card to open that page", lambda: link(port)[-1]["url"] == page, 60)
+    r.finished()
     ask = r.ask_for(f"Run exactly this with {TOOL}: {stop}")
     r.answer(ask, **{"is": "allow"})
     # Without a phone that looks, kr looks once a minute.
     r.wait("the link to go", down(port), 75)
-    check(link(port)[-1]["title"] == "Round & page", link(port)[-1])
+    check(link(port)[-1]["title"] == "tides.html", link(port)[-1])
     r.finished()
     # One that Claude Code keeps as its own background work, and stops as it leaves.
     port = free_port()
@@ -1852,7 +1876,7 @@ def quit(r):
 
 # `plan` leaves Claude Code accepting edits, so it comes after the steps that need it to ask.
 STEPS = [start, trust, not_trusted, home_folder, talk, rest, allow, deny, deny_say, desk_yes, desk_no,
-         question, plan_back, edits, background_ask, made_files, no_main, interrupt, queue, queue_while_asked, queue_after, held, no_pushary, attach, restart, plan, resume, stream, pickers, long_message, ultracode, compact,
+         question, two_questions, plan_back, edits, background_ask, made_files, no_main, interrupt, queue, queue_while_asked, queue_after, held, no_pushary, attach, restart, plan, resume, stream, pickers, long_message, ultracode, compact,
          own_command, printed, panel, init, new_and_back, web_app, suspend, print_mode, from_make, hooks_off, left_arrow, left_behind, dialogs,
          autocompact_notice, killed_midway, quit]
 
