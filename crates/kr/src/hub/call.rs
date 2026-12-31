@@ -3,7 +3,7 @@
 //! What a phone or `kr` can ask for. Each call ends here in one match.
 
 use super::session::{Act, Done, Mail, is_stop};
-use super::{Hub, Times, Who, settings, start};
+use super::{Hub, Live, Times, Who, settings, start};
 use crate::plugins::apps;
 use crate::really::away;
 use crate::term::key_bytes;
@@ -51,13 +51,14 @@ pub(super) async fn call(
             hub.mail(&session, |done| Mail::Output { item, done }).await
         }
         Call::Close { session } => hub.mail(&session, |done| Mail::Close { done }).await,
-        Call::Older { session, before, limit } => match hub.state().sessions.get(&session) {
-            Some(live) => {
-                let (items, older) = live.talk.before(before, limit.min(500) as usize);
-                Got::Items { items, older }
+        Call::Older { session, before, limit } => {
+            let before = |live: &Live| live.talk.before(before, limit.min(500) as usize);
+            let found = hub.state().sessions.get(&session).map(before);
+            match found {
+                Some((items, older)) => Got::Items { items, older },
+                None => hub.not_there(&session),
             }
-            None => gone(),
-        },
+        }
         Call::Seen { session } => {
             hub.update(&session, |live| {
                 live.restored = false;
@@ -287,12 +288,20 @@ impl Hub {
     }
 
     async fn mail(&self, session: &str, letter: impl FnOnce(Done) -> Mail) -> Got {
-        let Some(mail) = self.mail_of(session) else { return gone() };
+        let Some(mail) = self.mail_of(session) else { return self.not_there(session) };
         let (done, got) = oneshot::channel();
         if mail.send(letter(done)).await.is_err() {
             return gone();
         }
         got.await.unwrap_or_else(|_| gone())
+    }
+
+    /// Why nothing can be done in this session.
+    fn not_there(&self, session: &str) -> Got {
+        match self.is_silent(session) {
+            true => no(Why::NotNow, "This session doesn't answer yet. Try again in a moment."),
+            false => gone(),
+        }
     }
 }
 

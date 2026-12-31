@@ -13,6 +13,8 @@ mod names;
 mod plugin;
 mod port;
 mod scripts;
+#[cfg(unix)]
+mod silent;
 
 use kr_core::*;
 use kr_wire::{
@@ -59,6 +61,8 @@ struct Phone {
     failed: Mutex<usize>,
     /// How the questions ended that somebody answered, by their ids.
     over: Mutex<Vec<(String, AskOver)>>,
+    /// The session is closed, and its screen with what stood in it.
+    ended: Mutex<bool>,
 }
 
 impl MachinesListener for Phone {
@@ -102,7 +106,9 @@ impl ConversationListener for Phone {
         *self.screen.lock().unwrap() = screen;
     }
     fn link(&self, _link: MachineLink) {}
-    fn ended(&self) {}
+    fn ended(&self) {
+        *self.ended.lock().unwrap() = true;
+    }
 }
 
 impl TransferProgress for Phone {

@@ -19,7 +19,7 @@ use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
 /// A holder that hasn't answered for this long hangs, unless the others are as slow.
-const HANGS: Duration = Duration::from_secs(5);
+const HANGS: Duration = Duration::from_secs(2);
 /// One that can't be taken in is asked again less and less often, down to this.
 const AGAIN: Duration = Duration::from_secs(60);
 
@@ -88,7 +88,7 @@ pub async fn keep_trying(hub: Arc<Hub>, id: String) {
             return;
         }
         if !paths::session_socket(&id).exists() {
-            return hub.forget_later(&id);
+            return hub.is_gone(&id);
         }
         sleep(pause).await;
         pause = (pause * 2).min(AGAIN);

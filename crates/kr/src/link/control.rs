@@ -9,11 +9,11 @@
 use super::Link;
 use super::phones::Caller;
 use super::stream::failure;
-use crate::hub::{Looking, Now, Times, Who, size, split_asks, split_buttons};
+use crate::hub::{Hub, Looking, Now, Times, Who, size, split_asks, split_buttons};
 use crate::plugins::apps;
 use kr_net::iroh::endpoint::{Connection, SendStream};
 use kr_net::{Frames, send};
-use kr_wire::{Call, Event, Got, Hello, Item, Removal, Request, What, Why, closed};
+use kr_wire::{Call, Event, Got, Hello, Item, Removal, Request, Session, What, Why, closed};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
@@ -310,11 +310,25 @@ async fn done(link: &Link, caller: &Caller, key: Option<String>, times: Times, c
 
 /// A conversation that the phone follows.
 struct Followed {
-    _looking: Looking,
+    /// None while the session doesn't answer yet.
+    looking: Option<Looking>,
     has: Has,
 }
 
+/// The phone looks at the session from now on. Also what it doesn't have yet.
+fn follow(hub: &Arc<Hub>, caller: &Caller, session: &str, has: Has) -> (Followed, Vec<Event>) {
+    let there = hub.session(session).is_some();
+    let looking = there.then(|| hub.looking(session, &caller.pairing));
+    // Followed first, then read: what changes in between comes twice, which does no harm, and never
+    // not at all.
+    let items = hub.items(session, &has.epoch, has.rev);
+    let screen = hub.screen(session);
+    let screen = screen.map(|screen| Event::Screen { session: session.to_owned(), screen });
+    (Followed { looking, has }, items.into_iter().chain(screen).collect())
+}
+
 /// How far the phone has a conversation.
+#[derive(Default)]
 struct Has {
     epoch: String,
     rev: u64,
@@ -405,24 +419,33 @@ async fn feed(
                     vec![Event::Reply { id, got: Got::Done }]
                 }
                 Some(Command::Follow { id, session, epoch, after }) => {
-                    if hub.session(&session).is_none() {
+                    // Asked first: it may answer at this moment.
+                    let silent = hub.is_silent(&session);
+                    if !silent && hub.session(&session).is_none() {
                         let failure = failure(Why::Gone, "This session has ended.");
                         vec![Event::Reply { id, got: Got::No { failure } }]
                     } else {
-                        let looking = hub.looking(&session, &caller.pairing);
-                        // Followed first, then read: what changes in between comes twice, which
-                        // does no harm, and never not at all.
-                        let items = hub.items(&session, &epoch, after);
-                        let screen = hub.screen(&session);
                         let has = Has { epoch, rev: after, writing: None };
-                        followed.insert(session.clone(), Followed { _looking: looking, has });
-                        let screen = screen.map(|screen| Event::Screen { session, screen });
-                        let reply = Event::Reply { id, got: Got::Done };
-                        [Some(reply), items, screen].into_iter().flatten().collect()
+                        let (follows, now) = follow(&hub, &caller, &session, has);
+                        followed.insert(session, follows);
+                        [vec![Event::Reply { id, got: Got::Done }], now].concat()
                     }
                 }
             },
             change = changes.recv() => match change {
+                // It answers only now, and this phone looks at it. One that was hidden by a `kr open`
+                // in it is said to have ended, but not to a phone that has opened it.
+                Ok(Event::Session { session: Session { id, .. } } | Event::Ended { session: id })
+                    if followed.get(&id).is_some_and(|held| held.looking.is_none())
+                        && hub.session(&id).is_some() =>
+                {
+                    let held = followed.remove(&id);
+                    let has = held.map(|held| held.has).unwrap_or_default();
+                    let (follows, now) = follow(&hub, &caller, &id, has);
+                    let session = hub.session(&id).map(|session| Event::Session { session });
+                    followed.insert(id, follows);
+                    session.into_iter().chain(now).collect()
+                }
                 Ok(event) => {
                     let wanted = match &event {
                         Event::Items { session, .. } | Event::Screen { session, .. } => {
@@ -446,6 +469,12 @@ async fn feed(
                 // Too many changes for this phone to keep up: everything again, and what is new in
                 // the conversations that it follows.
                 Err(RecvError::Lagged(_)) => {
+                    // That a session answers now may be among them.
+                    for (session, held) in &mut followed {
+                        if held.looking.is_none() && hub.session(session).is_some() {
+                            held.looking = Some(hub.looking(session, &caller.pairing));
+                        }
+                    }
                     let (now, again) = hub.watch();
                     changes = again;
                     let removals = link.inner.phones.removals();
@@ -469,7 +498,7 @@ async fn feed(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kr_wire::{MAX_FRAME, Session, frame};
+    use kr_wire::{MAX_FRAME, frame};
     use serde_json::json;
 
     #[test]

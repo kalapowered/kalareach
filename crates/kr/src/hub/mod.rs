@@ -34,6 +34,7 @@ mod serve;
 mod session;
 mod settings;
 mod shell;
+mod silent;
 mod start;
 mod stash;
 mod talk;
@@ -130,6 +131,8 @@ struct State {
     before: Vec<list::Entry>,
     /// Sessions whose holder went without a word. They stay in the list until the next reboot.
     lost: Vec<list::Entry>,
+    /// Those whose holder is there and hasn't answered yet, as the phones see them until then.
+    silent: BTreeMap<String, Session>,
     /// Whether the computer is kept awake.
     awake: Staying,
     /// The last sessions that ended. Their holders linger for a moment and are not taken in again.
@@ -445,6 +448,7 @@ impl Hub {
             pending: BTreeMap::new(),
             before: Vec::new(),
             lost: Vec::new(),
+            silent: BTreeMap::new(),
             ended: Vec::new(),
             struck: None,
             going: BTreeSet::new(),
@@ -508,9 +512,10 @@ impl Hub {
     /// drops what it has and calls this again.
     pub fn watch(&self) -> (Now, broadcast::Receiver<Event>) {
         let state = self.state();
+        let shown = state.shown().map(|live| live.info.clone());
         let now = Now {
             machine: state.machine.clone(),
-            sessions: state.shown().map(|live| live.info.clone()).collect(),
+            sessions: shown.chain(state.silent.values().cloned()).collect(),
             asks: state.asks.open(),
             apps: offered(&state.apps),
         };
@@ -1060,19 +1065,6 @@ impl Hub {
         }
     }
 
-    /// The holder of a session is there and doesn't answer. What the list said of it stays there
-    /// until it does or is gone, because the computer may restart before that.
-    fn keep_silent(&self, session: &str) {
-        let mut state = self.state();
-        let State { sessions, lost, before, .. } = &mut *state;
-        if !sessions.contains_key(session)
-            && !lost.iter().any(|entry| entry.id == session)
-            && let Some(entry) = before.iter().find(|entry| entry.id == session)
-        {
-            lost.push(entry.clone());
-        }
-    }
-
     fn forget_later(&self, session: &str) {
         let mut state = self.state();
         state.lost.retain(|entry| entry.id != session);
@@ -1298,9 +1290,13 @@ impl Hub {
         live.refresh(&state.asks);
         let (session, hidden) = (live.info.clone(), live.hidden);
         state.lost.retain(|entry| entry.id != session.id);
+        let was_silent = state.silent.remove(&session.id).is_some();
         state.sessions.insert(session.id.clone(), live);
-        if !hidden {
-            self.send(Event::Session { session });
+        match hidden {
+            false => self.send(Event::Session { session }),
+            // The phones have seen it until now.
+            true if was_silent => self.send(Event::Ended { session: session.id }),
+            true => {}
         }
         drop(state);
         self.list.notify_one();
@@ -1385,7 +1381,7 @@ impl Hub {
         while unsure() {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        self.session(session).is_none() && !self.frozen()
+        self.session(session).is_none() && !self.is_silent(session) && !self.frozen()
     }
 
     /// The session is over for good. `meant` as in `News::Ended`.
