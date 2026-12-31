@@ -2173,12 +2173,28 @@ impl Task {
             None => self.plain,
         };
         match sent.filter(|sent| sent.counts() && (sent.first..=self.number).contains(&front)) {
-            Some(sent) => {
-                let info = self.cx.hold.info().await;
-                info.is_ok_and(|info| info.desk.typed <= sent.began)
-            }
+            Some(sent) => self.desk_rests_since(sent.began).await,
             None => false,
         }
+    }
+
+    /// Whether a line with this number was written for the command line that runs, and not for a
+    /// program of it that has read something and is gone: what comes for that may be more of the
+    /// same.
+    async fn was_for_line(&self, front: u64) -> bool {
+        let Some(line) = &self.command else { return false };
+        // A phone that hasn't seen the first program yet means whichever is in front.
+        let gone = self.shell.has_read(line.front)
+            && !(front == line.front && self.shell.has_read(self.number));
+        front == self.number
+            || (line.front..self.number).contains(&front)
+                && !gone
+                && self.desk_rests_since(line.began).await
+    }
+
+    /// Whether nobody has typed at the desk since then. That may have ended a program that read.
+    async fn desk_rests_since(&self, began: u64) -> bool {
+        self.cx.hold.info().await.is_ok_and(|info| info.desk.typed <= began)
     }
 
     /// The session has just begun, and the shell isn't at its first prompt yet. zsh gives each
@@ -2984,14 +3000,11 @@ impl Task {
                 .is_some_and(|line| (line.front..=self.number).contains(&front));
         // A line for the command that runs is for that command line, also when another of its
         // programs is in front by now: then it waits for the prompt, and no program gets it.
-        let line = self.command.as_ref().filter(|line| {
-            let reads = line.interactive || line.read;
-            self.over.is_none() && !reads
-        });
+        let waits = |line: &Running| self.over.is_none() && !line.interactive && !line.read;
         let was_for_prompt = is_line && self.was_for_prompt(front).await;
         let for_line = matches!(act, Act::Say { .. })
-            && line
-                .is_some_and(|line| was_for_prompt || (line.front..=self.number).contains(&front));
+            && self.command.as_ref().is_some_and(waits)
+            && (was_for_prompt || self.was_for_line(front).await);
         let current = front == number && !gone && !taken;
         // Before the first prompt it may be the answer to what the start file asks: on a card, or
         // on the screen.

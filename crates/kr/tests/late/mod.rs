@@ -107,6 +107,91 @@ async fn words_behind_the_last_line_that_a_program_read_are_no_command() {
     }
 }
 
+/// The program has ended, but not the command line that it was a part of.
+#[tokio::test(flavor = "multi_thread")]
+async fn words_for_one_program_of_a_line_are_no_command_behind_that_line() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    // Those of a line in which nothing reads are for the prompt.
+    let sleeps = "sleep 1.5; sleep 1.5";
+    shell.start_program(sleeps).await;
+    let front = shell.now().front;
+    wait("the next one", || (shell.now().front != front).then_some(())).await;
+    shell.says_late(front, "echo ne''xt");
+    assert_eq!(shell.done("echo ne''xt").await.output.trim(), "next");
+    shell.over("echo ne''xt").await;
+
+    *shell.phone.refused.lock().unwrap() = Some(Vec::new());
+    let mut desk = Desk::opens(&machine, &shell.session);
+    for (line, at_the_desk) in [("head -1 > notes; sleep 3", false), ("cat > notes; sleep 3", true)]
+    {
+        shell.start_program(line).await;
+        let front = shell.now().front;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        match at_the_desk {
+            true => desk.types("\x04"),
+            false => shell.say("first", Vec::new()),
+        }
+        wait("the next one", || (shell.now().front != front).then_some(())).await;
+        shell.says_late(front, "touch late");
+        shell.refuses().await;
+        shell.back().await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!machine.home.join("work/late").exists());
+    }
+}
+
+/// Two programs of one line read. What was written for the first one is for nobody, and what a phone
+/// sent before it had seen any of them is for the one in front.
+#[tokio::test(flavor = "multi_thread")]
+async fn words_for_the_first_of_two_that_read_are_no_command() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    *shell.phone.refused.lock().unwrap() = Some(Vec::new());
+    let read = |name: &str| {
+        std::fs::read_to_string(machine.home.join("work").join(name)).unwrap_or_default()
+    };
+    for (line, ended) in [
+        ("head -1 > a; cat > b", false),
+        ("head -1 > a; cat > b", true),
+        ("head -1 > a; cat > b; sleep 3", true),
+    ] {
+        for unseen in [false, true] {
+            let before = shell.now().front;
+            shell.start_program(line).await;
+            let first = shell.now().front;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            shell.say("one", Vec::new());
+            wait("the second", || (shell.now().front != first).then_some(())).await;
+            let second = shell.now().front;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            shell.say("two", Vec::new());
+            wait("it has read", || (read("b") == "two\n").then_some(())).await;
+            if ended {
+                shell.press("ctrl+d");
+                wait("its end", || (shell.now().front != second).then_some(())).await;
+            }
+            shell.says_late(if unseen { before } else { first }, "touch late");
+            if unseen && !ended {
+                wait("it reads", || (read("b") == "two\ntouch late\n").then_some(())).await;
+            } else {
+                shell.refuses().await;
+            }
+            if !ended {
+                shell.press("ctrl+d");
+            }
+            shell.back().await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert!(!machine.home.join("work/late").exists());
+            assert_eq!(read("a"), "one\n");
+        }
+    }
+}
+
 /// The start file waits a moment for an answer and goes on without one.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answer_that_the_start_file_waited_for_no_longer_is_no_command() {
