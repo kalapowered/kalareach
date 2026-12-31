@@ -263,7 +263,9 @@ private struct NeedsYouView: View {
             advance()
             return
         }
-        if case .answered(let by, let reply) = model.ended[shown.id], !model.withdrawn.contains(shown.id) {
+        // Not what this phone answered itself, on a card or from its lock screen.
+        let own = model.withdrawn.contains(shown.id) || model.answeringOutside.contains(shown.id)
+        if case .answered(let by, let reply) = model.ended[shown.id], !own {
             faster = "\(by ?? "Somebody at \(shown.machine.name)") already answered: \(reply)"
             Task {
                 try? await Task.sleep(for: .seconds(2))

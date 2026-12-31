@@ -75,6 +75,9 @@ final class AppModel {
     var withdrawn: Set<String> = []
     /// Answers on their way, or confirmed a moment ago.
     var answering: [String: Answering] = [:]
+    /// Asks that a button of a notification answers now: whoever answers then, nobody was faster than this
+    /// phone, or the notification says so.
+    @ObservationIgnored var answeringOutside: Set<String> = []
     /// Answers that haven't reached their computer, and messages that were reported as not sent:
     /// for when the app is left.
     @ObservationIgnored var deliveries: [String: Delivery] = [:]

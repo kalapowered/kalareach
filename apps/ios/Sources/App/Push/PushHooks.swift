@@ -9,8 +9,6 @@ import os
 
 @MainActor
 enum PushHooks {
-    /// For the one button that needs the whole core.
-    private static var core: (any CoreProtocol)?
     private static let log = Logger(subsystem: "to.kala.reach", category: "push")
 
     /// Buttons that are still at work. The connections stay open for them.
@@ -21,10 +19,6 @@ enum PushHooks {
         let request: UNNotificationRequest
         var spoke = false
         init(_ request: UNNotificationRequest) { self.request = request }
-    }
-
-    static func started(core: any CoreProtocol) {
-        self.core = core
     }
 
     /// The system gave this phone a push token. The core registers it and gives every machine its
@@ -45,7 +39,7 @@ enum PushHooks {
 
     /// A button of a notification, pressed while the app was away. It returns when the machine has
     /// said yes or no, and the notification says which.
-    static func handle(_ response: UNNotificationResponse) async {
+    static func handle(_ response: UNNotificationResponse, _ model: AppModel?) async {
         guard response.actionIdentifier != UNNotificationDismissActionIdentifier else { return }
         let press = Press(response.notification.request)
         answering += 1
@@ -56,11 +50,11 @@ enum PushHooks {
             let words = outcome("It may not have arrived. Open the app to check.", on: press.request, failed: true)
             UNUserNotificationCenter.current().add(words)
         }
-        await run(response, press)
+        await run(response, press, model)
         more.end()
     }
 
-    private static func run(_ response: UNNotificationResponse, _ press: Press) async {
+    private static func run(_ response: UNNotificationResponse, _ press: Press, _ model: AppModel?) async {
         let shown = press.request.content
         // What a button does comes from the sealed note, and only on a notification that the extension
         // wrote: whoever delivers a push could pass it by and put other words over the note.
@@ -81,8 +75,8 @@ enum PushHooks {
         }
         do {
             if response.actionIdentifier == PushCategories.remove, case .paired(let phone, let name) = note.what {
-                guard let core else { throw Trouble.Here(text: "Open the app to remove it.") }
-                try await core.removePhone(machine: note.machine, phone: phone)
+                guard let model else { throw Trouble.Here(text: "Open the app to remove it.") }
+                try await model.core.removePhone(machine: note.machine, phone: phone)
                 await say("Removed \(name)", on: press, failed: false, inFront: true)
                 return
             }
@@ -90,8 +84,13 @@ enum PushHooks {
                 await say("That didn't work. Open the app to try again.", on: press, failed: true)
                 return
             }
+            let ask = asked(by: note).map { OpenAsk.key(note.machine, $0) }
+            if let ask { model?.answeringOutside.insert(ask) }
+            defer { if let ask { model?.answeringOutside.remove(ask) } }
             // The system gives a button about twenty seconds, and saying what happened needs some of it.
             try await answerFromPush(note: note, answer: answer, seconds: 15, keep: KeychainStore())
+            // A sheet that still shows it goes on to the next one.
+            if let ask { model?.withdrawn.insert(ask) }
             await say(words, on: press, failed: false)
         } catch Trouble.Refused(why: .alreadyAnswered, let text) {
             await say(text, on: press, failed: true, over: true)
@@ -116,6 +115,14 @@ enum PushHooks {
         // of such a build can be on a screen any more: two days after the last phone left it.
         return shown.title == note.title && shown.body == note.body && shown.subtitle.isEmpty
             && shown.categoryIdentifier == PushCategories.identifier(for: note.what)
+    }
+
+    private static func asked(by note: Note) -> String? {
+        switch note.what {
+        // The last one has buttons where all of its words are on the notification's card.
+        case .permission(let ask), .question(let ask, _, _, _), .needsYou(let ask): ask
+        default: nil
+        }
     }
 
     private static func answer(to response: UNNotificationResponse, note: Note) -> (Answer, String)? {

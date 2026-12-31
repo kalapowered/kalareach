@@ -41,7 +41,6 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         }
         do {
             let core = try Core(setup: try Self.setup(), keep: KeychainStore())
-            PushHooks.started(core: core)
             launch = .ready(AppModel(core: core))
         } catch {
             launch = .failed(Trouble.words(error))
@@ -121,7 +120,8 @@ extension AppDelegate: @preconcurrency UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
     ) async {
         guard [UNNotificationDefaultActionIdentifier, PushCategories.open].contains(response.actionIdentifier) else {
-            await PushHooks.handle(response)
+            let model: AppModel? = if case .ready(let model) = launch { model } else { nil }
+            await PushHooks.handle(response, model)
             return
         }
         let info = response.notification.request.content.userInfo
