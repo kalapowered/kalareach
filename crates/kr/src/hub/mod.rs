@@ -630,10 +630,12 @@ impl Hub {
         talk.and_then(|talk| talk.last_wrote()).unwrap_or_default().to_owned()
     }
 
-    /// Whether somebody has seen this session since then, typed in it or written to its agent.
+    /// Whether somebody has seen this session since then, typed in it or written to its agent. A
+    /// phone that has it open shows what comes.
     pub fn met_since(&self, session: &str, at: u64) -> bool {
         self.state().sessions.get(session).is_some_and(|live| {
-            [live.looked, live.phone_typed, live.desk.typed].iter().any(|when| *when > at)
+            !live.lookers.is_empty()
+                || [live.looked, live.phone_typed, live.desk.typed].iter().any(|when| *when > at)
                 || live.talk.said_since(at)
         })
     }

@@ -363,6 +363,24 @@ async fn a_question_at_the_end_of_a_turn_stays_until_somebody_has_seen_it() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_turn_that_ends_in_front_of_somebody_rings_no_phone() {
+    let mut test = Test::new(&["p1", "p2"]).await;
+    typed_ago(&test, Duration::from_secs(600));
+    let looking = test.pusher.hub.looking("s1", "p1");
+    // It was opened before the turn ended, and nothing says that it is seen again.
+    std::thread::sleep(Duration::from_millis(5));
+    for line in ["May the beta start at noon?", "All files are in their place."] {
+        turn_ends(&test, line).await;
+        test.quiet().await;
+    }
+    drop(looking);
+    test.quiet().await;
+    std::thread::sleep(Duration::from_millis(5));
+    turn_ends(&test, "Or shall it start at one?").await;
+    assert_ne!(test.next().await.pass, test.next().await.pass);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_question_from_before_a_restart_stays_until_somebody_has_seen_it() {
     let record = std::env::temp_dir().join(format!("kr-asked-{}.json", std::process::id()));
     let at = now() - 60_000;
