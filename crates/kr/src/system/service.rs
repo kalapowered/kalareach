@@ -255,6 +255,10 @@ fn agent(kr: &Path) -> String {
 /// Remove it once no version up to 0.1.1968 is left to update from.
 #[cfg(target_os = "macos")]
 pub fn refresh_service() {
+    // What launchd reads isn't for the home of a test.
+    if std::env::var_os("KR_HOME").is_some() {
+        return;
+    }
     let file = plist();
     let Ok(now) = std::fs::read_to_string(&file) else { return };
     if now == agent(&paths::main_kr()) && paths::main_kr().exists() {

@@ -23,6 +23,17 @@ static HEALTHY: AtomicBool = AtomicBool::new(false);
 /// version before takes over.
 pub fn on_start() {
     let installed = versions::installed();
+    // macOS starts a copy that only a running version renews. One that was left behind, by a way
+    // back that was cut short for one, would be started for ever if it can't stay up.
+    #[cfg(target_os = "macos")]
+    if let Some(installed) = installed.as_deref().filter(|installed| *installed != VERSION)
+        && versions::running_installed()
+        // Without that file there is only this program to start, again and again.
+        && versions::program(installed).exists()
+    {
+        let error = run::restart();
+        eprintln!("Couldn't start the installed version: {error}");
+    }
     let worn_out = state::change(|state| {
         // A trial of another version than the installed one, which runs: the power went before the
         // switch. What was to be gone back to still is. Where this one is what was to be gone back
@@ -84,14 +95,14 @@ pub fn healthy(answers: fn() -> bool) {
         let Ok(Some(lock)) = versions::wait_for_updates(Duration::from_secs(20 * 60)) else {
             return;
         };
-        #[cfg(target_os = "macos")]
-        crate::system::refresh_service();
         for left in crate::shell::refresh() {
             tracing::warn!("start files: {left}");
         }
         // With the lock nobody is switching, so a trial of another version is one that never took
         // over.
         if versions::installed().as_deref() == Some(VERSION) {
+            #[cfg(target_os = "macos")]
+            crate::system::refresh_service();
             let _ = state::change(|state| state.trial = None);
         }
         versions::remove_unused(&lock);
