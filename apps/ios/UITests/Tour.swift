@@ -1233,7 +1233,10 @@ class Screens: XCTestCase {
         open("agents", extra: ["-orders", "300"])
         notNow()
         let (all, close) = openLongReport()
-        XCTAssertTrue(app.staticTexts["The page of orders is safe, but two of its calls are slow."].firstMatch.isHittable)
+        // The row under the page begins with the same words.
+        let starts = app.staticTexts.matching(identifier: "The page of orders is safe, but two of its calls are slow.")
+        let start = starts.element(boundBy: starts.count - 1)
+        XCTAssertTrue(start.wait(for: \.isHittable, toEqual: true, timeout: 3), "the page doesn't begin at its top")
         shot("44-long-page")
         let end = app.staticTexts["That is all that I found."].firstMatch
         for _ in 0..<80 where !(end.exists && end.isHittable) { app.swipeUp(velocity: .fast) }
@@ -1249,7 +1252,7 @@ class Screens: XCTestCase {
         let card = app.descendants(matching: .any).matching(identifier: "ask-card").firstMatch
         for _ in 0..<40 {
             if inReach(element), !card.exists || element.frame.maxY < card.frame.minY { return }
-            app.swipeUp(velocity: element.exists ? .default : .fast)
+            app.swipeUp(velocity: element.exists && element.frame.minY < 2 * app.frame.height ? .default : .fast)
         }
     }
 
