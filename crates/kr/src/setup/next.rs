@@ -53,7 +53,9 @@ pub fn say(fresh: bool, added: &[Start]) {
                 println!("KalaReach leaves windows like this one alone. To add it, type:");
                 type_this(&full_path(&current.name));
             } else if fresh {
-                println!("This one was open before. To add it, type:");
+                println!(
+                    "Windows that are open already, like this one, don't yet. To add one, type in it:"
+                );
                 type_this(&again);
             } else {
                 println!("To add this window to your phone, type:");
