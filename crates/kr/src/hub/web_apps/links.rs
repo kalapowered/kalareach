@@ -8,6 +8,9 @@ use std::collections::BTreeMap;
 /// A longer address isn't one that a person opens.
 const LONGEST: usize = 2048;
 
+/// What a sentence or Markdown puts right behind an address. Not `_`, `~` or `-`: a token may end with them.
+const BEHIND: &str = ".,;:!*)]。，、；：！？）】」』》”";
+
 /// Tells of the addresses in the text, styled or not: the last one of each port.
 pub fn look(cx: &Cx, text: &str) {
     let last: BTreeMap<_, _> = find(text).into_iter().map(|(url, port)| (port, url)).collect();
@@ -32,7 +35,7 @@ fn find(text: &str) -> Vec<(String, u16)> {
             .enumerate()
             .find(|&(count, (_, c))| count == LONGEST || c.is_whitespace() || "\"'<>`".contains(c));
         let url = rest[..end.map_or(rest.len(), |(_, (at, _))| at)]
-            .trim_end_matches(['.', ',', ';', ':', ')', ']']);
+            .trim_end_matches(|c| BEHIND.contains(c));
         let Some((scheme, after)) = url.split_once("://") else { continue };
         if scheme != "http" && scheme != "https" {
             continue;
@@ -89,5 +92,20 @@ mod tests {
     fn an_address_is_read_through_what_styles_and_places_it() {
         let printed = "\x1b]0;web\x07\x1b[2K\x1b(B\x1b[1mLocal:\x1b[0m http://\x1b[1mlocalhost\x1b[m\x1b[K:5173/\x1b[40Gready";
         assert_eq!(super::find(printed), [("http://localhost:5173/".to_owned(), 5173)]);
+    }
+
+    #[test]
+    fn an_address_ends_before_what_a_sentence_or_markdown_puts_behind_it() {
+        for (said, opens) in [
+            ("**http://127.0.0.1:8000/tides.html**", "http://localhost:8000/tides.html"),
+            ("**http://localhost:5173/**", "http://localhost:5173/"),
+            ("**[The page](http://localhost:3000/a.html)**.", "http://localhost:3000/a.html"),
+            ("It's up at http://localhost:3000/a.html!", "http://localhost:3000/a.html"),
+            ("打开 http://localhost:3000/a.html。", "http://localhost:3000/a.html"),
+            ("http://localhost:8888/?token=ab_", "http://localhost:8888/?token=ab_"),
+        ] {
+            let found: Vec<_> = super::find(said).into_iter().map(|(url, _)| url).collect();
+            assert_eq!(found, [opens], "{said}");
+        }
     }
 }
