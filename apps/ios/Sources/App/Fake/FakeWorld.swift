@@ -313,19 +313,27 @@ final class FakeWorld {
         // A question comes while the person does something in the first session that was opened.
         if scenario.hasPrefix("asks-over"), !asksOver {
             asksOver = true
-            var ask = scenario == "asks-over" ? FakeData.migration : FakeData.one
+            var ask = scenario == "asks-over-choice" ? FakeData.one : FakeData.migration
             ask.session = "claude"
-            after(20_000) { [ask] in
-                self.cards[0].asks = [ask]
+            var asks = [ask]
+            if scenario == "asks-over-two" {
+                asks.append(FakeData.release)
+                asks[1].session = "codex"
+            }
+            after(20_000) { [asks] in
+                self.cards[0].asks = asks
                 self.publish()
             }
         }
-        // Its `kr` has just started: an ask of before comes back some seconds after the first list.
+        // Its `kr` has just started: an ask of before comes back some seconds after the first list, and under
+        // another name, because a phone takes for over what that list doesn't have.
         if scenario == "two-questions-late", session == "claude", !asksOver {
             asksOver = true
             after(2_000) { self.publish() }
             after(7_000) {
-                self.cards[0].asks.append(FakeData.migration)
+                var again = FakeData.migration
+                again.id = "ask-migrate-again"
+                self.cards[0].asks.append(again)
                 self.publish()
             }
         }

@@ -826,7 +826,8 @@ class Screens: XCTestCase {
         XCTAssertTrue(exists("not-now"), "nothing asks")
         XCTAssertTrue(exists("session-title", timeout: 10), "it didn't open")
         XCTAssertTrue(app.staticTexts["npm run migrate -- --env staging"].firstMatch.waitForExistence(timeout: 15), "it never came")
-        XCTAssertFalse(exists("not-now", timeout: 5), "another session's question is over it")
+        // It has another name than the notification, which is given up 15 seconds after the tap.
+        XCTAssertFalse(exists("not-now", timeout: 14), "another session's question is over it")
         tap("back")
         XCTAssertTrue(exists("not-now", timeout: 10), "the other question is lost")
         // Somebody answered it at the computer before the tap, so it never comes.
@@ -835,6 +836,23 @@ class Screens: XCTestCase {
         XCTAssertTrue(exists("session-title", timeout: 10), "it didn't open")
         XCTAssertFalse(exists("not-now", timeout: 5), "the other question didn't wait")
         XCTAssertTrue(exists("not-now", timeout: 20), "the other question waits for one that is over")
+    }
+
+    /// In Terminal the sheet shows the tapped question, and "Not now" there lets the next one come.
+    func testAnotherQuestionComesAfterNotNow() {
+        open("asks-over-two", extra: ["-tapped-outside"])
+        tap("session-claude")
+        tap("pane-terminal")
+        XCUIDevice.shared.press(.home)
+        // Both come 20 seconds after the session was opened.
+        Thread.sleep(forTimeInterval: 22)
+        app.activate()
+        XCTAssertTrue(exists("not-now", timeout: 10), "the tapped one didn't rise")
+        XCTAssertTrue(app.staticTexts["npm run migrate -- --env staging"].firstMatch.exists, "it is another one")
+        tap("not-now")
+        XCTAssertTrue(
+            app.staticTexts["Which branch should the release be cut from?"].firstMatch.waitForExistence(timeout: 8),
+            "the other one waits for one that was put off")
     }
 
     /// Two wait in one session, and the notification of the later one is tapped. Somebody has just read that one,

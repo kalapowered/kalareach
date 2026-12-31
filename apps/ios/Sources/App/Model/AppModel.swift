@@ -285,6 +285,7 @@ final class AppModel {
     }
 
     func putOff(_ ask: String) {
+        if tapped?.ask == ask { tapped = nil }
         // Its answer is on the way. Should that fail, it comes up when the app is opened the next time.
         if answering[ask]?.state == .sending { return leaveUnseen([ask]) }
         // Only by number, and not once it has left its computer's list: when `kr` has started again an ask isn't
@@ -356,8 +357,10 @@ final class AppModel {
             self.tapped = nil
         } else if tappedMissing == nil {
             tappedMissing = Task { [weak self] in
-                guard (try? await Task.sleep(for: .seconds(15))) != nil, self?.tapped?.there == false else { return }
-                self?.tapped = nil
+                guard (try? await Task.sleep(for: .seconds(15))) != nil, let self, let tapped = self.tapped,
+                      !tapped.there else { return }
+                // `kr` gives a question that its first list came without another name. Its card is on the page.
+                self.tapped = openAsks.first { $0.ref == tapped.ref }.map { ($0.id, tapped.ref, there: true) }
             }
         }
     }

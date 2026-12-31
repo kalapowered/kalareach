@@ -64,7 +64,7 @@ extension AppModel {
             return
         }
         // Found out while nobody was looking: it can't wait for somebody to open the account page.
-        if account.warning != nil, !warned {
+        if account.warning != nil, !warned, openedAsk == nil {
             warned = true
             accountSheet = true
             return

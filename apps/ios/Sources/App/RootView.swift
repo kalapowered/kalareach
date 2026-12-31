@@ -138,7 +138,8 @@ struct RootView: View {
             }
     }
 
-    private var waiting: [String] { model.asksToShow.map(\.id) }
+    /// What may rise, and whether a tapped one holds the rest back: when that is over, an offer comes too.
+    private var waiting: [String] { [model.openedAsk ?? ""] + model.asksToShow.map(\.id) }
 
     private func showAsks() {
         needsYou.update(model: model, active: phase == .active)

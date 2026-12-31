@@ -421,7 +421,7 @@ enum FakeData {
         case "aliases":
             cards[0].apps.append(InstalledApp(
                 id: "alias/work", name: "work", new: false, agent: true, hint: "codex --profile work"))
-        case "long-talk", "long-way", "new-phone", "added-late", "asks-over", "asks-over-choice":
+        case "long-talk", "long-way", "new-phone", "added-late", "asks-over", "asks-over-choice", "asks-over-two":
             cards[0].asks = []
         case "asks-later":
             cards[0].asks = []
