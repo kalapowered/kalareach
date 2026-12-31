@@ -149,6 +149,27 @@ async fn a_held_message_that_was_sent_is_no_longer_held_for_an_earlier_version()
     });
 }
 
+/// The program and its module end sooner than the holder has written down that the message arrived.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_ends_its_program_has_arrived() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    small(&machine.home);
+    machine.restart();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    for _ in 0..3 {
+        shell.start_program("./small").await;
+        shell.kind(SessionKind::Agent).await;
+        *shell.phone.refused.lock().unwrap() = Some(Vec::new());
+        shell.say("leave", Vec::new());
+        shell.prompt().await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let refused = shell.phone.refused.lock().unwrap().take();
+        assert!(refused.as_ref().is_some_and(Vec::is_empty), "{refused:?}");
+    }
+}
+
 /// Its program ends while no main process is there, and its module had kept nothing. The message
 /// never went out, so it is the person's to send.
 async fn a_message_is_left_behind(suspended: bool) {

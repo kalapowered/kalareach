@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 use tokio::sync::oneshot;
-use tokio::time::{Instant, sleep, sleep_until};
+use tokio::time::{Instant, sleep, sleep_until, timeout_at};
 
 /// How long an instance may take over a wish, before nobody knows what became of it: as long as a
 /// phone waits, which is shorter for a button.
@@ -197,17 +197,20 @@ impl Follower {
         if matches!(how, Did::Done) && changes > kept {
             let (kept, is_kept) = oneshot::channel();
             self.cx.mail_later(&self.runtime, Mail::Saves(kept));
+            // The wish is done. A message such as `/exit` ends the program, and the end of its module
+            // has no other answer to it.
+            let Some(person) = self.state().people.remove(&id) else { return };
             let follower = Arc::clone(self);
             self.runtime.spawn(async move {
-                let got = match is_kept.await {
-                    Ok(true) => {
+                let got = match timeout_at(person.by, is_kept).await {
+                    Ok(Ok(true)) => {
                         let mut state = follower.state();
                         state.kept = state.kept.max(changes);
                         talk::got(how)
                     }
                     _ => no(Why::Unsure, "That may not have arrived. Look in Terminal."),
                 };
-                follower.answer(id, got);
+                follower.hears(person, got);
             });
             return;
         }
@@ -216,7 +219,13 @@ impl Follower {
 
     /// What became of what a person wanted. Only the first word counts.
     pub(super) fn answer(&self, id: u64, got: Got) {
-        let Some(person) = self.state().people.remove(&id) else { return };
+        let person = self.state().people.remove(&id);
+        if let Some(person) = person {
+            self.hears(person, got);
+        }
+    }
+
+    fn hears(&self, person: Person, got: Got) {
         if let Got::No { failure } = &got
             && matches!(person.wish, Wish::Say { .. })
         {
