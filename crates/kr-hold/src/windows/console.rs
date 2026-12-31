@@ -4,6 +4,7 @@
 //! no group of processes in front, so this goes by who uses the console and who started whom.
 
 use super::sys::owned;
+use kr_wire::TermSize;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
@@ -19,9 +20,10 @@ use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::Console::{
-    AttachConsole, FlushConsoleInputBuffer, FreeConsole, GetConsoleProcessList,
-    GetNumberOfConsoleInputEvents, INPUT_RECORD, KEY_EVENT, PeekConsoleInputW,
-    SetConsoleCtrlHandler,
+    AttachConsole, CONSOLE_SCREEN_BUFFER_INFO, FlushConsoleInputBuffer, FreeConsole,
+    GetConsoleProcessList, GetConsoleScreenBufferInfo, GetNumberOfConsoleInputEvents, INPUT_RECORD,
+    INPUT_RECORD_0, KEY_EVENT, MENU_EVENT, MENU_EVENT_RECORD, PeekConsoleInputW,
+    SetConsoleCtrlHandler, WriteConsoleInputW,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -38,6 +40,10 @@ const LONGEST: Duration = Duration::from_secs(5);
 /// The longest that a console is asked again when it refuses to be taken. It does so for some
 /// milliseconds now and then, above all to one that has only just left it.
 const REFUSES: Duration = Duration::from_millis(500);
+
+/// The longest that anybody waits for a new size. The console host itself waits for half a second, if
+/// the terminal doesn't tell it where the cursor is.
+pub const RESIZES: Duration = Duration::from_secs(1);
 
 /// The console that this process has taken to look at it, and how many looks hold it now. A
 /// process can use one console at a time.
@@ -152,7 +158,11 @@ pub fn users(member: u32) -> Option<Vec<u32>> {
 
 /// Runs `look` with the input of the console that `member` uses.
 fn input<T>(member: u32, look: impl FnOnce(HANDLE) -> T) -> Option<T> {
-    let name: Vec<u16> = "CONIN$\0".encode_utf16().collect();
+    open("CONIN$\0", member, look)
+}
+
+fn open<T>(name: &str, member: u32, look: impl FnOnce(HANDLE) -> T) -> Option<T> {
+    let name: Vec<u16> = name.encode_utf16().collect();
     let _look = Look::at(member)?;
     // SAFETY: a name that ends in zero, and a handle that is closed before the console is left.
     unsafe {
@@ -161,7 +171,7 @@ fn input<T>(member: u32, look: impl FnOnce(HANDLE) -> T) -> Option<T> {
         let none = std::ptr::null_mut();
         let opened =
             CreateFileW(name.as_ptr(), both, shared, std::ptr::null(), OPEN_EXISTING, 0, none);
-        owned(opened).ok().map(|input| look(input.as_raw_handle()))
+        owned(opened).ok().map(|end| look(end.as_raw_handle()))
     }
 }
 
@@ -234,6 +244,46 @@ pub fn follow(
         // SAFETY: this thread.
         unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL) };
     });
+}
+
+/// Returns when the console that `member` uses has this size, which its host was told, and an event
+/// that means nothing lies behind it. Cygwin, up to 3.6.12 at least, can take one event too many off
+/// the input when the size changes, the next one that comes, and that would be a key. Without the
+/// size it returns after `RESIZES`, or once `newest` says that there is another size.
+pub fn settle(member: u32, size: TermSize, newest: &dyn Fn() -> bool) {
+    let start = Instant::now();
+    let goes_on = || newest() && !CLOSING.load(Ordering::SeqCst);
+    open("CONOUT$\0", member, |output| {
+        while goes_on() && start.elapsed() < RESIZES && !has_size(output, size) {
+            thread::sleep(Duration::from_millis(1));
+        }
+    });
+    if goes_on() {
+        input(member, |input| {
+            // Windows keeps this one for itself, and programs are told to ignore it. A key that is
+            // let go would not do: newer console hosts make no event of that.
+            let nothing = INPUT_RECORD {
+                EventType: MENU_EVENT as u16,
+                Event: INPUT_RECORD_0 { MenuEvent: MENU_EVENT_RECORD { dwCommandId: 0 } },
+            };
+            // SAFETY: a handle that lives, one record and a pointer to the count of it.
+            unsafe { WriteConsoleInputW(input, &nothing, 1, &mut 0) };
+        });
+    }
+}
+
+fn has_size(output: HANDLE, size: TermSize) -> bool {
+    // SAFETY: a handle that lives, and a pointer to what the call fills.
+    let window = unsafe {
+        let mut info: CONSOLE_SCREEN_BUFFER_INFO = std::mem::zeroed();
+        if GetConsoleScreenBufferInfo(output, &mut info) == 0 {
+            return false;
+        }
+        info.srWindow
+    };
+    let is =
+        |from: i16, to: i16, count: u16| i32::from(to) - i32::from(from) + 1 == i32::from(count);
+    is(window.Left, window.Right, size.cols) && is(window.Top, window.Bottom, size.rows)
 }
 
 /// Throws away what was typed and not read.

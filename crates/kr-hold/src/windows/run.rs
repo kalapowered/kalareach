@@ -19,7 +19,7 @@ use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0, WAIT_TIMEOUT};
@@ -93,7 +93,12 @@ fn hold(start: Start) -> io::Result<()> {
         socket: Some(start.socket.clone()),
     };
     let closed = Arc::new(AtomicBool::new(false));
-    let system = System { console: console.clone(), shell: pid, closed: closed.clone() };
+    let system = System {
+        console: console.clone(),
+        shell: pid,
+        closed: closed.clone(),
+        sizes: Arc::default(),
+    };
     let holder = Holder::new(State::new(size, due), Box::new(system), crate::random(), facts);
     holder.types(Keys(typed))?;
     accept(&holder, listener)?;
@@ -135,11 +140,66 @@ struct System {
     shell: u32,
     /// Somebody asked to close the session.
     closed: Arc<AtomicBool>,
+    sizes: Arc<Sizes>,
+}
+
+/// The new sizes that the console host is told. Keys wait until the console has the last one, but
+/// not longer than `RESIZES`: it may never get it, as when a program sets a size of its own.
+#[derive(Default)]
+struct Sizes(Mutex<(u64, Option<Instant>)>);
+
+impl Sizes {
+    fn lock(&self) -> MutexGuard<'_, (u64, Option<Instant>)> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The host is told another one. Its number.
+    fn told(&self, now: Instant) -> u64 {
+        let still = self.settling(now);
+        let mut sizes = self.lock();
+        sizes.0 += 1;
+        if !still {
+            sizes.1 = Some(now);
+        }
+        sizes.0
+    }
+
+    fn last(&self) -> u64 {
+        self.lock().0
+    }
+
+    /// The console has it. If the host was told another one since, that one counts.
+    fn taken(&self, number: u64) {
+        let mut sizes = self.lock();
+        if sizes.0 == number {
+            sizes.1 = None;
+        }
+    }
+
+    fn settling(&self, now: Instant) -> bool {
+        self.lock().1.is_some_and(|since| now.duration_since(since) < console::RESIZES)
+    }
 }
 
 impl holder::Pty for System {
+    // The bash of Git for Windows, and what else uses Cygwin, often loses the first key after a new
+    // size, however much later that comes. So something else goes in first, once the size is there,
+    // and keys wait for that.
     fn resize(&self, size: TermSize, _pixels: (u16, u16)) {
+        let number = self.sizes.told(Instant::now());
         self.console.resize(size);
+        let (sizes, shell) = (self.sizes.clone(), self.shell);
+        let settle = move || {
+            console::settle(shell, size, &|| sizes.last() == number);
+            sizes.taken(number);
+        };
+        if holder::spawn(settle).is_err() {
+            self.sizes.taken(number);
+        }
+    }
+
+    fn settling(&self) -> bool {
+        self.sizes.settling(Instant::now())
     }
 
     fn front(&self) -> u32 {
@@ -407,9 +467,29 @@ fn quiet() -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ESCAPE, Keys, ShellTitle};
+    use super::{ESCAPE, Keys, ShellTitle, Sizes};
     use crate::Start;
     use std::io::Write as _;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn keys_wait_for_the_last_new_size_and_not_for_ever() {
+        let (sizes, start) = (Sizes::default(), Instant::now());
+        let at = |milliseconds| start + Duration::from_millis(milliseconds);
+        assert!(!sizes.settling(at(0)));
+        let first = sizes.told(at(0));
+        let second = sizes.told(at(900));
+        sizes.taken(first);
+        assert!(sizes.settling(at(950)));
+        // The console never gets the second one.
+        assert!(!sizes.settling(at(1000)));
+        let third = sizes.told(at(5000));
+        assert!(sizes.settling(at(5010)));
+        sizes.taken(second);
+        assert!(sizes.settling(at(5020)));
+        sizes.taken(third);
+        assert!(!sizes.settling(at(5030)));
+    }
 
     #[test]
     fn a_lone_escape_goes_in_as_a_key_and_anything_else_as_it_is() {

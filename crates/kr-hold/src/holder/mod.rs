@@ -95,6 +95,11 @@ fn cut(bytes: &[u8]) -> usize {
 /// The terminal and what runs in it.
 pub trait Pty: Send + Sync {
     fn resize(&self, size: TermSize, pixels: (u16, u16));
+    /// The terminal is still taking the last new size, and a key that goes in now may get lost. For
+    /// a second at most.
+    fn settling(&self) -> bool {
+        false
+    }
     /// The process group in front, or zero.
     fn front(&self) -> u32;
     /// This program runs, and it is what reads the typing: it or its group is in front.
@@ -455,8 +460,9 @@ impl Holder {
     }
 
     fn input(&self, conn: u64, number: u64, bytes: &[u8]) {
+        let settling = self.pty.settling();
         let mut state = self.state();
-        let resize = state.input(conn, number, bytes);
+        let resize = state.input(conn, number, bytes, settling);
         // The program gets its new size before the key that was typed for it.
         self.apply(resize);
         self.typing.notify_all();
@@ -844,8 +850,9 @@ impl Holder {
     fn next_input(&self) -> Option<Input> {
         let mut state = self.state();
         loop {
+            let settling = self.pty.settling();
             if !state.flushing
-                && let Some(input) = state.input.pop_front()
+                && let Some(input) = state.next(settling)
             {
                 // Words for one program wait until nothing else does: hand() says when they go in.
                 if input.only.is_none() {
@@ -866,7 +873,13 @@ impl Holder {
             if state.ended.is_some() {
                 return None;
             }
-            state = self.typing.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+            state = if settling {
+                // Nothing says when the terminal has settled.
+                let woken = self.typing.wait_timeout(state, Duration::from_millis(1));
+                woken.unwrap_or_else(|poisoned| poisoned.into_inner()).0
+            } else {
+                self.typing.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner())
+            };
         }
     }
 

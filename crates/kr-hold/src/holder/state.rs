@@ -7,6 +7,7 @@ use crate::proto::{self, Desk, Ended, If};
 use crate::ring::{self, Ring};
 use kr_wire::TermSize;
 use std::collections::{BTreeMap, VecDeque};
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
 /// How many screens' last input numbers are kept.
@@ -216,12 +217,24 @@ impl State {
     }
 
     /// Takes input from a connection. A new size if the terminal has to change for it.
-    pub fn input(&mut self, conn: u64, number: u64, bytes: &[u8]) -> Option<Resize> {
+    pub fn input(
+        &mut self,
+        conn: u64,
+        number: u64,
+        mut bytes: &[u8],
+        settling: bool,
+    ) -> Option<Resize> {
         let who = self.conns.get_mut(&conn).filter(|who| !who.removed)?;
         let (client, window, fits) = (who.client.clone(), who.window, who.fits);
-        // Number 0 from a window is what its terminal said by itself.
-        if number == 0 && window && !self.answers(conn) {
-            return None;
+        // Number 0 from a window is what its terminal said by itself. So is the place of the cursor
+        // while the terminal takes a new size and asks for that, whatever number it has.
+        let place = || settling && cursor_place(bytes) == Some(0..bytes.len());
+        let said = window && (number == 0 || place());
+        if said && !self.answers(conn) {
+            if number == 0 {
+                return None;
+            }
+            bytes = &[];
         }
         let mut resize = None;
         if number != 0 {
@@ -235,20 +248,38 @@ impl State {
                 return None;
             }
             screen.accepted = number;
-            self.typed_any = true;
-            self.keys += 1;
-            if window {
-                self.desk_typed = now();
-            }
-            if let Some(fits) = fits {
-                self.owner.clone_from(&client);
-                resize = self.resize(fits);
+            if !said {
+                self.typed_any = true;
+                self.keys += 1;
+                if window {
+                    self.desk_typed = now();
+                }
+                if let Some(fits) = fits {
+                    self.owner.clone_from(&client);
+                    resize = self.resize(fits);
+                }
             }
         }
         self.stops += u64::from(stops(bytes));
         self.input_bytes += bytes.len();
         self.input.push_back(Input { client, number, bytes: bytes.to_vec(), only: None });
         resize
+    }
+
+    /// The input that goes in next. While the terminal takes a new size, that is only what says
+    /// where the cursor is: the new size may be waiting for just that.
+    pub fn next(&mut self, settling: bool) -> Option<Input> {
+        if !settling {
+            return self.input.pop_front();
+        }
+        // Also out of what was typed at the desk: `ESC [1;2R` and the like are F3 with Shift and
+        // friends too. The rest stays in its place, with its number.
+        let desk = |input: &&mut Input| input.only.is_none() && !input.client.contains('/');
+        self.input.iter_mut().filter(desk).find_map(|input| {
+            let place = cursor_place(&input.bytes)?;
+            let bytes = input.bytes.drain(place).collect();
+            Some(Input { client: input.client.clone(), number: 0, bytes, only: None })
+        })
     }
 
     /// `half`: the terminal kept lines when these bytes went in, and they don't end one. Whom they
@@ -457,3 +488,121 @@ impl State {
 
 /// How much output one frame carries at most.
 const CHUNK: usize = 64 * 1024;
+
+/// Which of these bytes say where the cursor is: `ESC [ row ; column R`.
+fn cursor_place(bytes: &[u8]) -> Option<Range<usize>> {
+    (0..bytes.len()).find_map(|at| {
+        let numbers = bytes[at..].strip_prefix(b"\x1b[")?;
+        let len = numbers.iter().position(|&byte| !byte.is_ascii_digit() && byte != b';')?;
+        let empty = numbers[..len].split(|&byte| byte == b';').map(<[u8]>::is_empty);
+        let place = numbers[len] == b'R' && empty.eq([false, false]);
+        place.then_some(at..at + b"\x1b[R".len() + len)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Conn, Input, State};
+    use kr_wire::TermSize;
+
+    #[test]
+    fn keys_wait_for_a_new_size_and_where_the_cursor_is_does_not() {
+        let mut state = State::new(TermSize { cols: 80, rows: 24 }, None);
+        for (number, bytes) in [
+            (1, "e"),
+            (0, "\x03"),
+            (0, "\x1b[1;9R"),
+            (0, "\r"),
+            // This one has a number, because it is F3 with Shift and Alt too.
+            (2, "\x1b[1;4R"),
+            (3, "c\x1b[1;7Rd"),
+            (0, "\x1b[?61c\x1b[24;80R"),
+            (0, "\x1b[A"),
+        ] {
+            let bytes = bytes.into();
+            state.input.push_back(Input { client: String::new(), number, bytes, only: None });
+        }
+        let mut all = |settling| -> Vec<(u64, String)> {
+            let next = std::iter::from_fn(|| state.next(settling));
+            next.map(|input| (input.number, String::from_utf8(input.bytes).unwrap())).collect()
+        };
+        let places = ["\x1b[1;9R", "\x1b[1;4R", "\x1b[1;7R", "\x1b[24;80R"];
+        assert_eq!(all(true), places.map(|place| (0, place.to_owned())));
+        let keys = [(1, "e"), (0, "\x03"), (0, ""), (0, "\r"), (2, ""), (3, "cd")];
+        let keys = keys.into_iter().chain([(0, "\x1b[?61c"), (0, "\x1b[A")]);
+        assert!(all(false).into_iter().eq(keys.map(|(number, key)| (number, key.to_owned()))));
+    }
+
+    #[test]
+    fn where_the_cursor_is_does_not_take_the_size_from_a_phone() {
+        let size = |cols| TermSize { cols, rows: 30 };
+        let mut state = State::new(size(120), None);
+        for (id, client, cols) in [(1, "first", 120), (2, "second", 110), (3, "phone/screen", 60)] {
+            let window = !client.contains('/');
+            let (client, fits) = (client.to_owned(), Some((size(cols), (0, 0))));
+            state.conns.insert(id, Conn { client, window, fits, at: Some(0), ..Conn::default() });
+        }
+        let place = b"\x1b[1;4R";
+        assert!(state.input(3, 1, b"x", false).is_some_and(|new| new.size == size(60)));
+        // Only one window answers, and the number of the other one's answer is confirmed too.
+        assert!(state.input(2, 1, place, true).is_none());
+        assert!(state.input(1, 1, place, true).is_none());
+        assert_eq!((state.owner.as_str(), state.keys), ("phone/screen", 1));
+        assert_eq!(state.next(true).map(|input| input.bytes), Some(place.to_vec()));
+        assert!(state.next(true).is_none());
+        let left: Vec<_> = std::iter::from_fn(|| state.next(false)).collect();
+        let left: Vec<_> = left.iter().map(|input| (input.number, &input.bytes[..])).collect();
+        assert_eq!(left, [(1, &b"x"[..]), (1, b""), (1, b"")]);
+        // From a phone, or while nothing is asked, it is F3 with Shift and Alt.
+        assert!(state.input(3, 2, place, true).is_none());
+        assert!(state.next(true).is_none());
+        assert_eq!(state.next(false).map(|input| input.bytes), Some(place.to_vec()));
+        assert!(state.input(1, 2, place, false).is_some_and(|new| new.size == size(120)));
+    }
+
+    #[test]
+    fn whatever_else_a_terminal_says_waits_whole() {
+        let kinds = [
+            ("a mode", "\x1b[?2026;2$y"),
+            ("what it is", "\x1b[?61;6;7;22c"),
+            ("which version", "\x1b[>0;10;1c"),
+            ("the text's colour", "\x1b]10;rgb:ffff/ffff/ffff\x1b\\"),
+            ("the ground's colour", "\x1b]11;rgb:0/0/0\x07"),
+            ("how it writes keys", "\x1b[?1u"),
+            ("focus came", "\x1b[I"),
+            ("focus went", "\x1b[O"),
+            ("the mouse", "\x1b[<0;4;1M"),
+            ("the place, asked in another way", "\x1b[?1;4R"),
+            ("a paste", "\x1b[200~1;4R\x1b[201~"),
+            ("F3", "\x1bOR"),
+        ];
+        for (kind, said) in kinds {
+            for (number, place) in [(0, ""), (7, ""), (0, "\x1b[1;4R"), (7, "\x1b[1;4R")] {
+                let mut state = State::new(TermSize { cols: 80, rows: 24 }, None);
+                let bytes = format!("{said}{place}").into_bytes();
+                state.input.push_back(Input { client: String::new(), number, bytes, only: None });
+                let first = state.next(true).map(|input| input.bytes).unwrap_or_default();
+                assert_eq!(first, place.as_bytes(), "{kind}");
+                assert!(state.next(true).is_none(), "{kind}");
+                let rest = state.next(false).unwrap();
+                assert_eq!((rest.number, rest.bytes), (number, said.into()), "{kind}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_place_of_the_cursor_is_one() {
+        for (yes, place) in [
+            ("\x1b[1;1R", 0..6),
+            ("\x1b[I\x1b[24;80R", 3..11),
+            ("\x1b[24;80Rab", 0..8),
+            ("\x1b[A\x1b\x1b[2;3R", 4..10),
+        ] {
+            assert_eq!(super::cursor_place(yes.as_bytes()), Some(place), "{yes:?}");
+        }
+        for no in ["", "R", "[1;1R", "\x1b[R", "\x1b[1;R", "\x1b[1;1", "\x1b[1;1;1R", "\x1b[1;1HR"]
+        {
+            assert_eq!(super::cursor_place(no.as_bytes()), None, "{no:?}");
+        }
+    }
+}
