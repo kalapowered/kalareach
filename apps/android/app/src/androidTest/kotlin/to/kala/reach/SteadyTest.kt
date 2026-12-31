@@ -42,7 +42,7 @@ class SteadyTest {
         ) {
             item("working") { Row("working") }
             item("answer") {
-                Column(Modifier.steady(list, "answer", following = false)) { repeat(lines) { Row("line $it") } }
+                Column(Modifier.steady(list, "answer", following = false, written = true)) { repeat(lines) { Row("line $it") } }
             }
             items(above, key = { it }) { Row("above $it") }
         }
@@ -105,6 +105,35 @@ class SteadyTest {
             assertEquals(before, top(row), 1f)
         }
         list.performTouchInput { up() }
+    }
+
+    @Test
+    fun whatWasTappedStaysWhileRowsAboveAndBelowItGrow() {
+        var above by mutableIntStateOf(2)
+        var below by mutableIntStateOf(2)
+        screen.setContent {
+            LazyColumn(Modifier.size(300.dp, 200.dp), list, reverseLayout = true) {
+                fun rows(name: String, lines: () -> Int) = item(name) {
+                    Column(Modifier.steady(list, name, following = false, written = false) { "tapped" }) {
+                        repeat(lines()) { Row("$name $it") }
+                    }
+                }
+                rows("below") { below }
+                rows("tapped") { 1 }
+                rows("above") { above }
+                items(50, key = { it }) { Row("far $it") }
+            }
+        }
+        val before = top("tapped 0")
+        above += 2
+        screen.waitForIdle()
+        assertEquals(before, top("tapped 0"), 1f)
+        below += 3
+        screen.waitForIdle()
+        assertEquals(before, top("tapped 0"), 1f)
+        above += 1
+        screen.waitForIdle()
+        assertEquals(before, top("tapped 0"), 1f)
     }
 
     private companion object {

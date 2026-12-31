@@ -5,6 +5,7 @@
 
 package to.kala.reach.ui.session
 
+import android.os.SystemClock
 import uniffi.kr_wire.AskWhat
 import uniffi.kr_wire.Does
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -101,10 +102,8 @@ fun ConversationPane(
     val reduced = LocalReducedMotion.current
     val shell = session.kind == SessionKind.SHELL
     var following by remember { mutableStateOf(true) }
-    // A row is being opened or closed at the end, by a tap.
-    var unfolds by remember { mutableStateOf(false) }
-    // One was, and the person hasn't scrolled since: only that makes the commands go.
-    var opened by remember { mutableStateOf(false) }
+    // The row that was opened or closed last, until the person scrolls or the end is followed again.
+    var tapped by remember { mutableStateOf<Tapped?>(null) }
     // Something arrived while the person was reading further up.
     var unread by remember { mutableStateOf(false) }
     val cards = model.cards(store.ref)
@@ -149,33 +148,24 @@ fun ConversationPane(
             item.id to before
         }
     }
-    fun atEnd() = list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < 80
+    fun follow() {
+        following = true
+        tapped = null
+    }
+    fun atEnd() = list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset <= (tapped?.end ?: 79)
     LaunchedEffect(list) {
         snapshotFlow { list.isScrollInProgress to atEnd() }.collect { (scrolling, atEnd) ->
             if (scrolling) {
                 following = atEnd
-                unfolds = false
-                opened = false
-            } else if (atEnd && !unfolds) following = true
+                tapped = null
+            } else if (atEnd && tapped == null) following = true
         }
     }
-    // What was tapped stays where it is and opens below itself, so the end goes out of view.
-    val unfolding = remember(list) {
-        Unfolding(
-            begins = {
-                if (following) opened = true
-                unfolds = true
-                following = false
-            },
-            ended = {
-                scope.launch {
-                    // The list hears of the last height a frame later.
-                    repeat(2) { withFrameNanos {} }
-                    unfolds = false
-                    if (atEnd() && !list.isScrollInProgress) following = true
-                }
-            },
-        )
+    // What was tapped stays where it is and opens below itself, so the end may go out of view.
+    fun unfolds(row: String) {
+        val end = if (following) list.firstVisibleItemScrollOffset else tapped?.end ?: 0
+        tapped = Tapped(row, end, commands = following || tapped?.commands == true, at = SystemClock.uptimeMillis())
+        following = false
     }
     // Far enough up that the end is out of sight and there is something to go back to.
     val far = with(LocalDensity.current) { 120.dp.toPx() }
@@ -194,19 +184,22 @@ fun ConversationPane(
     // What the person just sent is always brought into view.
     LaunchedEffect(saying) {
         if (saying > sent) {
-            following = true
+            follow()
             list.scrollToItem(0)
         }
         sent = saying
     }
     LaunchedEffect(toEnd) {
         if (toEnd > 0) {
-            following = true
+            follow()
             list.scrollToItem(0)
         }
     }
     // Asked for before the list is measured, so that a new line is never shown a frame late.
     DisposableEffect(store.changes, saying, announced != null, since != null) {
+        // A row was opened or closed and the end is in view: what is new is followed on, but not in the
+        // middle of the movement.
+        tapped?.let { if (!list.isScrollInProgress && atEnd() && SystemClock.uptimeMillis() - it.at > OPENING) follow() }
         if (following && !list.isScrollInProgress) list.requestScrollToItem(0)
         onDispose {}
     }
@@ -256,8 +249,9 @@ fun ConversationPane(
                                     is Entry.Own -> SendingView(store, entry.sending)
                                     is Entry.Of -> {
                                         val item = entry.item
-                                        Box(Modifier.steady(list, item.id, following)) {
-                                            CompositionLocalProvider(LocalUnfolding provides unfolding) {
+                                        val written = item.what is What.Wrote
+                                        Box(Modifier.steady(list, item.id, following, written) { tapped?.row }) {
+                                            CompositionLocalProvider(LocalUnfolds provides remember(item.id) { { unfolds(item.id) } }) {
                                                 ItemView(model, store, item, shell, home, folders[item.id], asks[item.id])
                                             }
                                         }
@@ -281,7 +275,7 @@ fun ConversationPane(
                 ) {
                     scope.launch {
                         if (reduced) list.scrollToItem(0) else list.animateScrollToItem(0)
-                        following = true
+                        follow()
                     }
                 }
             }
@@ -304,7 +298,7 @@ fun ConversationPane(
         // The row folds away while reading back, and comes back at the end.
         AnimatedVisibility(
             // Nor before what is starting is there to take a command.
-            !held && (following || opened || WindowInsets.isImeVisible) && !cramped(),
+            !held && (following || tapped?.commands == true || WindowInsets.isImeVisible) && !cramped(),
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
@@ -338,6 +332,12 @@ fun ConversationPane(
         }
     }
 }
+
+/** A [row] that was tapped at the time [at], with the list this far from its [end], and the [commands] in view. */
+private class Tapped(val row: String, val end: Int, val commands: Boolean, val at: Long)
+
+/** As long as a row takes to open, and some more. */
+private const val OPENING = 600L
 
 /** Earlier rows are asked for this many before the first one, so that reading back doesn't stop for them. */
 private const val AHEAD = 30

@@ -11,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -20,14 +21,20 @@ import androidx.compose.ui.layout.layout
 /** How high a text is, and at what width and size of letters. */
 private data class Shape(val height: Int, val width: Int, val letters: Float)
 
+/** For a row of the conversation to call before it opens or closes by a tap, so that it stays under the finger. */
+val LocalUnfolds = staticCompositionLocalOf<() -> Unit> { {} }
+
 /**
  * For a row that grows, the item [id] in a [list] that is laid out from its end, where each new line
- * would push up what somebody reads further up, and the row itself that was opened. The list hears of a new height only
- * together with going that much further from its end, so that what they read stays where it is, also
- * under a finger that scrolls. [following]: the end is in view and is to stay so.
+ * would push up what somebody reads further up. The list hears of a new height only together with
+ * going that much further from its end, so that what they read stays where it is, also under a finger
+ * that scrolls. This is so for a text that is being [written], and once a row was [tapped], for that
+ * row and all below it. [following]: the end is in view and is to stay so.
  */
 @Composable
-fun Modifier.steady(list: LazyListState, id: String, following: Boolean): Modifier {
+fun Modifier.steady(
+    list: LazyListState, id: String, following: Boolean, written: Boolean, tapped: () -> String? = { null },
+): Modifier {
     // As it is, and as the list has it.
     var shape by remember { mutableStateOf<Shape?>(null) }
     var known by remember { mutableStateOf<Shape?>(null) }
@@ -37,13 +44,17 @@ fun Modifier.steady(list: LazyListState, id: String, following: Boolean): Modifi
             val was = known
             known = now
             if (follows || now == null || was == null || was.height == 0 || now.height == was.height) return@collect
-            val at = list.layoutInfo.visibleItemsInfo.find { it.key == id }
+            val rows = list.layoutInfo.visibleItemsInfo
+            val at = rows.find { it.key == id }
             // The list keeps its first row in place itself. One below that is only measured ahead.
             if (at == null || at.index < list.firstVisibleItemIndex) return@collect
+            // What grows above a row that was tapped grows upwards, away from it.
+            val open = tapped()?.let { key -> rows.find { it.key == key } }
+            if (if (open == null) !written else at.index > open.index) return@collect
             // A turned phone or larger letters make all of it longer or shorter, not only its end.
-            val written = now.width == was.width && now.letters == was.letters
+            val atItsEnd = now.width == was.width && now.letters == was.letters
             val below = (-at.offset).coerceAtLeast(0).toFloat()
-            val grown = (now.height - was.height) * if (written) 1f else below / was.height
+            val grown = (now.height - was.height) * if (atItsEnd) 1f else below / was.height
             if (grown > 0 && !list.canScrollForward) {
                 // The first row is in view, so there is no way on yet until the new height is known.
                 list.requestScrollToItem(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset + grown.toInt())
