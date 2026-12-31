@@ -678,6 +678,7 @@ private struct QuestionAnswer: View {
         // More than one field may have this name.
         .accessibilityHint(question.text)
         .padding(.horizontal, Space.s)
+        .padding(.vertical, 10)
         .frame(minHeight: 44)
         // A field to write in, not one more choice.
         .background(Color.surface, in: shape)
