@@ -87,6 +87,9 @@ pub struct Follower {
     /// Held while a message that waits is changed, so that what the instance is told of them and
     /// what it did itself come in one order.
     messages: Mutex<()>,
+    /// Held while an ask is taken out of `state` until the phones hear how it ended. Taken before
+    /// `state`.
+    unasking: Mutex<()>,
     /// One writer at a time.
     keyboard: Arc<tokio::sync::Mutex<()>>,
     jobs: mpsc::UnboundedSender<typing::Job>,
@@ -338,6 +341,7 @@ impl Cx {
             config: Arc::new(Mutex::new(config)),
             reads: Readable::default(),
             messages: Mutex::default(),
+            unasking: Mutex::default(),
             keyboard: Arc::default(),
             jobs,
             cards,
@@ -539,20 +543,28 @@ mod tests {
     use super::super::tests::{machine, nano};
     use super::*;
     use crate::hold::Client;
-    use crate::hub::{Hub, Queued};
-    use std::process::Command;
+    use crate::hub::{Hub, Queued, Who};
+    use api::talk::{Ask, AskWhat};
+    use kr_wire::{Answer, Got};
+    use std::process::{Child, Command};
+
+    /// A follower of a program that sleeps.
+    fn follows(module: &Arc<Module>) -> (Cx, Child, Arc<Follower>) {
+        let hub = Hub::new(machine());
+        hub.typed_at_desk(nano(), 0);
+        let cx = Cx::new(hub, "s".to_owned(), Client::without_holder());
+        let program = Command::new("sleep").arg("60").spawn().expect("a program");
+        let process = process(module, &system::process(program.id()).expect("it runs"));
+        let follower = cx.follower(module, process, None, 0, false);
+        (cx, program, follower)
+    }
 
     /// A module from the list fails for the last time, and before the one in this `kr` can go on
     /// from there, the program ends.
     #[tokio::test]
     async fn what_waits_for_a_program_that_ended_between_two_modules_is_the_persons() {
-        let hub = Hub::new(machine());
-        hub.typed_at_desk(nano(), 0);
-        let cx = Cx::new(Arc::clone(&hub), "s".to_owned(), Client::without_holder());
-        let mut program = Command::new("sleep").arg("60").spawn().expect("a program");
         let module = module::silent();
-        let process = process(&module, &system::process(program.id()).expect("it runs"));
-        let follower = cx.follower(&module, process, None, 0, false);
+        let (cx, mut program, follower) = follows(&module);
         let message = api::Message { send: "for later".to_owned(), ..api::Message::default() };
         let (of, shows) = (Some(follower.me()), Some(1));
         cx.queue("later", Queued { of, shows, ..talk::queued(message) });
@@ -569,5 +581,35 @@ mod tests {
             }
         };
         timeout(Duration::from_secs(10), held).await.expect("the message is held");
+    }
+
+    /// The phone is too late by less than a moment, again and again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_phone_that_answers_with_the_desk_hears_that_the_desk_was_faster() {
+        let (cx, mut program, follower) = follows(&module::silent());
+        for round in 0..10_000 {
+            let id = format!("ask-{round}");
+            let what = AskWhat::Question { questions: Vec::new() };
+            let ask =
+                Ask { id: id.clone(), name: None, folder: None, what, files: None, hook: None };
+            follower.ask(ask, round);
+            let (hub, card) = (Arc::clone(&cx.hub), follower.phones_ask(&id));
+            let phone = tokio::spawn(async move {
+                let who = Who::Phone { id: "p".to_owned(), name: "Riley's iPhone".to_owned() };
+                hub.answer(&who, &card, Answer::Deny { say: None }).await
+            });
+            // From before the phone's answer to after it.
+            let after = Instant::now() + Duration::from_micros(round % 100);
+            while Instant::now() < after {
+                std::hint::spin_loop();
+            }
+            follower.unask(&id, api::Over::Here { reply: "No".to_owned() });
+            let Got::No { failure } = phone.await.expect("an answer") else { panic!("{round}") };
+            assert_eq!(
+                failure.text, "Already answered by somebody at the computer: No.",
+                "{round}"
+            );
+        }
+        program.kill().and_then(|()| program.wait()).expect("its end");
     }
 }

@@ -4,7 +4,7 @@
 //! phone shows of that, and whether all of it must have been seen first, is decided here.
 
 use super::hooks::Waiting;
-use super::{Follower, State, people, talk};
+use super::{Follower, State, lock, people, talk};
 use crate::change::{self, Files};
 use crate::hub::{AskTicket, Reply};
 use data_encoding::HEXLOWER;
@@ -267,7 +267,8 @@ impl Follower {
             let open = |open: &Asking| {
                 (open.phones == phones).then(|| ((open.ask.clone(), open.of), open.shown.clone()))
             };
-            let Some((ask, shown)) = self.state().asks.get(&id).and_then(open) else { return };
+            let ask = self.state().asks.get(&id).and_then(open);
+            let Some((ask, shown)) = ask else { return self.came_late(reply) };
             let follower = Arc::clone(&self);
             let look = move || {
                 let (card, now) = follower.card_of(&ask.0);
@@ -278,7 +279,10 @@ impl Follower {
             {
                 let mut state = self.state();
                 let open = state.asks.get_mut(&id).filter(|open| open.phones == phones);
-                let Some(open) = open else { return };
+                let Some(open) = open else {
+                    drop(state);
+                    return self.came_late(reply);
+                };
                 open.changing = now != shown;
             }
             if now != shown {
@@ -286,17 +290,26 @@ impl Follower {
                 return self.puts(ask, card, now, Some(CHANGED));
             }
         }
-        let (left, of) = match self.state().asks.get_mut(&id).filter(|open| open.phones == phones) {
-            Some(open) => {
-                (open.reply, open.given) = (Some((reply, since)), open.left.is_none());
-                (open.left, open.of)
-            }
-            None => return,
+        let (left, of) = {
+            let mut state = self.state();
+            let open = state.asks.get_mut(&id).filter(|open| open.phones == phones);
+            let Some(open) = open else {
+                drop(state);
+                return self.came_late(reply);
+            };
+            (open.reply, open.given) = (Some((reply, since)), open.left.is_none());
+            (open.left, open.of)
         };
         // The next instance gets it once it has asked the same.
         if left.is_none() {
             self.tell(Event::Answer { ask: id, of, answer });
         }
+    }
+
+    /// Its phone hears who was faster, as soon as that is written down.
+    fn came_late(&self, reply: Reply) {
+        drop(lock(&self.unasking));
+        drop(reply);
     }
 
     /// The ask as phones show it now, and all that a yes would be for.
@@ -362,6 +375,7 @@ impl Follower {
 
     /// It is over without an answer of a phone.
     pub(super) fn unask(&self, ask: &str, how: Over) {
+        let unasking = lock(&self.unasking);
         let open = {
             let mut state = self.state();
             if let Some(open) = state.asks.get_mut(ask).filter(|open| open.changing) {
@@ -375,6 +389,7 @@ impl Follower {
             Over::Here { reply } => ticket.answered_here(reply),
             Over::Gone => drop(ticket),
         }
+        drop(unasking);
         // A phone that was too late hears who was faster, which is written down by now.
         drop(reply);
     }
