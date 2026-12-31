@@ -4,21 +4,28 @@ package to.kala.reach
 
 import android.content.Intent
 import android.os.SystemClock
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isNotFocused
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.waitUntilDoesNotExist
+import androidx.compose.ui.test.waitUntilExactlyOneExists
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import java.io.File
 import org.junit.Rule
 import org.junit.Test
 import to.kala.reach.fake.FakeCore
@@ -51,7 +58,46 @@ class QuestionsTest {
     @Test
     fun whoWritesOnTheCardOfTheSessionReachesTheButton() = withKeyboard { written("ask-card") }
 
-    private fun answered(place: String) = asked(place) { questions ->
+    /** The bar gives its room to the card for as long as somebody writes there. */
+    @Test
+    fun whatStandsInTheMessageBarOutlastsAnAnswerOnACard() = withKeyboard {
+        asked("ask-card") { questions ->
+            val store = app.model(null).conversation(SessionRef("studio", "claude"))
+            val bar = hasTestTag("bar")
+            val draft = bar and hasText("half a thought", substring = true)
+            val file = hasContentDescription(app.getString(R.string.remove_named, "notes.txt"))
+            try {
+                screen.waitUntilExactlyOneExists(bar, 10_000)
+                screen.onNode(bar).performTextInput("half a thought")
+                screen.runOnUiThread {
+                    store.attach("notes.txt", "") { File(app.cacheDir, "notes.txt").apply { writeText("notes") } }
+                }
+                screen.waitUntilExactlyOneExists(file, 10_000)
+                val field = inside("ask-card", hasTestTag("free-${questions.first().id}"))
+                screen.onNode(field).performScrollTo()
+                finger(field)
+                screen.waitUntilDoesNotExist(bar, 10_000)
+                screen.onNode(field).performTextInput("mine")
+                shell("input keyevent KEYCODE_BACK")
+                screen.waitUntilExactlyOneExists(draft, 10_000)
+                screen.waitUntilExactlyOneExists(file, 10_000)
+                // Or the keyboard would come up again by itself.
+                screen.waitUntilExactlyOneExists(field and hasText("mine") and isNotFocused(), 10_000)
+                answer("ask-card", questions.drop(1))
+                screen.onNode(draft).assertExists()
+                screen.onNode(file).assertExists()
+            } finally {
+                screen.runOnUiThread {
+                    store.words.clearText()
+                    store.files.toList().forEach { store.remove(it.key) }
+                }
+            }
+        }
+    }
+
+    private fun answered(place: String) = asked(place) { answer(place, it) }
+
+    private fun answer(place: String, questions: List<Question>) {
         val button = inside(place, hasTestTag("send-answer"))
         for (question in questions) {
             val choice = inside(place, hasText(question.choices.first().name))

@@ -145,7 +145,7 @@ private suspend fun attach(context: Context, store: ConversationStore, uri: Uri,
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun StaysClosed() {
+internal fun StaysClosed() {
     val up = WindowInsets.isImeVisible
     val here = rememberUpdatedState(LocalWindowInfo.current.isWindowFocused)
     val focus = LocalFocusManager.current
@@ -182,7 +182,6 @@ fun Composer(
     val field = store.words
     val afterTyping = rememberAfterTyping()
     val send = { how: When -> afterTyping { store.send(how) } }
-    StaysClosed()
     val session = store.session
     LaunchedEffect(store, store.draft.isEmpty(), store.files.isEmpty(), ready, coming, session?.app, session?.isAgent) {
         store.noteDraft(ready, coming)

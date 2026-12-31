@@ -234,6 +234,7 @@ fun ConversationPane(
     // Who writes in a card has the room of what stands below it.
     var inField by remember(cards.firstOrNull()?.id) { mutableStateOf(false) }
     val writes = inField && WindowInsets.isImeVisible
+    StaysClosed()
 
     Column(modifier) {
         Column(Modifier.weight(1f).fillMaxWidth()) {

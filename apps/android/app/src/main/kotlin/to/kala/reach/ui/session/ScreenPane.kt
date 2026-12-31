@@ -135,6 +135,7 @@ fun ScreenPane(
     // Counts what the person did that moves the cursor, after which the view follows again.
     var acted by remember { mutableIntStateOf(0) }
     val typing = WindowInsets.isImeVisible
+    StaysClosed()
     // Only what the person does: a reply that comes later must not move the view from under them.
     var said by remember { mutableIntStateOf(store.sending.size) }
     LaunchedEffect(store.sending.size) {
