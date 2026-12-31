@@ -142,6 +142,8 @@ pub struct Kept {
     pub hidden: bool,
     /// What waits for the person, by its id, and since when.
     pub asked: BTreeMap<String, u64>,
+    /// The names that these had, each with the one that it has now.
+    pub names: BTreeMap<String, String>,
 }
 
 /// What the next task goes on with.
@@ -216,6 +218,8 @@ struct Head {
     carded: Option<Carded>,
     #[serde(default)]
     asked: BTreeMap<String, u64>,
+    #[serde(default)]
+    names: BTreeMap<String, String>,
     talk: Talk,
     /// The lengths of what follows the head.
     snapshot: usize,
@@ -261,6 +265,7 @@ pub fn pack(parts: &Parts, kept: Kept) -> Option<Vec<u8>> {
         told: parts.told,
         carded: parts.carded.clone(),
         asked: kept.asked,
+        names: kept.names,
         talk: kept.talk,
         snapshot: parts.snapshot.len(),
         shell: parts.shell.as_ref().map(Vec::len),
@@ -340,6 +345,7 @@ fn unpack(blob: &[u8]) -> Option<Unpacked> {
             phone_typed: head.phone_typed,
             hidden: head.hidden,
             asked: head.asked,
+            names: head.names,
         },
         resumed: Resumed {
             front: head.front,

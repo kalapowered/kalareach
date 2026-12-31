@@ -282,8 +282,6 @@ struct Live {
     taken_over: bool,
     /// What waited for the person in that one and hasn't been asked again, by its id, and since when.
     asked: BTreeMap<String, u64>,
-    /// The phones came in before its holder answered, and took what it had asked for over.
-    late: bool,
     /// What opens its agent's conversation again after a reboot.
     agent: Option<list::Agent>,
     web_apps: web_apps::WebApps,
@@ -1183,8 +1181,10 @@ impl Hub {
         let kept = {
             let state = self.state();
             let live = state.sessions.get(session)?;
+            let asked = self.asked(&state, session);
             stash::Kept {
-                asked: self.asked(&state, session),
+                names: Self::names(&state, &asked),
+                asked,
                 talk: live.talk.clone(),
                 state: live.state,
                 line: live.line.clone(),
@@ -1371,7 +1371,6 @@ impl Hub {
         let (session, hidden) = (live.info.clone(), live.hidden);
         state.lost.retain(|entry| entry.id != session.id);
         let was_silent = state.silent.remove(&session.id).is_some();
-        live.late = was_silent && self.link().is_some();
         state.sessions.insert(session.id.clone(), live);
         match hidden {
             false => self.send(Event::Session { session }),
@@ -1427,7 +1426,6 @@ impl Hub {
             restored: false,
             taken_over: false,
             asked: BTreeMap::new(),
-            late: false,
             agent: None,
             web_apps: Default::default(),
             info,

@@ -164,6 +164,8 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
     let phone_typed = left.as_ref().map_or(0, |left| left.kept.phone_typed);
     let hidden = left.as_ref().is_some_and(|left| left.kept.hidden);
     let asked = left.as_ref().map(|left| left.kept.asked.clone()).unwrap_or_default();
+    let names = left.as_ref().map(|left| left.kept.names.clone()).unwrap_or_default();
+    hub.state().asks.names.extend(names);
     let untouched = !pending.restored
         && pending.startup.is_none()
         && phone_typed == 0
@@ -285,7 +287,6 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         unused,
         taken_over: !newcomer,
         asked,
-        late: false,
         agent: pending.agent.or_else(|| entry.and_then(|entry| entry.agent)),
         web_apps: Default::default(),
     });

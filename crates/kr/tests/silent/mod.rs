@@ -96,6 +96,16 @@ async fn a_question_that_still_waits_over_a_restart_can_ring_again() {
     machine.restart();
     tokio::time::sleep(Duration::from_secs(12)).await;
     assert_eq!(shell.carded("Name it:").await.ask, second.ask);
+    // Also over one that no phone sees, however long its holder takes.
+    shell.core.active(false);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    machine.restart_after(|_| signal(holder, libc::SIGSTOP));
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    signal(holder, libc::SIGCONT);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    shell.core.active(true);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(shell.carded("Name it:").await.ask, second.ask);
     assert_eq!(*shell.phone.gone.lock().unwrap(), [first.ask]);
     shell.say("kala", Vec::new());
     assert!(shell.done(line).await.output.contains("got-kala"));

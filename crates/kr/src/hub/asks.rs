@@ -167,6 +167,11 @@ struct Over {
 pub struct Asks {
     open: BTreeMap<String, Open>,
     over: Vec<Over>,
+    /// A phone has been told what waits. What comes back from before the last start after that was
+    /// missing there, so the phone took it for over.
+    told: bool,
+    /// What has another name since then, by each one that it had.
+    pub names: BTreeMap<String, String>,
 }
 
 impl Asks {
@@ -179,8 +184,21 @@ impl Asks {
             .min_by_key(|ask| ask.since)
     }
 
+    /// What the phones call it now.
+    fn named(&self, id: &str) -> String {
+        self.names.get(id).map_or(id, String::as_str).to_owned()
+    }
+
+    fn rename(&mut self, id: &str, new: &str) {
+        for name in self.names.values_mut().filter(|name| *name == id) {
+            new.clone_into(name);
+        }
+        self.names.insert(id.to_owned(), new.to_owned());
+    }
+
     fn knows(&self, id: &str) -> bool {
-        self.open.contains_key(id) || self.over.iter().any(|over| over.ask == id)
+        let id = &self.named(id);
+        self.open.contains_key(id) || self.over.iter().any(|over| over.ask == *id)
     }
 
     /// Since when each of them has waited in this session.
@@ -316,6 +334,12 @@ impl Hub {
         asked
     }
 
+    /// The names that these had, for the next main process.
+    pub(super) fn names(state: &State, asked: &BTreeMap<String, u64>) -> BTreeMap<String, String> {
+        let names = state.asks.names.iter().filter(|(_, now)| asked.contains_key(*now));
+        names.map(|(id, now)| (id.clone(), now.clone())).collect()
+    }
+
     /// Returns once all that waited for the person before the last start is back, or won't be any
     /// more. A phone that hears sooner what there is takes what it doesn't find for over, and never
     /// rings for it again.
@@ -330,6 +354,7 @@ impl Hub {
             }
         };
         let _ = timeout_at(self.since + PHONES_WAIT, back).await;
+        self.state().asks.told = true;
     }
 
     /// What waited in this session before the last start won't be asked again. The phones wait for
@@ -351,12 +376,14 @@ impl Hub {
         let session = ask.session.clone();
         {
             let mut state = self.state();
+            ask.id = state.asks.named(&ask.id);
             let live = state.sessions.get_mut(&session);
-            let late = live.as_ref().is_some_and(|live| live.late);
             let before = live.and_then(|live| live.asked.remove(&ask.id));
-            if late && before.is_some() {
+            if before.is_some() && state.asks.told {
                 // A phone takes no card any more with the name of one that is over.
-                ask.id = new_id();
+                let new = new_id();
+                state.asks.rename(&ask.id, &new);
+                ask.id = new;
             }
             // Stamped under the lock that `open_asks` reads under: what a list leaves out is never
             // older than the list. Before the ones from the last start are back, no list goes out.
@@ -443,6 +470,7 @@ impl Hub {
     }
 
     pub(super) async fn answer(&self, who: &Who, id: &str, answer: Answer) -> Got {
+        let id = &self.state().asks.named(id);
         if let Answer::Key { key, seen } = answer {
             return self.tap(id, key, seen).await;
         }

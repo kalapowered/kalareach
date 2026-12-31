@@ -77,12 +77,13 @@ impl Phone {
         send(&mut to, &Open::Control { hello }).await.unwrap();
         let mut from = Frames::new(from);
         let welcome: Event = timeout(SOON, from.next()).await.unwrap().unwrap().unwrap();
-        let Event::Welcome { pairing, machine, .. } = welcome else {
+        let Event::Welcome { pairing, machine, asks, .. } = welcome else {
             panic!("no welcome: {welcome:?}")
         };
         assert_eq!(pairing, self.pairing);
         assert_eq!(machine.id, self.machine.to_string());
-        Control { connection, to, from, id: 0, name: machine.name }
+        let asks = asks.into_iter().map(|ask| ask.id).collect();
+        Control { connection, to, from, id: 0, name: machine.name, asks }
     }
 
     /// The stream of a request that isn't the control stream, and the machine's answer.
@@ -101,6 +102,8 @@ struct Control {
     from: Frames,
     id: u64,
     name: String,
+    /// The questions that waited as it came.
+    asks: Vec<String>,
 }
 
 impl Control {
@@ -410,6 +413,44 @@ async fn a_request_with_a_key_is_done_once_also_after_a_restart() {
     assert_eq!(phone.control().await.name, "Two");
 }
 
+/// What `kr hook` says for Claude Code, also when it has to connect again.
+fn hook(machine: &Machine, session: &str, id: &str) -> Socket {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+    let event = json!({ "hook_event_name": "PermissionRequest", "tool_name": "Bash",
+        "tool_input": { "command": "touch one" }, "tool_use_id": id, "session_id": "s" });
+    let about = json!({ "id": id, "name": "PermissionRequest", "pid": std::process::id(),
+                        "since": since, "waits": true });
+    let mut hook = machine.socket();
+    let says = json!({ "to": "hook", "agent": "claude", "session": session, "id": id,
+                       "event": event, "about": about });
+    write(&mut hook, &says);
+    hook
+}
+
+/// What the hook hears.
+fn answered(hook: &mut Socket) -> String {
+    let answer = read(hook).expect("an answer").to_string();
+    write(hook, &json!({ "to": "printed" }));
+    answer
+}
+
+/// The question that waits, or else the next one that this phone hears of.
+async fn asked(control: &mut Control) -> String {
+    if let Some(waits) = control.asks.pop() {
+        return waits;
+    }
+    loop {
+        let event = timeout(SOON, control.from.next()).await.unwrap().unwrap().unwrap();
+        if let Event::Ask { ask } = event {
+            return ask.id;
+        }
+    }
+}
+
+fn allow(ask: &str) -> Call {
+    Call::Answer { ask: ask.into(), answer: Answer::Allow { always: None } }
+}
+
 /// An agent whose question waits over a restart asks again a moment after the new main process is
 /// there. An answer that comes before it waits for that, unless the phone hangs up meanwhile.
 #[tokio::test(flavor = "multi_thread")]
@@ -418,49 +459,19 @@ async fn an_answer_that_is_there_before_its_question_is_waits_for_it() {
     let phone = Phone::pair(Phone::endpoint().await, &machine).await;
     let mut control = phone.control().await;
     let session = control.start_session(&mut machine).await;
-    // What `kr hook` says for Claude Code, also when it has to connect again.
-    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
-    let asks = |machine: &Machine, id: &str| {
-        let event = json!({ "hook_event_name": "PermissionRequest", "tool_name": "Bash",
-            "tool_input": { "command": "touch one" }, "tool_use_id": id, "session_id": "s" });
-        let about = json!({ "id": id, "name": "PermissionRequest", "pid": std::process::id(),
-                            "since": since, "waits": true });
-        let mut hook = machine.socket();
-        write(
-            &mut hook,
-            &json!({ "to": "hook", "agent": "claude", "session": session, "id": id,
-                                  "event": event, "about": about }),
-        );
-        hook
-    };
-    async fn asked(control: &mut Control) -> String {
-        loop {
-            let event = timeout(SOON, control.from.next()).await.unwrap().unwrap().unwrap();
-            if let Event::Ask { ask } = event {
-                return ask.id;
-            }
-        }
-    }
-    let said = |hook: &mut Socket| {
-        let answer = read(hook).expect("an answer").to_string();
-        write(hook, &json!({ "to": "printed" }));
-        answer
-    };
-    let allow =
-        |ask: &str| Call::Answer { ask: ask.into(), answer: Answer::Allow { always: None } };
 
-    let first = asks(&machine, "one");
+    let first = hook(&machine, &session, "one");
     let ask = asked(&mut control).await;
     machine.restart();
     drop(first);
     let mut control = phone.control().await;
     control.ask(Some("allow one"), None, allow(&ask)).await;
     assert!(timeout(Duration::from_secs(1), control.reply()).await.is_err(), "it waits");
-    let mut again = asks(&machine, "one");
-    assert!(said(&mut again).contains(r#""behavior":"allow""#));
+    let mut again = hook(&machine, &session, "one");
+    assert!(answered(&mut again).contains(r#""behavior":"allow""#));
     assert_eq!(control.reply().await, Got::Done);
 
-    let second = asks(&machine, "two");
+    let second = hook(&machine, &session, "two");
     let ask = asked(&mut control).await;
     machine.restart();
     drop(second);
@@ -469,11 +480,52 @@ async fn an_answer_that_is_there_before_its_question_is_waits_for_it() {
     assert!(timeout(Duration::from_secs(1), control.reply()).await.is_err(), "it waits");
     control.connection.close(0u32.into(), b"");
     let mut control = phone.control().await;
-    let mut again = asks(&machine, "two");
-    assert_eq!(asked(&mut control).await, ask);
+    let mut again = hook(&machine, &session, "two");
+    let ask = asked(&mut control).await;
     let deny = Call::Answer { ask, answer: Answer::Deny { say: None } };
     control.ask(Some("deny two"), None, deny).await;
-    assert!(said(&mut again).contains(r#""behavior":"deny""#));
+    assert!(answered(&mut again).contains(r#""behavior":"deny""#));
+    assert_eq!(control.reply().await, Got::Done);
+}
+
+/// A phone takes for over what the first list after a start doesn't have, and never rings for that
+/// name again. A question that comes back later has another one from then on, and only then.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_that_a_list_lacked_comes_back_with_another_name() {
+    let mut machine = Machine::start();
+    let phone = Phone::pair(Phone::endpoint().await, &machine).await;
+    let mut control = phone.control().await;
+    let session = control.start_session(&mut machine).await;
+    let mut agent = hook(&machine, &session, "one");
+    let first = asked(&mut control).await;
+
+    // No phone was there to miss it.
+    control.connection.close(0u32.into(), b"");
+    machine.restart();
+    drop(agent);
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    agent = hook(&machine, &session, "one");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let mut control = phone.control().await;
+    assert_eq!(asked(&mut control).await, first);
+
+    machine.restart();
+    drop(agent);
+    let mut control = phone.control().await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    agent = hook(&machine, &session, "one");
+    let second = asked(&mut control).await;
+    assert_ne!(second, first);
+
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    machine.restart();
+    drop(agent);
+    agent = hook(&machine, &session, "one");
+    let mut control = phone.control().await;
+    assert_eq!(asked(&mut control).await, second);
+    // Somebody may have answered it under the name that it had.
+    control.ask(Some("allow"), None, allow(&first)).await;
+    assert!(answered(&mut agent).contains(r#""behavior":"allow""#));
     assert_eq!(control.reply().await, Got::Done);
 }
 
