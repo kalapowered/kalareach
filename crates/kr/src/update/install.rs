@@ -4,8 +4,8 @@
 //! `bin/kr` to it. Anything that fails leaves the old version as it was.
 
 use super::manifest::{self, File};
-use super::{VERSION, fetch, state, versions};
-use crate::plugins::list;
+use super::{VERSION, fetch, run, state, versions};
+use crate::plugins::{self, list};
 use anyhow::{Context, bail, ensure};
 use std::path::Path;
 use std::process::Stdio;
@@ -70,9 +70,16 @@ pub async fn install_newest(no_plugins: impl Fn(&anyhow::Error)) -> anyhow::Resu
     // New and changed plugins come between versions, whatever happens to the version. The lock keeps
     // two looks from writing over each other, and anything from being written while KalaReach is
     // taken off.
+    let before = plugins::stamp();
     let fetched = tokio::time::timeout(PLUGINS, list::fetch(&client, state.channel())).await;
     if let Err(error) = fetched.context("That takes too long.").flatten() {
         no_plugins(&error);
+    }
+    // The main process takes them up now, so that the next program that starts has them.
+    if plugins::stamp() != before
+        && let Some(main) = run::main_process()
+    {
+        run::ask(main);
     }
     if found.is_none() {
         found = fetch::manifest(&client, state.channel()).await?;

@@ -232,12 +232,13 @@ echo "  the one of an open program was given up"
 say "A newer plugin"
 offer newer 10
 in_box "\$kr update --details" >said || { cat said; fail "kr update"; }
+# At once, and before a window or a phone has the main process look.
+logs 10 "the plugin nano goes on as a newer one"
 uses newer "after kr update"
 [ "\$(in_box 'ls /root/.kalareach/modules/*.wasm | wc -l')" = 2 ] || fail "it fetched more than the two that changed"
 says ' # newer'
 a_window_opens
 echo "  the newer one answers for bash, without a new kr"
-logs 30 "the plugin nano goes on as a newer one"
 goes_well nano
 echo "  the open program has the newer one of its own"
 

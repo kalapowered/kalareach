@@ -5,7 +5,8 @@
 //! for it doesn't live long.
 //!
 //! The main process holds a lock and has its number in `run/update.pid`, so others can ask it to
-//! look, or to move to a newer version: with SIGHUP, or on Windows with a named event.
+//! look, to take up newer plugins or to move to a newer version: with SIGHUP, or on Windows with a
+//! named event.
 
 use super::{VERSION, state, versions};
 use crate::{paths, system};
@@ -58,6 +59,7 @@ pub async fn follow(updating: impl Fn(bool) + Sync, waiting: impl Fn() -> bool +
             tokio::select! {
                 _ = tokio::time::sleep(TICK) => {}
                 _ = asked.recv() => {
+                    crate::plugins::apps::look_again();
                     if versions::installed().is_none_or(|installed| installed == VERSION) {
                         look();
                     }
@@ -155,7 +157,8 @@ pub fn nudge() {
     }
 }
 
-/// Asks the main process to look again, and to move to the installed version if it isn't on it.
+/// Asks the main process to look again, to take up newer plugins that came, and to move to the
+/// installed version if it isn't on it.
 pub fn ask(main: u32) {
     #[cfg(unix)]
     signal(main, libc::SIGHUP);
