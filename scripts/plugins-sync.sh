@@ -52,4 +52,6 @@ now=$(scripts/plugins-rev.sh)
 # What the plugins are built from is in these lists too.
 scripts/kr-licences.py
 apps/ios/licences.py
+# And the demo of the apps shows their buttons.
+scripts/demo-rows.py
 git status --short

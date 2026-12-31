@@ -79,25 +79,31 @@ object FakeData {
 
     private fun choice(id: String, name: String, detail: String = "") = PickChoice(id, name, detail)
 
-    /** A choice whose button says what is on. */
-    private fun setting(id: String, name: String, hint: String, icon: String, now: String, choices: List<PickChoice>): PaletteCommand {
-        val on = choices.firstOrNull { it.id == now }
-        return command(id, if (on == null) name else "$name: ${on.name}", hint, icon, Does.Pick(choices, now))
-    }
-
     /**
-     * What `kr` and its plugins offer in a session at this moment, by their own names and in their order. The
-     * pictures in the stores show these buttons, so there is none here that a real session doesn't have.
-     * FakeData.swift has the same.
+     * What `kr` and its plugins offer in a session at this moment. The pictures in the stores show these
+     * buttons, so there is none here that a real session doesn't have. Those of a shell stand in FakeData.swift too.
      */
     private fun commands(session: Session, card: MachineCard): List<PaletteCommand> {
         val asks = card.asks.any { it.session == session.id }
         val works = session.state is SessionState.Working
+        // Nothing was said in the conversation yet.
+        val new = session.state is SessionState.Idle
         return when (session.app) {
-            "claude" -> claude(asks, works)
-            "codex" -> codex(asks || works)
-            "opencode" -> opencode(asks || works, new = session.state is SessionState.Idle)
-            "nano" -> nano
+            "claude" -> when {
+                asks -> FakeRows.claudeAsks
+                works -> FakeRows.claudeWorks
+                else -> if (new) FakeRows.claudeNew else FakeRows.claudeRests
+            }
+            "codex" -> when {
+                asks -> FakeRows.codexAsks
+                works -> FakeRows.codexWorks
+                else -> if (new) FakeRows.codexNew else FakeRows.codexRests
+            }
+            "opencode" -> when {
+                asks || works -> FakeRows.opencodeWorks
+                else -> if (new) FakeRows.opencodeNew else FakeRows.opencodeRests
+            }
+            "nano" -> FakeRows.nanoOpen
             else -> when {
                 session.password != null -> listOf(command("shell/stop", "Stop", "^C", "stop"))
                 works -> running
@@ -105,160 +111,6 @@ object FakeData {
             }
         }
     }
-
-    private fun claude(asks: Boolean, works: Boolean): List<PaletteCommand> {
-        val stop = command("claude/stop", "Stop", "Esc", "stop")
-        if (asks) return listOf(stop)
-        val mode = setting(
-            "claude/mode", "Mode", "", "plan", "default",
-            listOf(
-                choice("default", "Ask first", "Asks before it changes or runs something"),
-                choice("acceptEdits", "Accept edits", "Changes files itself, asks before commands"),
-                choice("plan", "Plan", "Only plans, changes nothing"),
-                choice("auto", "Auto", "Decides itself, asks rarely"),
-            ),
-        )
-        val ultracode = command("claude/ultracode", "Turn on Ultracode", "/effort ultracode, uses more tokens", "boost")
-        if (works) return listOf(stop, mode, ultracode)
-        return listOf(
-            setting(
-                "claude/model", "Model", "/model", "model", "opus",
-                listOf(
-                    choice("opus", "Opus", "Opus 5.6 · For complex work and everyday tasks"),
-                    choice("fable", "Fable", "Fable 5.2 · For your toughest challenges"),
-                    choice("sonnet", "Sonnet", "Sonnet 5.6 · Most efficient for simpler tasks"),
-                    choice("haiku", "Haiku", "Haiku 5.5 · Fastest for quick answers"),
-                ),
-            ),
-            mode,
-            setting(
-                "claude/effort", "Effort", "/effort", "effort", "medium",
-                listOf(
-                    choice("low", "Low"), choice("medium", "Medium"), choice("high", "High"),
-                    choice("xhigh", "Very high"), choice("max", "Maximum"),
-                ),
-            ),
-            ultracode,
-            command("claude/new", "New conversation", "/clear", "new"),
-            command("claude/compact", "Summarise", "/compact", "compact"),
-            command("claude/review", "Review changes", "/review", "review"),
-            command("claude/context", "Context", "/context", "context"),
-            command("claude/usage", "Usage", "/usage", "usage"),
-            command(
-                "claude/resume", "Resume", "/resume", "resume",
-                Does.Pick(
-                    listOf(
-                        choice("past-1", "Explain the shipping rates", "2 h ago"),
-                        choice("past-2", "Fix the test of the cart", "yesterday"),
-                    ),
-                    null,
-                ),
-            ),
-            command("claude/init", "Set up CLAUDE.md", "/init", "file"),
-            // One that the person wrote.
-            command("claude/cmd/release", "release", "/release", "run", Does.Fill("[version]")),
-        )
-    }
-
-    private fun codex(busy: Boolean): List<PaletteCommand> {
-        val settings = listOf(
-            setting(
-                "codex/model", "Model", "/model", "model", "gpt-6.3-astra",
-                listOf(
-                    choice("gpt-6.3-astra", "GPT-6.3-Astra", "Our most capable and intuitive model."),
-                    choice("gpt-6.2-sol", "GPT-6.2-Sol", "Fast, go-to model for coding and everyday work."),
-                ),
-            ),
-            setting(
-                "codex/effort", "Effort", "/model", "effort", "medium",
-                listOf(
-                    choice("low", "Low", "Fast responses with lighter reasoning"),
-                    choice("medium", "Medium", "Balances speed and reasoning depth for everyday tasks"),
-                    choice("high", "High", "Greater reasoning depth for complex problems"),
-                ),
-            ),
-            setting(
-                "codex/permissions", "Permissions", "/permissions", "permissions", "default",
-                listOf(
-                    choice("read-only", "Read Only"), choice("default", "Ask for approval"),
-                    choice("auto-review", "Approve for me"), choice("full", "Full Access"),
-                ),
-            ),
-            setting(
-                "codex/plan", "Plan mode", "/plan", "plan", "default",
-                listOf(choice("default", "Off"), choice("plan", "On")),
-            ),
-        )
-        val quit = command("codex/quit", "Quit", "/quit", "exit")
-        if (busy) return listOf(command("codex/stop", "Stop", "Esc", "stop")) + settings + quit
-        return listOf(
-            command("codex/new", "New conversation", "/new", "new"),
-            command(
-                "codex/resume", "Resume", "/resume", "resume",
-                Does.Pick(listOf(choice("past-1", "Why do the uploads time out?", "3 h ago")), null),
-            ),
-        ) + settings + listOf(
-            command("codex/compact", "Summarise", "/compact", "compact"),
-            command("codex/review", "Review changes", "/review", "review"),
-            command("codex/init", "Set up AGENTS.md", "/init", "file"),
-            quit,
-        )
-    }
-
-    /** Until the first message nothing says which model and mode it takes. */
-    private fun opencode(busy: Boolean, new: Boolean): List<PaletteCommand> {
-        val settings = listOf(
-            setting(
-                "opencode/model", "Model", "/models", "model", if (new) "" else "opencode/crux-alpha",
-                listOf(
-                    choice("opencode/crux-alpha", "Crux-Alpha Free", "opencode"),
-                    choice("opencode/flint", "Flint 1.1 Free", "opencode"),
-                ),
-            ),
-            setting(
-                "opencode/agent", if (new) "Plan or build" else "Mode", "/agents", "plan", if (new) "" else "build",
-                listOf(choice("build", "Build"), choice("plan", "Plan")),
-            ),
-        )
-        val quit = command("opencode/quit", "Quit", "/quit", "exit")
-        if (busy) return listOf(command("opencode/stop", "Stop", "Esc", "stop")) + settings + quit
-        return listOfNotNull(
-            command("opencode/new", "New conversation", "/new", "new").takeUnless { new },
-            command(
-                "opencode/resume", "Resume", "/sessions", "resume",
-                Does.Pick(listOf(choice("past-1", "Write the notes", "4 h ago")), null),
-            ),
-        ) + settings + listOfNotNull(
-            command("opencode/compact", "Summarise", "/compact", "compact").takeUnless { new },
-            command("opencode/command/init", "Set up AGENTS.md", "/init", "file"),
-            command("opencode/command/review", "Review changes", "/review", "review"),
-            command("opencode/command/goal", "Set a goal", "/goal", "run", Does.Fill("The goal, or pause, resume or clear")),
-            command("opencode/command/automation", "Set an automation", "/automation", "run", Does.Fill("What to do and when, or list")),
-            quit,
-        )
-    }
-
-    private val nano = listOf(
-        command("nano/save", "Save", "^O", "save"),
-        command("nano/exit", "Exit", "^X", "exit"),
-        command("nano/find", "Find", "^W", "search", Does.Fill("Text to find")),
-        command("nano/cut", "Cut line", "^K", ""),
-        command("nano/paste", "Paste", "^U", "paste"),
-        command("nano/page-up", "Page up", "^Y", ""),
-        command("nano/page-down", "Page down", "^V", ""),
-        command("nano/line", "Go to line", "^_", "", Does.Fill("Line number")),
-        command("nano/justify", "Justify", "^J", ""),
-        command("nano/insert", "Read file", "^R", "", Does.Fill("File name")),
-        command("nano/position", "Cursor position", "^C", ""),
-        command("nano/spell", "Check spelling", "^T", ""),
-        command("nano/help", "Help", "^G", "help"),
-        command("nano/up", "Up", "↑", ""),
-        command("nano/down", "Down", "↓", ""),
-        command("nano/left", "Left", "←", ""),
-        command("nano/right", "Right", "→", ""),
-        command("nano/word-left", "Word left", "^←", ""),
-        command("nano/word-right", "Word right", "^→", ""),
-    )
 
     /** A shell that waits for a command. */
     private fun prompt(apps: List<InstalledApp>): List<PaletteCommand> = apps.map { app ->
