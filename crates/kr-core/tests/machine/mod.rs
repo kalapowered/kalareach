@@ -8,7 +8,7 @@ use kr_net::iroh::{Endpoint, EndpointId, SecretKey};
 use kr_net::{Frames, Intro, LIVES, Offer, send, send_term};
 use kr_wire::term::Term;
 use kr_wire::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -132,7 +132,15 @@ impl Fake {
 
     /// Shows a new code, as `kr pair` does.
     pub async fn code(&self) -> String {
-        let offer = Arc::new(Offer::new(self.key.public()));
+        // All tests share one stand-in for our server. A phone gives its one proof to the oldest
+        // computer whose code begins like the one that it was given, so no two may begin alike.
+        static SHOWN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+        let offer = Arc::new(loop {
+            let offer = Offer::new(self.key.public());
+            if SHOWN.lock().unwrap().insert(offer.code().label().to_owned()) {
+                break offer;
+            }
+        });
         Intro::new(&self.endpoint)
             .announce(&self.key, offer.code().label(), LIVES)
             .await
