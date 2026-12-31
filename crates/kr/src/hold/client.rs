@@ -84,7 +84,7 @@ pub enum TypedIf {
     /// Nothing went in.
     Refused { failed: String },
     /// It had read this many bytes, or none, and the rest is taken back or wasn't typed. On Windows
-    /// nobody can say how many.
+    /// nobody can say how many, only that it was none.
     Part { failed: String, read: Option<u64> },
     /// The holder is from before it could ask for that: nothing is typed.
     Unsupported,

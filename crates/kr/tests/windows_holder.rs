@@ -365,21 +365,37 @@ fn what_asks_for_something_is_typed_only_while_that_holds() {
     let all = If { printed: None, ..all };
     assert_eq!(typed_if(&all, b"echo ASTR^AY\r"), refused("program"));
 
-    // Somebody stops what doesn't read it.
+    // What reads nothing of it, however long it is and whatever letters it has: all of that may be
+    // typed again.
     screen.type_in("ping -n 100 127.0.0.1 >nul\r");
     let pid = session.wait_for("ping in front", |info| info.front != info.shell).front;
     let program = Some(Program { pid, started: started(pid).unwrap() });
+    let only_if = If { program, ..If::default() };
+    let part = |failed: &str, read| ("part".to_owned(), failed.to_owned(), read);
+    let long = format!("echo ASTR^AY{} \u{e4}\u{17e}\u{4e16}\u{1f600}\r", " and more".repeat(20));
+    assert_eq!(typed_if(&only_if, long.as_bytes()), part("late", Some(0)));
+
+    // And where somebody stops it.
     let socket = session.socket.clone();
     let stop = thread::spawn(move || {
         thread::sleep(Duration::from_secs(1));
         Conn::connect(&socket, "stop", false).unwrap().stop().unwrap();
     });
-    let only_if = If { program, ..If::default() };
-    let part = ("part".to_owned(), "stops".to_owned(), None);
-    assert_eq!(typed_if(&only_if, b"echo ASTR^AY\r"), part);
+    assert_eq!(typed_if(&only_if, b"echo ASTR^AY\r"), part("stops", Some(0)));
     stop.join().unwrap();
     screen.type_in("\x03");
     session.wait_for("Ctrl-C ending ping", |info| info.front == info.shell);
+
+    // One key read, and then no more: that may not be typed again.
+    let reads = "[Console]::ReadKey($true).KeyChar; Start-Sleep 60";
+    screen.type_in(&format!("powershell -NoProfile -Command \"'re'+'ady'; {reads}\"\r"));
+    screen.until("ready");
+    let pid = session.wait_for("PowerShell in front", |info| info.front != info.shell).front;
+    let program = Some(Program { pid, started: started(pid).unwrap() });
+    let only_if = If { program, ..If::default() };
+    assert_eq!(typed_if(&only_if, b"echo ASTR^AY\r"), part("late", None));
+    screen.type_in("\x03");
+    session.wait_for("Ctrl-C ending PowerShell", |info| info.front == info.shell);
     screen.type_in("set /a 40*1000+7\r");
     screen.until("40007");
     let text = screen.text();

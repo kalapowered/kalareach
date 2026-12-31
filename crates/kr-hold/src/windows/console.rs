@@ -242,6 +242,59 @@ pub fn flush(member: u32) {
     input(member, |input| unsafe { FlushConsoleInputBuffer(input) });
 }
 
+/// The same, and the characters that it was, but for a key that came without one. Nobody has taken
+/// those out. In one call, as a shell that comes to read between two would run the end of a line.
+pub fn take(member: u32) -> Vec<u16> {
+    let taken = input(member, |input| {
+        let mut count = 0;
+        // SAFETY: a handle that lives, and as many records as the call is told. Without waiting,
+        // because somebody else may have read them just now.
+        let records = unsafe {
+            let known = GetNumberOfConsoleInputEvents(input, &mut count) != 0;
+            // Some more may have come since.
+            let mut records: Vec<INPUT_RECORD> = vec![std::mem::zeroed(); count as usize + 64];
+            let most = records.len() as u32;
+            let into = records.as_mut_ptr();
+            let read = known
+                && ReadConsoleInputExW(input, into, most, &mut count, CONSOLE_READ_NOWAIT) != 0;
+            if !read || count >= most {
+                FlushConsoleInputBuffer(input);
+                return Vec::new();
+            }
+            records.truncate(count as usize);
+            records
+        };
+        let mut all = Vec::new();
+        for record in records.iter().filter(|record| u32::from(record.EventType) == KEY_EVENT) {
+            // SAFETY: the record says that it is a key, and either form of its character is one.
+            let (key, character) = unsafe {
+                let key = record.Event.KeyEvent;
+                (key, key.uChar.UnicodeChar)
+            };
+            // What the keyboard has no key for comes with the release of Alt.
+            if character != 0 && (key.bKeyDown != 0 || key.wVirtualKeyCode == 0x12) {
+                all.extend(std::iter::repeat_n(character, key.wRepeatCount.into()));
+            }
+        }
+        all
+    });
+    taken.unwrap_or_default()
+}
+
+const CONSOLE_READ_NOWAIT: u16 = 2;
+
+// `windows-sys` doesn't have it.
+#[link(name = "kernel32.dll", kind = "raw-dylib", modifiers = "+verbatim")]
+unsafe extern "system" {
+    fn ReadConsoleInputExW(
+        input: HANDLE,
+        records: *mut INPUT_RECORD,
+        most: u32,
+        count: *mut u32,
+        flags: u16,
+    ) -> i32;
+}
+
 /// Every process with the one that started it and the name of its file.
 pub fn processes() -> HashMap<u32, (u32, String)> {
     let mut all = HashMap::new();

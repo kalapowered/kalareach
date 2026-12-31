@@ -183,6 +183,11 @@ impl holder::Pty for System {
         console::flush(self.shell);
     }
 
+    fn take_back(&self, typed: &[u8]) -> bool {
+        let taken = console::take(self.shell);
+        std::str::from_utf8(typed).is_ok_and(|typed| typed.encode_utf16().eq(taken))
+    }
+
     fn alone(&self) -> bool {
         console::alone(self.shell)
     }

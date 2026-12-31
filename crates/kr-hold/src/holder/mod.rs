@@ -113,6 +113,13 @@ pub trait Pty: Send + Sync {
     }
     /// Throws those away.
     fn drop_unread(&self);
+    /// The same, right after `typed` went in. True if that is what was there, all of it: then nobody
+    /// has taken any of it, and nobody will. One that looks first and takes then can have seen it,
+    /// as Cygwin does for a moment. False where the system doesn't tell what it throws away.
+    fn take_back(&self, _typed: &[u8]) -> bool {
+        self.drop_unread();
+        false
+    }
     /// Keeps whoever started `program` from running until the returned value is dropped: once the
     /// program ends, a shell behind it would read what it left before that can be thrown away.
     fn hold_back(&self, _program: u32) -> Option<Box<dyn std::any::Any>> {
@@ -729,10 +736,13 @@ impl Holder {
                 let unread = self.pty.unread();
                 let all = cfg!(unix) && rest.is_empty() && unread == 0;
                 part = lines || cfg!(unix) && wrote.is_some_and(|(_, all)| unread < all);
-                read = when.and_then(|_| self.was_read(&bytes[..bytes.len() - rest.len()], unread));
+                let went = &bytes[..bytes.len() - rest.len()];
+                read = when.and_then(|_| self.was_read(went, unread));
                 // Before the first write, what is there is the person's and stays.
-                if rest.len() < bytes.len() {
-                    self.pty.drop_unread();
+                if !went.is_empty() {
+                    if self.pty.take_back(went) && when.is_some() {
+                        read = Some(0);
+                    }
                     self.state().half = None;
                 }
                 break (!all).then_some(match (gone, stop) {

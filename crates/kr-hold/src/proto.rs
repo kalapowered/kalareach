@@ -190,9 +190,9 @@ pub struct Reply {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failed: Option<String>,
     /// `type_if` with "part": how many bytes the program had read, which may be none. What it read
-    /// while the rest was taken back is not counted. Nothing if nobody can tell: on Windows, and
-    /// where a key among them edits the line that the terminal keeps. With "gone": zero where nothing
-    /// went in, which an earlier version doesn't say.
+    /// while the rest was taken back is not counted. Nothing if nobody can tell: on Windows, except
+    /// that it was none, and where a key among them edits the line that the terminal keeps. With
+    /// "gone": zero where nothing went in, which an earlier version doesn't say.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub read: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
