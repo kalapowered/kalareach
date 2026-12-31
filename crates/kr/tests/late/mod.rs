@@ -5,20 +5,20 @@
 use super::*;
 
 /// A window at the desk.
-struct Desk {
+pub struct Desk {
     window: kr_hold::Conn,
     typed: u64,
 }
 
 impl Desk {
-    fn opens(machine: &Machine, session: &str) -> Desk {
+    pub fn opens(machine: &Machine, session: &str) -> Desk {
         let socket = machine.home.join(".kalareach/run/s").join(session);
         let mut window = kr_hold::Conn::connect(&socket, "desk", true).unwrap();
         window.attach(kr_hold::From::Now).unwrap();
         Desk { window, typed: 0 }
     }
 
-    fn types(&mut self, keys: &str) {
+    pub fn types(&mut self, keys: &str) {
         self.typed += 1;
         self.window.sender().unwrap().input(self.typed, keys.as_bytes()).unwrap();
     }

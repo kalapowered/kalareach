@@ -157,7 +157,8 @@ async fn the_next_agent_asks_nothing_that_the_one_before_did() {
     let line = "{\"id\":\"asks\",\"text\":\"It is ready.\\n\\nShall I push?\",\"by\":\"small\"}\n";
     std::fs::write(&book, line).unwrap();
     wait("its question", || (shell.now().detail == "Shall I push?").then_some(())).await;
-    shell.say("leave", Vec::new());
+    let mut desk = crate::late::Desk::opens(&machine, &shell.session);
+    desk.types("leave\r");
     shell.prompt().await;
     std::fs::remove_file(&book).unwrap();
     shell.start_program("./small").await;
