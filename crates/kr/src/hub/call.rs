@@ -29,23 +29,23 @@ pub(super) async fn call(
 ) -> Got {
     match call {
         Call::Say { session, front, text, files, when } => {
-            hub.act(&session, front, times, Act::Say { text, files, when }).await
+            hub.act(who, &session, front, times, Act::Say { text, files, when }).await
         }
         Call::Run { session, front, command, value } => {
-            hub.act(&session, front, times, Act::Run { command, value }).await
+            hub.act(who, &session, front, times, Act::Run { command, value }).await
         }
         Call::Press { session, front, keys } => {
-            hub.act(&session, front, times, Act::Press { keys }).await
+            hub.act(who, &session, front, times, Act::Press { keys }).await
         }
         // The question has a number of its own, so it doesn't matter who was in front.
         Call::Password { session, prompt, text } => {
-            hub.act(&session, 0, times, Act::Password { prompt, text }).await
+            hub.act(who, &session, 0, times, Act::Password { prompt, text }).await
         }
         Call::MoveCursor { session, front, to } => {
-            hub.act(&session, front, times, Act::MoveCursor { to }).await
+            hub.act(who, &session, front, times, Act::MoveCursor { to }).await
         }
         Call::Scroll { session, front, rows } => {
-            hub.act(&session, front, times, Act::Scroll { rows }).await
+            hub.act(who, &session, front, times, Act::Scroll { rows }).await
         }
         Call::Output { session, item } => {
             hub.mail(&session, |done| Mail::Output { item, done }).await
@@ -214,17 +214,25 @@ impl Hub {
         }
     }
 
-    async fn act(&self, session: &str, front: u64, times: Times, act: Act) -> Got {
-        if let Some(got) = self.stop(session, front, times, &act).await {
+    async fn act(&self, who: &Who, session: &str, front: u64, times: Times, act: Act) -> Got {
+        if let Some(got) = self.stop(who, session, front, times, &act).await {
             return got;
         }
-        self.mail(session, |done| Mail::ToFront { front, times, act, done }).await
+        let by = who.id().to_owned();
+        self.mail(session, |done| Mail::ToFront { by, front, times, act, done }).await
     }
 
     /// Stop goes in right here: the session's task may be typing something that a program doesn't
     /// read, which takes seconds, and the holder gives that up for a Stop. None where the task has
     /// to look at what is in front first.
-    async fn stop(&self, session: &str, front: u64, times: Times, act: &Act) -> Option<Got> {
+    async fn stop(
+        &self,
+        who: &Who,
+        session: &str,
+        front: u64,
+        times: Times,
+        act: &Act,
+    ) -> Option<Got> {
         let in_time = times.by.is_none_or(|by| by > Instant::now());
         // Its plugin knows how its program is stopped.
         let plugin = match act {
@@ -278,6 +286,7 @@ impl Hub {
         let bytes = key_bytes(&key, false)?;
         // Said first, so that nothing that was asked before is typed behind it.
         self.typed_on_a_phone(session, Some(times.read));
+        self.pressed(session, who.id());
         if bytes != [0x03] {
             // The holder gives up what it types for Ctrl-C by itself.
             hold.stop().await.ok()?;

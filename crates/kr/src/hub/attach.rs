@@ -273,6 +273,7 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         typed_below: 0,
         stopped: None,
         phone_typed,
+        pressed: (0, String::new()),
         looked: 0,
         closed: 0,
         desk: info.desk,

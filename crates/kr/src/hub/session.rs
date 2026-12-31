@@ -94,6 +94,8 @@ const LONGEST_PASSWORD: usize = 1000;
 pub enum Mail {
     /// For the program that was in front when the person did this. Another one never gets it.
     ToFront {
+        /// Whose words these are: the phone's id, or nothing for `kr`.
+        by: String,
         front: u64,
         times: Times,
         act: Act,
@@ -2167,13 +2169,13 @@ impl Task {
     }
 
     /// Whether a line with this number, which is over, was written for the prompt.
-    async fn was_for_prompt(&self, front: u64) -> bool {
+    async fn was_for_prompt(&self, by: &str, front: u64) -> bool {
         let sent = match &self.command {
             Some(line) => line.sent.filter(|_| front < line.front),
             None => self.plain,
         };
         match sent.filter(|sent| sent.counts() && (sent.first..=self.number).contains(&front)) {
-            Some(sent) => self.desk_rests_since(sent.began).await,
+            Some(sent) => self.no_other_typed(by, sent.began).await,
             None => false,
         }
     }
@@ -2181,7 +2183,7 @@ impl Task {
     /// Whether a line with this number was written for the command line that runs, and not for a
     /// program of it that has read something and is gone: what comes for that may be more of the
     /// same.
-    async fn was_for_line(&self, front: u64) -> bool {
+    async fn was_for_line(&self, by: &str, front: u64) -> bool {
         let Some(line) = &self.command else { return false };
         // A phone that hasn't seen the first program yet means whichever is in front.
         let gone = self.shell.has_read(line.front)
@@ -2189,12 +2191,14 @@ impl Task {
         front == self.number
             || (line.front..self.number).contains(&front)
                 && !gone
-                && self.desk_rests_since(line.began).await
+                && self.no_other_typed(by, line.began).await
     }
 
-    /// Whether nobody has typed at the desk since then. That may have ended a program that read.
-    async fn desk_rests_since(&self, began: u64) -> bool {
-        self.cx.hold.info().await.is_ok_and(|info| info.desk.typed <= began)
+    /// Whether nobody else than this phone has pressed a key since then, at the desk or on another
+    /// phone. That may have ended a program that read. Whoever ends it means what comes next.
+    async fn no_other_typed(&self, by: &str, since: u64) -> bool {
+        !self.cx.hub.another_pressed(&self.cx.session, since, by)
+            && self.cx.hold.info().await.is_ok_and(|info| info.desk.typed <= since)
     }
 
     /// The session has just begun, and the shell isn't at its first prompt yet. zsh gives each
@@ -2778,7 +2782,9 @@ impl Task {
                     shell.tried(&cx, &id, told, now, secret);
                 }
             }
-            Mail::ToFront { front, times, act, done } => self.act(front, times, act, done).await,
+            Mail::ToFront { by, front, times, act, done } => {
+                self.act(&by, front, times, act, done).await;
+            }
             Mail::Step { program } => {
                 self.stopped();
                 let front = self.program.as_ref().filter(|front| front.pid == program);
@@ -2896,7 +2902,7 @@ impl Task {
         }
     }
 
-    async fn act(&mut self, front: u64, times: Times, act: Act, done: Done) {
+    async fn act(&mut self, by: &str, front: u64, times: Times, act: Act, done: Done) {
         // It waited here behind something slow, and the person was told that it didn't happen.
         if times.by.is_some_and(|by| by <= Instant::now()) {
             let _ = done.send(crate::link::too_late());
@@ -3001,10 +3007,10 @@ impl Task {
         // A line for the command that runs is for that command line, also when another of its
         // programs is in front by now: then it waits for the prompt, and no program gets it.
         let waits = |line: &Running| self.over.is_none() && !line.interactive && !line.read;
-        let was_for_prompt = is_line && self.was_for_prompt(front).await;
+        let was_for_prompt = is_line && self.was_for_prompt(by, front).await;
         let for_line = matches!(act, Act::Say { .. })
             && self.command.as_ref().is_some_and(waits)
-            && (was_for_prompt || self.was_for_line(front).await);
+            && (was_for_prompt || self.was_for_line(by, front).await);
         let current = front == number && !gone && !taken;
         // Before the first prompt it may be the answer to what the start file asks: on a card, or
         // on the screen.
@@ -3084,6 +3090,9 @@ impl Task {
             }
             let stops = ctrl_c.then_some(times.read);
             self.cx.hub.typed_on_a_phone(&self.cx.session, stops);
+            if !is_line {
+                self.cx.hub.pressed(&self.cx.session, by);
+            }
             if matches!(act, Act::Press { .. }) {
                 self.cx.types_below();
             }

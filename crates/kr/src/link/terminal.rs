@@ -125,9 +125,9 @@ pub async fn run(
     tokio::spawn(write(to, writing));
     let (seen, drawn) = watch::channel(None);
     let typed = {
-        let (hub, session) = (hub.clone(), session.clone());
+        let (hub, session, phone) = (hub.clone(), session.clone(), caller.pairing.clone());
         move |bytes: &[u8]| {
-            hub.typed_in_terminal(&session, bytes);
+            hub.typed_in_terminal(&session, &phone, bytes);
         }
     };
     let typing = tokio::spawn(type_in(from, client, seen, typed));

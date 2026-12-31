@@ -39,6 +39,21 @@ impl Shell {
     }
 }
 
+/// Another phone of the same person.
+async fn another_phone(machine: &Machine) -> (Arc<Core>, String) {
+    let setup = CoreSetup {
+        folder: machine.home.join("other phone").to_string_lossy().into_owned(),
+        phone: "Riley's Pixel".into(),
+        system: "Android 16".into(),
+        version: "0.1.0 (1)".into(),
+    };
+    let core = Core::new(setup, Arc::new(Keychain::default())).expect("a core");
+    core.active(true);
+    let (_socket, code) = machine.show_code();
+    let id = core.pair(code.link(), Arc::new(Phone::default())).await.expect("paired");
+    (core, id)
+}
+
 /// Somebody at the desk ends a program that reads, and may start the next command at once.
 #[tokio::test(flavor = "multi_thread")]
 async fn words_for_a_program_that_the_desk_has_ended_are_no_command() {
@@ -104,6 +119,29 @@ async fn words_behind_the_last_line_that_a_program_read_are_no_command() {
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(!machine.home.join("work/late").exists());
         std::fs::remove_file(&notes).unwrap();
+    }
+}
+
+/// The one phone ends the program, and what the other one wrote for it comes a moment later.
+#[tokio::test(flavor = "multi_thread")]
+async fn words_for_a_program_that_another_phone_has_ended_are_no_command() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    let (other, id) = another_phone(&machine).await;
+    shell.prompt().await;
+    *shell.phone.refused.lock().unwrap() = Some(Vec::new());
+    for line in ["cat > notes", "cat > notes; sleep 3"] {
+        shell.start_program(line).await;
+        let front = shell.now().front;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        other.press(id.clone(), shell.session.clone(), front, vec!["ctrl+d".to_owned()]);
+        wait("its end", || (shell.now().front != front).then_some(())).await;
+        shell.says_late(front, "touch late");
+        shell.refuses().await;
+        shell.back().await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!machine.home.join("work/late").exists());
     }
 }
 

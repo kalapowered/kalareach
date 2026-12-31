@@ -220,10 +220,7 @@ impl Link {
 
     /// The calls about phones.
     pub async fn call(&self, who: &Who, call: Call) -> Got {
-        let me = match who {
-            Who::Phone { id, .. } => id.as_str(),
-            Who::Here => "",
-        };
+        let me = who.id();
         match call {
             Call::Phones => Got::Phones { phones: self.inner.phones.list(me) },
             Call::RemovePhone { phone } => match self.remove(&phone).await {

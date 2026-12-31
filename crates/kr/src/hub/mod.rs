@@ -82,6 +82,16 @@ pub enum Who {
     Here,
 }
 
+impl Who {
+    /// Empty for `kr` itself.
+    pub fn id(&self) -> &str {
+        match self {
+            Who::Phone { id, .. } => id,
+            Who::Here => "",
+        }
+    }
+}
+
 pub struct Hub {
     state: Mutex<State>,
     changes: broadcast::Sender<Event>,
@@ -227,6 +237,8 @@ struct Live {
     lookers: Vec<String>,
     /// When a phone last typed into it, in milliseconds since 1970.
     phone_typed: u64,
+    /// When a phone last pressed a key in it, and which phone: that may have ended a program.
+    pressed: (u64, String),
     /// When a phone last showed it.
     looked: u64,
     /// When its window was last closed.
@@ -1201,7 +1213,8 @@ impl Hub {
     }
 
     /// Somebody types in a phone's Terminal, which goes in beside everything else.
-    pub fn typed_in_terminal(&self, session: &str, bytes: &[u8]) {
+    pub fn typed_in_terminal(&self, session: &str, by: &str, bytes: &[u8]) {
+        self.pressed(session, by);
         // Of all keys only Ctrl-C has a shell drop what stands at its prompt.
         self.typed(session, stops(bytes).then(Instant::now), bytes != b"\x03");
     }
@@ -1222,6 +1235,16 @@ impl Hub {
                 self.list.notify_one();
             }
         });
+    }
+
+    fn pressed(&self, session: &str, by: &str) {
+        self.live(session, |live| live.pressed = (now(), by.to_owned()));
+    }
+
+    /// Whether another phone than this one was the last to press a key there since then.
+    fn another_pressed(&self, session: &str, since: u64, phone: &str) -> bool {
+        let another = |live: &mut Live| live.pressed.0 > since && live.pressed.1 != phone;
+        self.live(session, another).unwrap_or_default()
     }
 
     fn phone_typed(&self, session: &str) -> u64 {
@@ -1378,6 +1401,7 @@ impl Hub {
             soon: false,
             lookers: Vec::new(),
             phone_typed: 0,
+            pressed: (0, String::new()),
             looked: 0,
             closed: 0,
             hidden: false,
