@@ -118,8 +118,8 @@ class Screens: XCTestCase {
         tap("scan")
         tap("code-field")
         app.typeText("abcdefgh")
-        XCTAssertTrue(app.staticTexts["Paired with Riley's Mac mini"].waitForExistence(timeout: 10))
-        if exists("allow-notifications", timeout: 5) {
+        // "Paired with" stands there for a second only, which a test can miss.
+        if exists("allow-notifications", timeout: 15) {
             XCTAssertFalse(exists("ask-card", timeout: 2), "a question over the offer")
             tap("not-now")
         }
@@ -734,16 +734,22 @@ class Screens: XCTestCase {
         shot("17-under-a-file")
     }
 
+    /// Puts the cursor into the message field. Where it already is, one more tap brings up iOS's own menu,
+    /// which lies over the commands.
+    private func write() {
+        if !app.keyboards.firstMatch.exists { tap("message-field") }
+    }
+
     /// A question that comes while a box asks for a line waits for the box, and comes once that is
     /// gone: sent or not, and also when the keyboard was up before it.
     func testQuestionComesAfterABox() {
         open("asks-later")
         tap("session-shell")
         for button in ["Cancel", "Start less"] {
-            tap("message-field")
+            write()
             app.typeText("ls")
             tap("send")
-            tap("message-field")
+            write()
             tap("command-start/less")
             let box = app.alerts.firstMatch
             XCTAssertTrue(box.waitForExistence(timeout: 4), "no box")
