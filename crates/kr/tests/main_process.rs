@@ -2004,6 +2004,14 @@ fn what_opens_a_conversation_again_is_noted_as_it_was_started() {
     assert_eq!(noted(home), right);
 }
 
+/// The longest that Codex keeps of what a command has printed, on a terminal.
+fn long_output(number: u64) -> Value {
+    let output = (0..5000).map(|line| format!("{line:06}\r\n")).collect::<String>();
+    json!({ "turnId": "turn", "item": { "type": "commandExecution", "id": format!("c{number}"),
+            "status": "completed", "exitCode": 0, "command": "seq 5000", "commandActions": [],
+            "aggregatedOutput": output } })
+}
+
 /// A stand-in for `kr codex`: a program in front that goes by Codex's name, and its socket, on
 /// which this answers. Codex keeps a conversation once something was said in it.
 #[test]
@@ -2049,6 +2057,12 @@ fn a_codex_conversation_goes_on_once_it_has_a_message() {
                 Some("thread/items/list") if call["params"]["threadId"] == "old-1" => {
                     json!({ "data": [said] })
                 }
+                Some("thread/items/list") if call["params"]["threadId"] == "long" => {
+                    let from = call["params"]["cursor"].as_u64().unwrap_or(0);
+                    let next = (from < 600).then_some(from + 100);
+                    let items = (from..from + 100).map(long_output);
+                    json!({ "data": items.collect::<Vec<_>>(), "nextCursor": next })
+                }
                 Some("thread/read") => json!({ "thread": { "historyMode": "paginated" } }),
                 _ => json!({ "data": [] }),
             };
@@ -2082,6 +2096,17 @@ fn a_codex_conversation_goes_on_once_it_has_a_message() {
 
     says(json!({ "kind": "thread", "thread": { "id": "old-1" } }));
     until("it is there again", || opens() == "resume old-1");
+
+    // One with hundreds of long outputs, and a question right behind it: reading and drawing them
+    // may not take so much work that the question comes late or never.
+    says(json!({ "kind": "thread", "thread": { "id": "long" } }));
+    says(json!({ "kind": "server", "message": { "id": 7, "params": { "threadId": "long",
+        "turnId": "turn", "itemId": "now", "command": "touch a", "cwd": home.work() },
+        "method": "item/commandExecution/requestApproval" } }));
+    let status = || Socket::open(&home).ask(json!({ "to": "status" }))["status"].clone();
+    until("the question is on the phones", || status()["asks"][0].is_object());
+    says(json!({ "kind": "answered", "id": 7, "here": true, "result": { "decision": "accept" } }));
+
     let run = json!({ "do": "run", "session": id, "front": front()["front"],
                       "command": "codex/quit" });
     assert_eq!(call(&home, run, Some("quit"))["got"], "done");
