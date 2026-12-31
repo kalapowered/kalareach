@@ -45,6 +45,7 @@ import uniffi.kr_wire.Ask
 import uniffi.kr_wire.AskWhat
 import uniffi.kr_wire.DetailIs
 import uniffi.kr_wire.Session
+import uniffi.kr_wire.SessionKind
 import uniffi.kr_wire.SessionState
 import androidx.compose.foundation.layout.widthIn
 import to.kala.reach.design.FolderText
@@ -176,7 +177,9 @@ fun SessionRow(
                 }
                 says -> Text(
                     session.line.trim(),
-                    style = Type.secondary, color = p.inkSecond, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    // What a command prints looks like that; what asks for a password reads as words.
+                    style = if (session.kind == SessionKind.SHELL && session.password == null) Type.monoSmall else Type.secondary,
+                    color = p.inkSecond, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 before != null && session.isAgent -> Text(
                     before, style = Type.secondary, color = p.inkSecond, maxLines = 1, overflow = TextOverflow.Ellipsis,
