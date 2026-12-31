@@ -330,11 +330,11 @@ private struct PermissionAnswer: View {
         content
             .preference(key: WritesInCard.self, value: focused)
             .onAppear {
-                telling = model.drafts[open.mark]?.telling ?? false
-                say = model.drafts[open.mark]?.say ?? ""
+                telling = model.drafts[open.id]?.telling ?? false
+                say = model.drafts[open.id]?.say ?? ""
             }
-            .onChange(of: telling) { _, new in model.drafts[open.mark, default: AnswerDraft()].telling = new }
-            .onChange(of: say) { _, new in model.drafts[open.mark, default: AnswerDraft()].say = new }
+            .onChange(of: telling) { _, new in model.drafts[open.id, default: AnswerDraft()].telling = new }
+            .onChange(of: say) { _, new in model.drafts[open.id, default: AnswerDraft()].say = new }
     }
 
     private var content: some View {
@@ -505,11 +505,11 @@ private struct QuestionAnswer: View {
             // Asked for once: the next tap may be for the same one.
             .onChange(of: wanted) { _, now in if now != nil { Task { wanted = nil } } }
             .onAppear {
-                picked = model.drafts[open.mark]?.picked ?? [:]
-                typed = model.drafts[open.mark]?.typed ?? [:]
+                picked = model.drafts[open.id]?.picked ?? [:]
+                typed = model.drafts[open.id]?.typed ?? [:]
             }
-            .onChange(of: picked) { _, new in model.drafts[open.mark, default: AnswerDraft()].picked = unsecret(new) }
-            .onChange(of: typed) { _, new in model.drafts[open.mark, default: AnswerDraft()].typed = unsecret(new) }
+            .onChange(of: picked) { _, new in model.drafts[open.id, default: AnswerDraft()].picked = unsecret(new) }
+            .onChange(of: typed) { _, new in model.drafts[open.id, default: AnswerDraft()].typed = unsecret(new) }
     }
 
     /// What of the answers may be kept, and so written down: nothing of a secret's.

@@ -17,7 +17,7 @@ struct Kept: Codable {
     /// The pairing screen was up. What was typed of the code is not kept: it is a key to the computer.
     var pairing = false
     var messages: [SessionRef: Message] = [:]
-    /// By the ask's `mark`.
+    /// By the ask's `id`.
     var answers: [String: AnswerDraft] = [:]
 
     struct Message: Codable {
@@ -32,7 +32,13 @@ struct Kept: Codable {
     private static let file = URL.applicationSupportDirectory.appending(path: "core/kept.json")
 
     static func read() -> Kept {
-        (try? JSONDecoder().decode(Kept.self, from: Data(contentsOf: file))) ?? Kept()
+        var kept = (try? JSONDecoder().decode(Kept.self, from: Data(contentsOf: file))) ?? Kept()
+        // Apps before 2027 ended the key of an answer with since when its ask waits, in 13 digits. Of two for one
+        // ask the newer one counts. This goes once nobody updates from one of those any more.
+        kept.answers = Dictionary(
+            kept.answers.sorted { $0.key < $1.key }.map { ($0.key.replacing(#/\/[0-9]{13}$/#, with: ""), $0.value) },
+            uniquingKeysWith: { _, newer in newer })
+        return kept
     }
 
     /// Not at the read: the system also starts the app where nobody sees it, and may end it again.

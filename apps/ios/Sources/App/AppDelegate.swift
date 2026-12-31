@@ -39,6 +39,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
                 Kept.discard()
                 UserDefaults.standard.removeObject(forKey: AppModel.putOffKey)
             }
+            // As an app before 2027 left it.
+            if ProcessInfo.processInfo.arguments.contains("-older") {
+                var kept = Kept.read()
+                kept.answers = Dictionary(uniqueKeysWithValues: kept.answers.map { ("\($0.key)/1767168000000", $0.value) })
+                kept.write()
+            }
             launch = .ready(AppModel(core: fake, keeps: keeps))
             return
         }

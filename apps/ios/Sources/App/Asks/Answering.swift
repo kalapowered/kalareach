@@ -52,7 +52,7 @@ extension AppModel {
                 try await deliver(open, answer)
                 PushHooks.answered(machine: open.machine.id, ask: open.ask.id)
                 answering[open.id]?.state = .done
-                drafts[open.mark] = nil
+                drafts[open.id] = nil
                 try? await Task.sleep(for: .milliseconds(600))
                 withdrawn.insert(open.id)
                 answering[open.id] = nil

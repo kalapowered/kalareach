@@ -925,6 +925,22 @@ class Screens: XCTestCase {
         shot("19-after-the-app-ended")
     }
 
+    /// An answer that was half written in the app before the update is still there after it.
+    func testHalfWrittenAnswerOutlivesAnUpdate() {
+        open("one-question", extra: ["-keeps", "-forgets"])
+        let field = ownAnswer(0)
+        drag(to: field, "the field")
+        sleep(2)
+        field.tap()
+        app.typeText("Half of a thought")
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 2)
+        open("one-question", extra: ["-keeps", "-older"])
+        XCTAssertTrue(field.waitForExistence(timeout: 8), "the question didn't rise")
+        XCTAssertEqual(field.value as? String, "Half of a thought")
+        shot("19-after-an-update")
+    }
+
     /// Claude Code's session, opened from the question sheet over the terminal's.
     private func openOverIt() {
         open("asks-over")

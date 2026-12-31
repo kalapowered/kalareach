@@ -178,7 +178,7 @@ private struct NeedsYouView: View {
                             .settled()
                         }
                         // As in the session: what was written for one must not stand on the next.
-                        .id(now.mark)
+                        .id(now.id)
                     }
                 }
             }

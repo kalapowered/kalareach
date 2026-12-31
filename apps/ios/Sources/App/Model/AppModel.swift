@@ -32,12 +32,11 @@ struct OpenAsk: Identifiable, Equatable {
     let machine: Machine
     let session: Session?
     let ask: Ask
-    /// An ask's id is its machine's own, so what is kept about one is kept under both.
+    /// An ask's id is its machine's own, so what is kept about one is kept under both. It is never used again,
+    /// and stays when `kr` starts anew, unlike since when it waits.
     var id: String { Self.key(machine.id, ask.id) }
     static func key(_ machine: String, _ ask: String) -> String { "\(machine)/\(ask)" }
     var ref: SessionRef { SessionRef(machine: machine.id, session: ask.session) }
-    /// A computer may use an ask's number again, so what outlasts the app also keeps since when.
-    var mark: String { "\(id)/\(ask.since)" }
 }
 
 @MainActor @Observable
@@ -84,7 +83,7 @@ final class AppModel {
     /// for when the app is left.
     @ObservationIgnored var deliveries: [String: Delivery] = [:]
     @ObservationIgnored var told: Set<String> = []
-    /// By the ask's `mark`.
+    /// By the ask's `id`.
     @ObservationIgnored var drafts: [String: AnswerDraft] = [:]
     /// The computers that keep a tap waiting, until they answer or it has failed.
     var slow: [String] = []
@@ -351,7 +350,7 @@ final class AppModel {
         // What was written to a computer that has been removed from this phone goes with it.
         messages = messages.filter { card($0.key.machine) != nil }
         // A half-written answer is kept for as long as its question waits.
-        let open = Set(openAsks.map(\.mark))
+        let open = Set(openAsks.map(\.id))
         var terminal = false
         if case .session(let ref)? = path.last { terminal = ref == (inTerminal ?? terminalWanted) }
         Kept(

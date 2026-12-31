@@ -314,7 +314,7 @@ private struct SessionCard: View {
         let page = open.ask.page
         Capped(limit: limit) {
             if let page {
-                PageCard(open: open, page: page, openTerminal: openTerminal).id(open.mark)
+                PageCard(open: open, page: page, openTerminal: openTerminal).id(open.id)
             } else {
                 question
             }
@@ -337,7 +337,7 @@ private struct SessionCard: View {
             VStack(alignment: .leading, spacing: Space.xs) {
                 // One card for each ask: what was chosen for one must not stand on the next.
                 AskCard(open: open, openTerminal: openTerminal, toStart: { position.scrollTo(y: 0) })
-                    .id(open.mark)
+                    .id(open.id)
                 if others > 0 {
                     Text(others == 1 ? "1 more after this" : "\(others) more after this")
                         .font(Type.note)
