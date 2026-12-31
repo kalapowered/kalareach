@@ -119,7 +119,8 @@ class Desk:
         assert got["got"] == "done", got
 
     def ready(self, version, line):
-        """Waits until PowerShell of this version reads what is typed, and then types this line."""
+        """Waits until PowerShell of this version reads what is typed, and then types this line, which
+        gives it the prompt "ready> " and clears the screen."""
         end = time.time() + 90
         # Ctrl+C while it starts would end it.
         while "PS " not in self.screen():
@@ -133,3 +134,7 @@ class Desk:
                 self.keys("'version ' + $PSVersionTable.PSVersion.Major", "Enter")
             time.sleep(2)
         self.keys(line, "Enter")
+        # The words of the prompt are in the line too, which runs for a while the first time.
+        while not self.screen().strip().startswith("ready>"):
+            assert time.time() < end, "the start file doesn't end"
+            time.sleep(0.2)
