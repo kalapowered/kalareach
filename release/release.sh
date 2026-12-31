@@ -112,18 +112,19 @@ not_out_yet() {
     at=$(newest_of "$channel")
     newer "$version" "$at" || die "$channel is at $at already"
     # What a newer set repaired would be broken again.
-    at=$(set_of "$channel")
+    at=$(set_of "$channel.manifest")
     [ "$plugins_serial" -ge "$at" ] || die "$channel has set $at of the plugins already, and this is set $plugins_serial"
 }
 
-# The number of the set of plugins in the version that a channel is at. 0 if there is none.
-set_of() { # channel
+# The number of the set of plugins in the version that a channel is at, or on its list of plugins.
+# 0 if there is none.
+set_of() { # <channel>.manifest or plugins/<channel>.list
     local code
-    code=$(curl -sS -o "$WORK/newest" -w '%{http_code}' "$downloads/$1.manifest") || die "couldn't reach $downloads"
+    code=$(curl -sS -o "$WORK/newest" -w '%{http_code}' "$downloads/$1") || die "couldn't reach $downloads"
     case $code in
-        200) tail -n +2 "$WORK/newest" | jq -r '.plugins.serial // 0' ;;
+        200) tail -n +2 "$WORK/newest" | jq -r '.serial // .plugins.serial // 0' ;;
         404) echo 0 ;;
-        *) die "$downloads/$1.manifest answers $code" ;;
+        *) die "$downloads/$1 answers $code" ;;
     esac
 }
 
@@ -159,6 +160,12 @@ if [ -n "$promote" ]; then
     openssl pkeyutl -verify -pubin -inkey "$out/public.pem" -rawin -in "$out/body" -sigfile "$out/signature" >/dev/null ||
         die "the published manifest of $promote isn't signed by this key"
     [ "$(jq -r .version "$out/body")" = "$promote" ] || die "the manifest at $promote is of another version"
+    # A computer reads the plugins of its own channel. Without them there, one that comes from the test
+    # channel would go back to those inside kr, and none of them would get newer ones.
+    of_test=$(set_of plugins/test.list)
+    of_stable=$(set_of plugins/stable.list)
+    [ "$of_stable" -ge "$of_test" ] ||
+        die "test has set $of_test of the plugins and stable has $of_stable. First: release/plugins.sh --channel stable <plugins repository>"
     at=$(newest_of stable)
     newer "$promote" "$at" || die "the stable version is $at already"
     windows_path=$(jq -r '.files["windows-x86_64"].path // empty' "$out/body")

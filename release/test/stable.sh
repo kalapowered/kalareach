@@ -115,6 +115,12 @@ printf '%s\n' "WORK='$work/release'" "SIGNING_KEY='$work/key.pem'" "BUCKET=rehea
     "export FOLDER='$work/dl'" "WRANGLER='$work/put'" "DOWNLOADS_URL=$downloads" \
     "BUILD_HOST='$BUILD_HOST'" "BUILD_DIR='$remote'" >"$work/config"
 promote() { KR_RELEASE_CONFIG=$work/config "$src/release/release.sh" --promote "$1" | sed 's/^/  /'; }
+# A list of plugins with this number and nothing on it.
+plugins() { # channel number
+    mkdir -p "$work/dl/plugins"
+    printf '{"channel":"%s","serial":%s,"plugins":{},"modules":{}}\n' "$1" "$2" >"$work/list"
+    sign "$work/list" "$work/dl/plugins/$1.list"
+}
 
 engine=$(ssh "$BUILD_HOST" 'command -v podman || command -v docker')
 # shellcheck disable=SC2029
@@ -173,7 +179,13 @@ look ahead
 is_at ahead $d test
 
 echo "== The first stable version is $c, and the test channel is at $d"
+# Those that move read the plugins of the stable channel from then on.
+plugins test 5
+plugins stable 4
+if promote $c >/dev/null 2>&1; then fail "it was promoted while its plugins were older"; fi
+plugins stable 5
 promote $c
+rm -r "$work/dl/plugins"
 look installed
 look ahead
 look asked
