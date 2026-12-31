@@ -1268,6 +1268,27 @@ async fn a_hook_that_ends_two_instances_is_let_go() {
     assert_eq!(starts, 3, "{:?}", shell.items());
 }
 
+/// A program that waits for a phone has nobody left to wait for then.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_hears_that_the_last_phone_was_removed() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    small(&machine.home);
+    machine.restart();
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    shell.run(&format!("export KR={}", env!("CARGO_BIN_EXE_kr"))).await;
+    shell.start_program("./small").await;
+    shell.kind(SessionKind::Agent).await;
+    shell.say("run alone", Vec::new());
+    let book = machine.home.join(".small/book.jsonl");
+    let ended = || std::fs::read_to_string(&book).unwrap_or_default().contains("nobody said");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!ended());
+    machine.remove(machine.status()["phones"][0]["id"].as_str().unwrap());
+    wait("the end of it", || ended().then_some(())).await;
+}
+
 /// The folder of the kit that plugins are written with, as cargo has it for this `kr`.
 fn kit() -> PathBuf {
     let asked = Command::new(env!("CARGO"))

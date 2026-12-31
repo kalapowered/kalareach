@@ -130,6 +130,11 @@ impl Link {
         self.inner.phones.shows_held()
     }
 
+    /// No phone is paired.
+    pub fn is_alone(&self) -> bool {
+        self.inner.phones.is_empty()
+    }
+
     pub fn phones(&self) -> Vec<Phone> {
         self.inner.phones.list("")
     }

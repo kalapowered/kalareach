@@ -816,6 +816,11 @@ impl Hub {
         self.no_link.get().map(String::as_str)
     }
 
+    /// Nobody can answer anything from afar. Until the list was read, one may.
+    fn no_phones(&self) -> bool {
+        self.link().map_or(self.no_link().is_some(), Link::is_alone)
+    }
+
     /// Everything that `kr status` shows.
     fn status(&self) -> Status {
         let phones = self.link().map(Link::phones).unwrap_or_default();

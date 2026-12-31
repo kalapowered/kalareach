@@ -90,6 +90,8 @@ pub struct Follower {
     /// Held while an ask is taken out of `state` until the phones hear how it ended. Taken before
     /// `state`.
     unasking: Mutex<()>,
+    /// Held while the instance is told of the phones, so that it hears last how it is.
+    phoning: Mutex<()>,
     /// One writer at a time.
     keyboard: Arc<tokio::sync::Mutex<()>>,
     jobs: mpsc::UnboundedSender<typing::Job>,
@@ -253,6 +255,7 @@ impl Plugins {
     /// Somebody came to look, or left, or another phone was paired.
     pub fn phones(&self, session: &str) {
         for follower in self.of(session) {
+            let _in_order = lock(&follower.phoning);
             let phones = follower.phones();
             if std::mem::replace(&mut follower.state().phones, phones) != phones {
                 follower.tell(Event::Phones(phones));
@@ -341,6 +344,7 @@ impl Cx {
             config: Arc::new(Mutex::new(config)),
             reads: Readable::default(),
             messages: Mutex::default(),
+            phoning: Mutex::default(),
             unasking: Mutex::default(),
             keyboard: Arc::default(),
             jobs,
@@ -425,7 +429,11 @@ impl Follower {
     }
 
     fn phones(&self) -> api::Phones {
-        api::Phones { look: self.cx.looked_at(), show_held: self.cx.shows_held() }
+        api::Phones {
+            look: self.cx.looked_at(),
+            show_held: self.cx.shows_held(),
+            none: self.cx.hub.no_phones(),
+        }
     }
 
     fn stash(&self) -> Option<stash::Left> {
@@ -459,7 +467,8 @@ impl Follower {
         let mut look = LOOK;
         while self.is_there() {
             self.gives_back();
-            // What a phone can show changes with its app, which nobody tells.
+            // What a phone can show changes with its app, which nobody tells. Nor is it told here that
+            // one was paired or removed.
             self.cx.hub.plugins.phones(&self.cx.session);
             look = match timeout(look, self.stirred.notified()).await {
                 Ok(()) => LOOK,

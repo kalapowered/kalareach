@@ -513,6 +513,11 @@ async fn ask(cx: Cx, hook: Hook, before: u8) {
     if event["command"] == "not mine" {
         return hook.pass_on();
     }
+    if event["command"] == "alone" {
+        // A phone could answer for as long as one is paired.
+        let _ = cx.phones().wait_for(|phones| phones.none).await;
+        return;
+    }
     let field = |key: &str| event[key].as_str().unwrap_or_default().to_owned();
     let (title, detail, files) = match event["path"].as_str() {
         None => ("Run a command", field("command"), None),

@@ -16,8 +16,8 @@ kr-engine = { path = "crates/kr-engine" }
 kr-hold = { path = "crates/kr-hold" }
 kr-net = { path = "crates/kr-net" }
 # scripts/plugins-sync.sh takes another commit of these, everywhere at once.
-kr-plugin-api = { git = "https://github.com/kalapowered/kalareach-plugins", rev = "2af3d102fa1dd7a4bc5c7c3997c301b3d44d4673" }
-kr-plugins = { git = "https://github.com/kalapowered/kalareach-plugins", rev = "2af3d102fa1dd7a4bc5c7c3997c301b3d44d4673" }
+kr-plugin-api = { git = "https://github.com/kalapowered/kalareach-plugins", rev = "d7c4ea24108ec9f7e9986824be3378c5c020eb47" }
+kr-plugins = { git = "https://github.com/kalapowered/kalareach-plugins", rev = "d7c4ea24108ec9f7e9986824be3378c5c020eb47" }
 kr-vt = { path = "crates/kr-vt" }
 kr-wire = { path = "crates/kr-wire" }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "system-proxy"] }

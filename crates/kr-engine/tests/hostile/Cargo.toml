@@ -14,7 +14,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-kr-plugin-api = { git = "https://github.com/kalapowered/kalareach-plugins", rev = "2af3d102fa1dd7a4bc5c7c3997c301b3d44d4673" }
+kr-plugin-api = { git = "https://github.com/kalapowered/kalareach-plugins", rev = "d7c4ea24108ec9f7e9986824be3378c5c020eb47" }
 
 [workspace]
 
