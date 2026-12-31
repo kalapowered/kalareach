@@ -125,6 +125,13 @@ class AppModel(
     var machines by mutableStateOf(core.machines())
         private set
 
+    /** The machines that were away when this phone last knew. */
+    private var away by mutableStateOf(prefs.away)
+
+    /** It is away, or it was and is only being looked for: its sessions don't come before it does. */
+    fun isAway(card: MachineCard) =
+        card.link is MachineLink.Away || card.link is MachineLink.Connecting && card.machine.id in away
+
     private val going = Channel<Go>(Channel.BUFFERED)
     val gone: ReceiveChannel<Go> = going
     fun go(to: Go) {
@@ -230,6 +237,11 @@ class AppModel(
             list = {
                 val gone = machines.map { card -> card.machine.id } - it.map { card -> card.machine.id }.toSet()
                 machines = it
+                val now = it.filter(::isAway).mapTo(HashSet()) { card -> card.machine.id }
+                if (now != away) {
+                    away = now
+                    prefs.away = now
+                }
                 for (machine in gone) Notifications.removed(context, machine)
                 arrived()
                 WebStores.keepOnly(it.map { card -> card.machine.id }.toSet(), prefs)

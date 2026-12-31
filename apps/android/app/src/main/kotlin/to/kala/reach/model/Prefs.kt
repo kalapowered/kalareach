@@ -57,6 +57,11 @@ class Prefs(context: Context) {
         get() = file.getStringSet("webMachines", null).orEmpty().toSet()
         set(value) = file.edit { putStringSet("webMachines", value) }
 
+    /** The machines that were away when this phone last knew. */
+    var away: Set<String>
+        get() = file.getStringSet("away", null).orEmpty().toSet()
+        set(value) = file.edit { putStringSet("away", value) }
+
     /** New things on the account that the person said "Not now" to. */
     var declined: Set<String>
         get() = file.getStringSet("declined", emptySet()).orEmpty()
