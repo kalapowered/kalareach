@@ -11,11 +11,8 @@ struct AskCard: View {
     var roomy = false
     /// For what only the terminal can answer.
     var openTerminal: (() -> Void)? = nil
-    /// Scrolls the page that the card is in to this height, for the start or for one of its questions.
-    /// By height and not by name: on iOS 27 a ScrollViewReader doesn't get to a question.
-    var show: (CGFloat) -> Void = { _ in }
-    /// The coordinate space of what scrolls.
-    nonisolated static let page = "ask-page"
+    /// Scrolls the page that the card is in back to its start.
+    var toStart: () -> Void = {}
 
     @Environment(AppModel.self) private var model
     @Environment(\.verticalSizeClass) private var screenHeight
@@ -98,7 +95,7 @@ struct AskCard: View {
                 headline("\(open.ask.appName) asks", font: large ? Type.noteStrong : nil)
                 QuestionAnswer(
                     open: open, questions: questions, answering: answering,
-                    limit: roomy || inOnePiece ? nil : screenHeight == .compact ? 100 : 280, large: large, show: show)
+                    limit: roomy || inOnePiece ? nil : screenHeight == .compact ? 100 : 280, large: large)
             case .inTerminal(let text, let rows, let keys, let seen):
                 // A numbered menu is asked in its own words, with its choices on buttons.
                 if !text.isEmpty, !menuChoices(rows: rows, keys: keys).isEmpty {
@@ -121,7 +118,7 @@ struct AskCard: View {
                     // The card goes when the screen is back to normal, so a key doesn't put it away.
                     DialogAnswer(
                         machine: open.machine.id, title: text, rows: rows, keys: keys, seen: seen,
-                        openTerminal: openTerminal, next: { show(0) }
+                        openTerminal: openTerminal, next: toStart
                     ) { [model] key in
                         try await model.deliver(open, .key(key: key, seen: seen))
                     }
@@ -331,6 +328,7 @@ private struct PermissionAnswer: View {
 
     var body: some View {
         content
+            .preference(key: WritesInCard.self, value: focused)
             .onAppear {
                 telling = model.drafts[open.mark]?.telling ?? false
                 say = model.drafts[open.mark]?.say ?? ""
@@ -349,6 +347,7 @@ private struct PermissionAnswer: View {
                     .lineLimit(1...4)
                     .accessibilityLabel(asks)
                     .focused($focused)
+                    .background { InView(wanted: focused, place: .whole, text: say) }
                     .disabled(busy)
                     .padding(.horizontal, Space.s)
                     .padding(.vertical, 10)
@@ -429,7 +428,10 @@ private struct PermissionAnswer: View {
                 }
             }
             if telling {
-                Button("Back", systemImage: "arrow.uturn.left") { telling = false }
+                Button("Back", systemImage: "arrow.uturn.left") {
+                    telling = false
+                    focused = false
+                }
             } else {
                 Button("Tell it what to do instead", systemImage: "text.bubble") {
                     telling = true
@@ -481,26 +483,27 @@ private struct QuestionAnswer: View {
     let limit: CGFloat?
     /// The one question in a sheet, set as its headline.
     let large: Bool
-    /// Brings a question into view where the whole card scrolls.
-    let show: (CGFloat) -> Void
 
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var type
-    @Environment(\.accessibilityReduceMotion) private var still
+    /// The question whose own answer is written.
+    @FocusState private var writing: String?
     @AccessibilityFocusState private var heard: String?
     @State private var height: CGFloat = 0
     @State private var picked: [String: Set<String>] = [:]
     /// The questions that are in view.
     @State private var seen: Set<String> = []
-    /// Where each question begins in what scrolls.
-    @State private var tops: [String: CGFloat] = [:]
-    @State private var position = ScrollPosition()
+    /// The question that is to be seen now.
+    @State private var wanted: String?
     @State private var typed: [String: String] = [:]
 
     private var busy: Bool { answering?.state == .sending || answering?.state == .done }
 
     var body: some View {
         content
+            .preference(key: WritesInCard.self, value: writing != nil)
+            // Asked for once: the next tap may be for the same one.
+            .onChange(of: wanted) { _, now in if now != nil { Task { wanted = nil } } }
             .onAppear {
                 picked = model.drafts[open.mark]?.picked ?? [:]
                 typed = model.drafts[open.mark]?.typed ?? [:]
@@ -518,8 +521,7 @@ private struct QuestionAnswer: View {
     private var content: some View {
         VStack(alignment: .leading, spacing: Space.m) {
             if let limit {
-                ScrollView { all.coordinateSpace(.named(AskCard.page)) }
-                    .scrollPosition($position)
+                ScrollView { all }
                     .scrollBounceBehavior(.basedOnSize)
                     .fadingEdges()
                     .frame(height: height == 0 ? nil : min(height, limit))
@@ -553,11 +555,15 @@ private struct QuestionAnswer: View {
                         field(question)
                     }
                 }
+                // One that is only written shows with its words while they fit.
+                .background {
+                    InView(
+                        wanted: writing == question.id && question.choices.isEmpty, place: .whole,
+                        text: typed[question.id] ?? "")
+                }
                 // It comes to stand below the edge that fades.
                 .padding(.top, Self.fade)
-                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(AskCard.page)).minY } action: {
-                    tops[question.id] = $0
-                }
+                .background { InView(wanted: wanted == question.id, place: .start) }
                 .padding(.top, -Self.fade)
             }
         }
@@ -574,12 +580,21 @@ private struct QuestionAnswer: View {
         let open = questions.first { !answered($0) }
         let next = open.flatMap { questions.contains(where: answered) && !seen.contains($0.id) ? $0 : nil }
         return Button {
-            guard let next else { return send() }
-            let top = tops[next.id] ?? 0
-            withAnimation(still ? nil : Motion.quick) {
-                if limit == nil { show(top) } else { position.scrollTo(y: top) }
+            guard let next else {
+                // What is typed from now on wouldn't be sent.
+                writing = nil
+                return send()
             }
+            // Whoever writes goes on writing where there is nothing to choose.
+            let writes = writing != nil && next.choices.isEmpty
+            if writes, writing != next.id {
+                writing = next.id
+                return
+            }
+            wanted = next.id
             heard = next.id
+            // What is typed from now on must not go into the answer that is left behind, out of sight.
+            if !writes { writing = nil }
         } label: {
             if answering?.state == .done {
                 Label("Sent", systemImage: "checkmark")
@@ -653,7 +668,15 @@ private struct QuestionAnswer: View {
                 TextField(title, text: text, prompt: prompt, axis: .vertical).lineLimit(1...4)
             }
         }
+        .focused($writing, equals: question.id)
+        .background {
+            InView(
+                wanted: writing == question.id && !question.choices.isEmpty, place: .whole,
+                text: typed[question.id] ?? "")
+        }
         .accessibilityLabel(placeholder)
+        // More than one field may have this name.
+        .accessibilityHint(question.text)
         .padding(.horizontal, Space.s)
         .frame(minHeight: 44)
         // A field to write in, not one more choice.

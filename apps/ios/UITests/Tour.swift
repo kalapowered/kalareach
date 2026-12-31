@@ -14,6 +14,8 @@ class Screens: XCTestCase {
 
     override func setUp() async throws {
         continueAfterFailure = true
+        // A test that ended with the phone on its side leaves it so.
+        XCUIDevice.shared.orientation = .portrait
     }
 
     func open(_ scenario: String, extra: [String] = []) {
@@ -1282,6 +1284,204 @@ class Screens: XCTestCase {
         }
     }
 
+
+    /// Writes one line, then three, then eight in the own answer of one question. All of the field shows each time,
+    /// and what sends it is reached with the keyboard up.
+    func testWritingTheAnswerToOneQuestion() { writeOne("L") }
+    func testWritingInLargestText() { writeOne("AccessibilityXXXL") }
+
+    private func writeOne(_ size: String) {
+        for card in [true, false] {
+            let name = "\(card ? "card" : "sheet") \(size)"
+            fourQuestions(size, card: card, scenario: "one-question")
+            let field = ownAnswer(0)
+            drag(to: field, "\(name): the field")
+            // A card takes no touch right after it moved.
+            sleep(1)
+            field.tap()
+            sleep(1)
+            shows(field, "\(name), empty")
+            let line = "and then the old one too, "
+            var all = ""
+            for (lines, words) in [(1, "Both of them"), (3, String(repeating: line, count: 3)), (8, String(repeating: line, count: 8))] {
+                app.typeText(words)
+                all += words
+                sleep(1)
+                XCTAssertEqual(field.value as? String, all, "\(name): letters are lost")
+                shot("91-one-\(card ? "card" : "sheet")-\(size.prefix(2))-\(lines)")
+                shows(field, "\(name), \(lines) lines")
+            }
+            let send = reachSend(name)
+            XCTAssertEqual(send.label, "Send answer", name)
+            send.tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 6), "\(name): the keyboard stays")
+            XCTAssertTrue(field.waitForNonExistence(timeout: 6), "\(name): the card stays")
+            if card { XCTAssertTrue(inReach(app.textViews["message-field"].firstMatch), "the message bar is gone") }
+        }
+    }
+
+    /// The button leads from an answer that was written to a question without choices, and the writing goes on there.
+    func testNextQuestionIsOnlyWritten() {
+        fourQuestions("L", card: true, scenario: "written-question")
+        drag(to: ownAnswer(0), "the first field")
+        sleep(1)
+        ownAnswer(0).tap()
+        app.typeText("Both of them")
+        let send = reachSend("card")
+        XCTAssertEqual(send.label, "Next question")
+        sleep(1)
+        send.tap()
+        sleep(1)
+        app.typeText("spring-sale")
+        sleep(1)
+        shot("91-only-written")
+        XCTAssertEqual(ownAnswer(0).value as? String, "Both of them")
+        XCTAssertEqual(ownAnswer(1).value as? String, "spring-sale")
+        shows(ownAnswer(1), "card")
+        XCTAssertTrue(app.staticTexts["What should the branch be called?"].firstMatch.isHittable, "its words are out of sight")
+        XCTAssertEqual(reachSend("card").label, "Send answer")
+    }
+
+    /// The card stays behind the terminal: it keeps what was written, and not the keyboard.
+    func testTerminalWhileWriting() {
+        fourQuestions("L", card: true, scenario: "one-question")
+        let field = ownAnswer(0)
+        drag(to: field, "the field")
+        sleep(1)
+        field.tap()
+        app.typeText("Both")
+        tap("pane-terminal")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 4), "what is typed for the terminal goes into the card")
+        shot("91-terminal")
+        tap("pane-conversation")
+        sleep(1)
+        shot("91-back-from-terminal")
+        XCTAssertEqual(field.value as? String, "Both")
+        XCTAssertTrue(inReach(app.textViews["message-field"].firstMatch), "the message bar is gone")
+    }
+
+    /// With the phone on its side there is room for little more than the line that is written. That line shows.
+    func testWritingOnItsSide() {
+        fourQuestions("L", card: true, scenario: "one-question")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        sleep(2)
+        let field = ownAnswer(0)
+        // A short way each time: the questions have little height there, and then the whole card moves.
+        for _ in 0..<16 where !inReach(field) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.36))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.26)),
+                       withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+        sleep(1)
+        field.tap()
+        // iOS explains its keyboard once, over the keyboard.
+        let hint = app.buttons["Continue"].firstMatch
+        if hint.waitForExistence(timeout: 2) { hint.tap() }
+        for words in ["Both of them", String(repeating: " and then the old one too,", count: 5)] {
+            app.typeText(words)
+            sleep(1)
+            shot("91-side-\(words.count)")
+            let end = field.frame.maxY
+            XCTAssertLessThanOrEqual(end, app.keyboards.firstMatch.frame.minY, "the keyboard covers the line")
+            for around in app.scrollViews.containing(.any, identifier: "own-answer").allElementsBoundByIndex {
+                XCTAssertLessThanOrEqual(end, around.frame.maxY + 1, "the line is out at the bottom")
+                XCTAssertGreaterThanOrEqual(end - 34, around.frame.minY, "the line is out at the top")
+            }
+        }
+    }
+
+    /// An own answer to the last of four questions shows while it is written, and the button leads to the first with
+    /// the keyboard up.
+    func testWritingInACard() {
+        for card in [true, false] {
+            let name = card ? "card" : "sheet"
+            fourQuestions("L", card: card)
+            let field = ownAnswer(3)
+            drag(to: field, "\(name): the last field")
+            sleep(1)
+            field.tap()
+            let words = "One that sleeps through the winter and is awake long before the first flowers are"
+            app.typeText(words)
+            sleep(1)
+            XCTAssertEqual(field.value as? String, words, "\(name): letters are lost")
+            shot("91-written-\(name)")
+            shows(field, name)
+            let send = reachSend(name)
+            sleep(1)
+            XCTAssertEqual(send.label, "Next question", name)
+            send.tap()
+            let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red'")).firstMatch
+            XCTAssertTrue(red.wait(for: \.isHittable, toEqual: true, timeout: 3), "\(name): the first question isn't brought into view")
+            XCTAssertTrue(app.staticTexts["Which colour?"].firstMatch.isHittable, "\(name): only its choices are in view")
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3), "\(name): what is typed goes into the question before")
+            // There is more room without the keyboard, and all of it is used.
+            sleep(1)
+            shot("91-next-\(name)")
+            XCTAssertTrue(red.isHittable && app.staticTexts["Which colour?"].firstMatch.isHittable, "\(name): the first question went out of sight again")
+            if card {
+                let end = app.scrollViews.containing(.button, identifier: "send-answer").firstMatch.frame.maxY
+                XCTAssertTrue(inReach(send), "the button is out of sight")
+                XCTAssertLessThan(end - send.frame.maxY, 24, "an empty strip")
+            }
+        }
+    }
+
+    /// Somebody else answers while an answer is written on the card: the message bar is there again.
+    func testCardGoesWhileWriting() {
+        fourQuestions("L", card: true, scenario: "question-goes")
+        let field = ownAnswer(0)
+        drag(to: field, "the field")
+        sleep(1)
+        field.tap()
+        app.typeText("Both")
+        XCTAssertEqual(field.value as? String, "Both")
+        XCTAssertFalse(app.buttons["all-commands"].firstMatch.exists, "the commands take the card's room")
+        XCTAssertTrue(field.waitForNonExistence(timeout: 40), "the card stays")
+        sleep(1)
+        shot("91-card-gone")
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "the keyboard stays")
+        XCTAssertTrue(exists("all-commands"), "the commands are gone")
+        XCTAssertTrue(inReach(app.textViews["message-field"].firstMatch), "the message bar is gone")
+    }
+
+    /// The field for an own answer to the question at this place.
+    private func ownAnswer(_ place: Int) -> XCUIElement {
+        let kinds = [XCUIElement.ElementType.textField, .textView].map { "elementType == \($0.rawValue)" }
+        return app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'own-answer' AND (\(kinds.joined(separator: " OR ")))"))
+            .element(boundBy: place)
+    }
+
+    /// All of a field is in every part that scrolls around it, and above the keyboard.
+    private func shows(_ field: XCUIElement, _ name: String, line: UInt = #line) {
+        let keys = app.keyboards.firstMatch
+        XCTAssertTrue(keys.waitForExistence(timeout: 4), "\(name): no keyboard on the screen", line: line)
+        let frame = field.frame
+        XCTAssertGreaterThan(frame.height, 0, "\(name): the field has no place", line: line)
+        XCTAssertLessThanOrEqual(frame.maxY, keys.frame.minY, "\(name): the keyboard covers the words", line: line)
+        let parts = app.scrollViews.containing(.any, identifier: "own-answer").allElementsBoundByIndex
+        XCTAssertFalse(parts.isEmpty, "\(name): nothing scrolls around the field", line: line)
+        for around in parts {
+            XCTAssertGreaterThanOrEqual(frame.minY, around.frame.minY - 1, "\(name): out at the top", line: line)
+            XCTAssertLessThanOrEqual(frame.maxY, around.frame.maxY + 1, "\(name): out at the bottom", line: line)
+        }
+    }
+
+    /// What sends the answer, brought into view with the keyboard up.
+    private func reachSend(_ name: String) -> XCUIElement {
+        let send = app.buttons["send-answer"].firstMatch
+        let keys = app.keyboards.firstMatch
+        for _ in 0..<8 where !inReach(send) || keys.exists && send.frame.maxY > keys.frame.minY {
+            // Above the keyboard, which may cover the middle of what scrolls.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)))
+        }
+        XCTAssertTrue(inReach(send), "\(name): the button is out of reach")
+        XCTAssertTrue(keys.exists, "\(name): the keyboard had to go for the button")
+        return send
+    }
+
     /// From the end of the card the button leads back to what was left out, as often as it is tapped.
     func testNextFromTheEndOfTheQuestions() {
         for size in ["L", "AccessibilityXXXL"] {
@@ -1313,10 +1513,11 @@ class Screens: XCTestCase {
         shot("89-end-of-a-card")
         let card = app.scrollViews.containing(.button, identifier: "send-answer").firstMatch.frame
         XCTAssertLessThan(card.maxY - send.frame.maxY, 24, "an empty strip")
+        XCTAssertGreaterThanOrEqual(card.maxY, send.frame.maxY, "the button is cut off")
     }
 
-    private func fourQuestions(_ size: String, card: Bool) {
-        open("four-questions", extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory\(size)"])
+    private func fourQuestions(_ size: String, card: Bool, scenario: String = "four-questions") {
+        open(scenario, extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory\(size)"])
         XCTAssertTrue(exists("ask-card"))
         // The card and the sheet take no touches while they rise.
         sleep(2)
@@ -1347,6 +1548,8 @@ class Screens: XCTestCase {
         }
         send.tap()
         XCTAssertTrue(words.wait(for: \.isHittable, toEqual: true, timeout: 3), "\(name): \(question) isn't brought into view")
+        // Until then its words were in view at most, and no answer.
+        XCTAssertTrue(send.wait(for: \.label, toEqual: "Send answer", timeout: 3), "\(name): it still leads to \(question)")
         shot("87-\(name)-\(question.dropFirst(6).dropLast())")
         return 1
     }

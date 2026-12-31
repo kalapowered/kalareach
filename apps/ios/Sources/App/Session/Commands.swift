@@ -42,12 +42,12 @@ final class Commands {
         listOpen = true
     }
 
-    /// The message field gives up the keyboard before the list or a box comes over it: the list needs
-    /// the room, and what is typed for a box would go into the field. It has to be gone before they
+    /// A field gives up the keyboard before the list, a box or the terminal comes over it: the list needs
+    /// the room, and what is typed for the others would go into the field. It has to be gone before they
     /// come. iOS hands it back to a field that still had it then, unseen, and an ask that waits for
     /// the person to stop typing would never come up. Not from an observer of what opens them: SwiftUI
     /// may draw while the field lets go, sees nothing changed yet, and never brings up the box.
-    private static func putKeyboardAway() {
+    static func putKeyboardAway() {
         UIApplication.shared.sendAction(
             #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }

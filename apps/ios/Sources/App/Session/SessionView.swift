@@ -35,7 +35,8 @@ struct SessionView: View {
 
         VStack(spacing: 0) {
             SessionHeader(
-                ref: ref, session: session, screenTitle: store.screen?.title, pane: $pane, move: move,
+                ref: ref, session: session, screenTitle: store.screen?.title,
+                pane: Binding { pane } set: { show($0) }, move: move,
                 end: {
                     if let session, model.endQuestion(ref, session) == nil { model.end(ref) } else { closing = true }
                 })
@@ -55,7 +56,7 @@ struct SessionView: View {
             ZStack {
                 ConversationPane(
                     store: store, session: session, visible: pane == .conversation,
-                    openTerminal: { pane = .terminal })
+                    openTerminal: { show(.terminal) })
                     .id(ref)
                     .transition(slide)
                     .opacity(pane == .conversation ? 1 : 0)
@@ -89,7 +90,7 @@ struct SessionView: View {
             guard wanted == ref else { return }
             model.terminalWanted = nil
             web = nil
-            pane = .terminal
+            show(.terminal)
         }
         .onChange(of: [pane == .terminal ? ref : nil], initial: true) { _, now in model.inTerminal = now[0] }
         .onDisappear {
@@ -116,6 +117,12 @@ struct SessionView: View {
         ) {
             Button("End session", role: .destructive) { model.end(ref) }
         }
+    }
+
+    /// The conversation stays behind the terminal, and what is typed there must not go into a field of it.
+    private func show(_ next: Pane) {
+        if next == .terminal, pane != .terminal { Commands.putKeyboardAway() }
+        pane = next
     }
 
     private var slide: AnyTransition {

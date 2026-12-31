@@ -331,6 +331,32 @@ enum FakeData {
         return ask
     }
 
+    /// A question with as many choices as an agent gives.
+    private static let totals = Question(
+        id: "one", text: "Which totals should the invoice show?",
+        choices: ["Before tax", "After tax", "Both, one below the other", "None"].map {
+            Choice(id: $0, name: $0, detail: "A few words on it")
+        },
+        many: false, free: true, secret: false)
+
+    static var one: Ask {
+        var ask = release
+        ask.what = .question(questions: [totals])
+        return ask
+    }
+
+    /// One to choose or write, and one that is only written.
+    static var writtenAfter: Ask {
+        var ask = release
+        ask.what = .question(questions: [
+            totals,
+            Question(
+                id: "name", text: "What should the branch be called?", choices: [], many: false, free: true,
+                secret: false),
+        ])
+        return ask
+    }
+
     /// As many as an agent asks at once. More than two don't fit on a card at any size of text.
     static var four: Ask {
         var ask = release
@@ -609,7 +635,8 @@ enum FakeData {
             // Nothing works, or Stop would have its square.
             cards[0].asks = []
             for i in cards[0].sessions.indices { cards[0].sessions[i].state = .idle }
-        case "question", "two-questions", "questions", "four-questions":
+        case "question", "two-questions", "questions", "four-questions", "one-question", "question-goes",
+             "written-question":
             cards[0].sessions.insert(
                 session("release", "Claude Code", app: "claude", folder: home + "/work/app",
                         state: .needsYou(since: ago(200)), kind: .agent), at: 0)
@@ -617,6 +644,8 @@ enum FakeData {
             case "two-questions": [release, migration]
             case "questions": [twice]
             case "four-questions": [four]
+            case "one-question", "question-goes": [one]
+            case "written-question": [writtenAfter]
             default: [release]
             }
         case "nano":

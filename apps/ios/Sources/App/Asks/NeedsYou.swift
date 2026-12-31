@@ -124,7 +124,8 @@ private struct NeedsYouView: View {
     @State private var leaving = false
     /// Somebody else answered what was on screen.
     @State private var faster: String?
-    @State private var position = ScrollPosition(edge: .top)
+    /// Not at an edge: it would be held there, away from the field that somebody writes in.
+    @State private var position = ScrollPosition()
 
     private var queue: [OpenAsk] { model.asksToShow.filter { !model.hasCard($0) } }
 
@@ -143,7 +144,7 @@ private struct NeedsYouView: View {
                         let now = model.openAsks.first { $0.id == shown.id } ?? shown
                         AskCard(
                             open: now, roomy: true, openTerminal: { openSession(now, terminal: true) },
-                            show: { position.scrollTo(y: $0) }
+                            toStart: { position.scrollTo(y: 0) }
                         )
                         // As in the session: what was written for one must not stand on the next.
                         .id(now.mark)
@@ -158,16 +159,16 @@ private struct NeedsYouView: View {
             }
             .padding(.horizontal, Space.page)
             .padding(.top, Space.l)
-            .coordinateSpace(.named(AskCard.page))
+            // The next ask begins at its start, wherever the last one was left. Not through `position`: iOS 26
+            // doesn't hear it while the keyboard is up.
+            .background { InView(wanted: true, place: .start).id(shown?.id) }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured($0 + Space.m) }
         }
         .scrollPosition($position)
         .scrollBounceBehavior(.basedOnSize)
-        // Very large text goes on below the screen, with the answers at its end. The next ask begins at
-        // its start, wherever the last one was left.
+        // Very large text goes on below the screen, with the answers at its end.
         .fadingEdges()
         .scrollIndicatorsFlash(trigger: shown?.id)
-        .onChange(of: shown?.id) { _, _ in position.scrollTo(edge: .top) }
         .onAppear { advance() }
         .onChange(of: model.standingAsks.map(\.id)) { _, _ in check() }
         .onChange(of: model.answering) { _, _ in check() }

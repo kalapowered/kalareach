@@ -30,6 +30,8 @@ struct ConversationPane: View {
     /// A program's screen has stayed empty for so long that empty is what it shows.
     @State private var stayedEmpty = false
     @Environment(\.verticalSizeClass) private var tall
+    /// Somebody writes in a card: the keyboard is up, and the card needs the room.
+    @State private var writes = false
     @Environment(\.dynamicTypeSize) private var type
     /// How high the pane is, which is what limits the card above the bar.
     @State private var height: CGFloat = 0
@@ -67,9 +69,10 @@ struct ConversationPane: View {
         }
         .onChange(of: session) { _, _ in commands?.reload() }
         .onChange(of: typing) { _, typing in
-            model.typing = typing
+            model.typing = typing || writes
             acted += 1
         }
+        .onChange(of: writes) { _, writes in model.typing = typing || writes }
         // Only what the person does: a reply that comes later must not move the view from under them.
         .onChange(of: store.sending.count) { old, new in if new > old { acted += 1 } }
         .onChange(of: commands?.pressed) { _, _ in acted += 1 }
@@ -193,7 +196,8 @@ struct ConversationPane: View {
                         // line above.
                         SessionCard(
                             open: open, others: cards.count - 1, openTerminal: openTerminal,
-                            limit: height == 0 ? .infinity : max(height - (large ? 150 : 200), height * 0.55))
+                            limit: height == 0 ? .infinity
+                                : max(height - (writes ? 60 : large ? 150 : 200), height * 0.55))
                             .padding(.horizontal, Space.xs)
                             .padding(.bottom, Space.xxs)
                             .frame(height: typing ? 0 : nil)
@@ -209,7 +213,7 @@ struct ConversationPane: View {
                 .transition(.asymmetric(insertion: rises, removal: .identity))
             }
             if store.screen != nil { Unsent(store: store).barSize() }
-            if let commands, shown {
+            if let commands, shown, !writes {
                 CommandRow(
                     commands: commands, working: working && cards.isEmpty && commands.toStop != nil, low: low,
                     steady: full, blind: unseen, offered: offered)
@@ -232,6 +236,12 @@ struct ConversationPane: View {
                 Composer(
                     store: store, session: session, ready: ready, waiting: unseen, focused: $typing,
                     stops: cramped && working && cards.isEmpty ? commands : nil)
+                    // Kept, with what is in it, while somebody writes in a card.
+                    .frame(height: writes ? 0 : nil)
+                    .clipped()
+                    .opacity(writes ? 0 : 1)
+                    .allowsHitTesting(!writes)
+                    .accessibilityHidden(writes)
             }
         }
         .padding(.top, Space.xxs)
@@ -241,6 +251,9 @@ struct ConversationPane: View {
         .background(Color.ground)
         .animation(Motion.either(Motion.sheetOpen, reduce: reduce), value: cards.map(\.id) + [last?.id])
         .animation(Motion.fade, value: atEnd)
+        .animation(reduce ? nil : Motion.quick, value: writes)
+        // Out here, where it is heard too that the card has gone, and the bar comes back.
+        .onPreferenceChange(WritesInCard.self) { [$writes] in $writes.wrappedValue = $0 }
         // A question that arrives must be seen. With nothing written, the keyboard just goes.
         .onChange(of: cards.first?.id) { _, waits in
             if waits != nil, store.draft.isEmpty { typing = false }
@@ -289,14 +302,15 @@ private struct SessionCard: View {
     let others: Int
     let openTerminal: () -> Void
     let limit: CGFloat
-    @State private var position = ScrollPosition(edge: .top)
+    /// Not at an edge: it would be held there, away from the field that somebody writes in.
+    @State private var position = ScrollPosition()
 
     var body: some View {
         Capped(limit: limit) {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.xs) {
                     // One card for each ask: what was chosen for one must not stand on the next.
-                    AskCard(open: open, openTerminal: openTerminal, show: { position.scrollTo(y: $0) })
+                    AskCard(open: open, openTerminal: openTerminal, toStart: { position.scrollTo(y: 0) })
                         .id(open.mark)
                     if others > 0 {
                         Text(others == 1 ? "1 more after this" : "\(others) more after this")
@@ -305,7 +319,6 @@ private struct SessionCard: View {
                     }
                 }
                 .padding(Space.s)
-                .coordinateSpace(.named(AskCard.page))
             }
             .scrollPosition($position)
             .scrollBounceBehavior(.basedOnSize)

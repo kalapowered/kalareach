@@ -41,6 +41,12 @@ final class FakeWorld {
         }
         if scenario == "took-off" { account = FakeData.tookOff }
         if scenario == "told" { account = FakeData.told }
+        // Somebody else answers while an answer is written here.
+        if scenario == "question-goes" {
+            after(30_000) {
+                if let ask = self.cards[0].asks.first { self.finish(0, ask, by: "Riley's iPad", reply: "Both") }
+            }
+        }
         // Another dialog takes the first one's place, perhaps under a finger.
         if scenario == "dialog-moves" {
             after(10_000) {

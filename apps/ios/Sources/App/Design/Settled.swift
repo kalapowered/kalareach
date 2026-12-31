@@ -18,7 +18,13 @@ private struct Settled: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .allowsHitTesting(arrived && still)
+            // A cover, and not `allowsHitTesting(false)`: that takes the keyboard from a field inside for as long,
+            // and the card moves with every line that somebody writes in one.
+            .overlay {
+                if !arrived || !still {
+                    Color.clear.contentShape(Rectangle()).onTapGesture {}.accessibilityHidden(true)
+                }
+            }
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global).integral } action: { frame = $0 }
             .task {
                 try? await Task.sleep(for: .milliseconds(900))
