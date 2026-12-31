@@ -104,9 +104,10 @@ exec 3>&-
 sleep 1
 [ -z "$(find . -maxdepth 1 -name '.kalareach-install.*')" ] || { echo "the download stayed behind"; exit 1; }
 $get "$KR_INSTALL" >/tmp/install.sh
-# Before the first new window, which would have it look too.
+# Before the first new window, which would have it look too. One that was built from source never looks.
 waited=0
 until grep -q '"tried": *[1-9]' .kalareach/update.json; do
+    case $(.kalareach/bin/kr --version) in *'updates are off'*) break ;; esac
     [ $waited -lt 10 ] || { echo "the first look for newer plugins didn't come"; exit 1; }
     waited=$((waited + 1))
     sleep 1
