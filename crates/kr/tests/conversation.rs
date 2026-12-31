@@ -4658,6 +4658,9 @@ async fn the_first_line_does_not_join_what_somebody_types() {
     }
     let (shell, _talk, _watch) = start_app(&mut machine, Some("nano")).await;
     let terminal = shell.terminal();
+    // What is typed before the terminal is open isn't sent if another program is in front by then.
+    let open = || !shell.phone.drawn.lock().unwrap().is_empty();
+    wait("the terminal", || open().then_some(())).await;
     terminal.type_in(b"echo half".to_vec());
     let (id, ..) = wait("held", || shell.waits("nano").filter(|row| row.2)).await;
     terminal.type_in(b"-line\r".to_vec());
