@@ -98,6 +98,31 @@ pub fn picking(shell: u32) -> Option<Program> {
         .find_map(|pid| process(pid).filter(plugins::is_picker))
 }
 
+/// The copies of itself that a shell has beside it and that it knows nothing about, because the one
+/// that began them has ended. Some prompts keep a few for as long as the shell runs, which work out
+/// what they show. A loop that somebody puts into the background is a copy too, and the shell's own.
+pub fn copies(shell: u32) -> Vec<kr_hold::Program> {
+    let what = |pid| (os::exe(pid), os::args(pid));
+    let own = what(shell);
+    let is_one = |pid: &u32| {
+        *pid != shell
+            && kr_hold::parent(*pid) != Some(shell)
+            && own.0.is_some()
+            && what(*pid) == own
+    };
+    let copies = kr_hold::members(shell).into_iter().filter(is_one);
+    copies.map(|pid| kr_hold::Program { pid, started: started(pid) }).collect()
+}
+
+/// Whether nothing runs beside a shell but these copies of it and what they have started.
+pub fn only_copies(shell: u32, copies: &[kr_hold::Program]) -> bool {
+    let is_one = |pid| copies.contains(&kr_hold::Program { pid, started: started(pid) });
+    // Up to the shell or to the first process of all, which takes over what was left behind.
+    let above = |pid: &u32| kr_hold::parent(*pid).filter(|&pid| pid > 1 && pid != shell);
+    let others = kr_hold::members(shell).into_iter().filter(|&pid| pid != shell);
+    others.into_iter().all(|pid| std::iter::successors(Some(pid), above).any(is_one))
+}
+
 /// Whether a program with shells of its own inside runs in this group, which in the start file of
 /// some shells is the shell's own.
 pub fn has_panes(group: u32) -> bool {

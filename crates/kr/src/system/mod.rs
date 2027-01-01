@@ -63,10 +63,10 @@ pub use terminal::{
 };
 #[cfg(unix)]
 pub use unix::{
-    Unshown, alive, append_private, edits, end, folder_of, forget_typed, group, has_panes, is_main,
-    is_on_its_own, line_mode, login_shell, make_private, member, modes, on_its_own, password_asked,
-    picking, private_folder, process, program, random, replace, room_for_files, same_terminal,
-    unshown,
+    Unshown, alive, append_private, copies, edits, end, folder_of, forget_typed, group, has_panes,
+    is_main, is_on_its_own, line_mode, login_shell, make_private, member, modes, on_its_own,
+    only_copies, password_asked, picking, private_folder, process, program, random, replace,
+    room_for_files, same_terminal, unshown,
 };
 pub use whole::write_whole;
 #[cfg(windows)]
@@ -126,6 +126,17 @@ pub fn edits(_tty: &str) -> Option<bool> {
 
 #[cfg(windows)]
 pub fn has_panes(_group: u32) -> bool {
+    false
+}
+
+/// No program here can make a copy of itself.
+#[cfg(windows)]
+pub fn copies(_shell: u32) -> Vec<kr_hold::Program> {
+    Vec::new()
+}
+
+#[cfg(windows)]
+pub fn only_copies(_shell: u32, _copies: &[kr_hold::Program]) -> bool {
     false
 }
 

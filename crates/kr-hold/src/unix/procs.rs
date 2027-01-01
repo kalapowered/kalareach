@@ -8,6 +8,12 @@ pub struct Process {
     pub group: i32,
 }
 
+/// The numbers of those, the shell's own too.
+pub fn members(shell: u32) -> Vec<u32> {
+    let Ok(leader) = i32::try_from(shell) else { return Vec::new() };
+    session(leader).iter().filter_map(|process| u32::try_from(process.pid).ok()).collect()
+}
+
 /// The processes of the session that `leader` leads, without the dead ones.
 #[cfg(target_os = "linux")]
 pub fn session(leader: i32) -> Vec<Process> {

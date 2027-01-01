@@ -932,6 +932,9 @@ pub(super) struct Task {
     starts_again: Option<oneshot::Receiver<Got>>,
     /// The shell prints our marks. One that only says where its prompt is doesn't count.
     marked: bool,
+    /// The copies of itself that it had beside it at its first prompt. They belong to the prompt and
+    /// are no work of the person's.
+    copies: Vec<hold::Program>,
     /// When its prompt was last there, in milliseconds since 1970.
     prompted_at: u64,
     /// A command left the full screen on, and the prompt is drawn on that.
@@ -1035,6 +1038,7 @@ impl Task {
         let mut task_number = 1;
         let mut command = None;
         let mut marked = false;
+        let mut copies = Vec::new();
         let mut prompted_at = 0;
         let mut resume = None;
         let mut kept = None;
@@ -1057,6 +1061,7 @@ impl Task {
             let reads = matches!(&shell, Front::Shell(shell) if shell.is_open());
             task_number = resumed.front;
             marked = resumed.marked;
+            copies = resumed.copies;
             prompted_at = resumed.prompted_at;
             command = resumed.command.map(|(line, since)| Running {
                 line,
@@ -1114,6 +1119,7 @@ impl Task {
             full_screen: false,
             command,
             marked,
+            copies,
             prompted_at,
             left_full,
             old: start.old,
@@ -1613,7 +1619,9 @@ impl Task {
                     self.describe();
                 }
                 Mark::Ready { .. } => {
-                    self.marked = true;
+                    if !std::mem::replace(&mut self.marked, true) {
+                        self.first_prompt(marked.at);
+                    }
                     // A program that the first prompt itself runs was taken for work: no
                     // mark had said yet that this shell has any.
                     self.at_rest();
@@ -2048,6 +2056,19 @@ impl Task {
         self.consider_leaving();
     }
 
+    /// What belongs to the prompt is there, and nobody has had the time to put a copy of the shell
+    /// beside it, unless it was printed before this task came and an earlier one had the session.
+    fn first_prompt(&mut self, printed: u64) {
+        let (shell, known) = self
+            .cx
+            .hub
+            .live(&self.cx.session, |live| (live.shell, live.taken_over))
+            .unwrap_or_default();
+        if printed > self.old || !known {
+            self.copies = system::copies(shell);
+        }
+    }
+
     fn changed(&mut self) {
         let now = Instant::now();
         let latest = *self.unsaved.get_or_insert(now) + UNSAVED;
@@ -2099,7 +2120,8 @@ impl Task {
         let shell = info.as_ref().ok().and_then(|info| system::program(info.shell));
         let alone = info.as_ref().is_ok_and(|info| {
             // With anything else in it, or a program that took the shell's place, it stays.
-            info.alone && shell.as_ref().is_some_and(|shell| plugins::is_shell(&shell.name))
+            (info.alone || system::only_copies(info.shell, &self.copies))
+                && shell.as_ref().is_some_and(|shell| plugins::is_shell(&shell.name))
         });
         // As the holder has it now: a window may have come, typed and gone since the task heard.
         let desk_typed = info.as_ref().map_or(self.desk.typed, |info| info.desk.typed);
@@ -2769,6 +2791,7 @@ impl Task {
             program: program.pid,
             started: program.started,
             marked: self.marked,
+            copies: self.copies.clone(),
             prompted_at: self.prompted_at,
             prompt_end: self.view.prompt_end.clone(),
             command,

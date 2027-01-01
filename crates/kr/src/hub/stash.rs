@@ -96,6 +96,8 @@ pub struct Parts {
     /// When that process started.
     pub started: u64,
     pub marked: bool,
+    /// The copies of the shell that belong to its prompt.
+    pub copies: Vec<hold::Program>,
     pub prompted_at: u64,
     /// Where the view had the end of the prompt.
     pub prompt_end: Option<(usize, usize, String)>,
@@ -153,6 +155,8 @@ pub struct Resumed {
     /// Zero from a version that didn't keep this.
     pub started: u64,
     pub marked: bool,
+    /// None from a version that didn't keep these, and then they count as work.
+    pub copies: Vec<hold::Program>,
     pub prompted_at: u64,
     pub command: Option<(String, u64)>,
     pub shell: Option<Vec<u8>>,
@@ -179,6 +183,8 @@ struct Head {
     #[serde(default)]
     started: u64,
     marked: bool,
+    #[serde(default)]
+    copies: Vec<hold::Program>,
     #[serde(default)]
     prompted_at: u64,
     #[serde(default)]
@@ -243,6 +249,7 @@ pub fn pack(parts: &Parts, kept: Kept) -> Option<Vec<u8>> {
         program: parts.program,
         started: parts.started,
         marked: parts.marked,
+        copies: parts.copies.clone(),
         prompted_at: parts.prompted_at,
         prompt_end: parts.prompt_end.clone(),
         command: parts.command.clone(),
@@ -352,6 +359,7 @@ fn unpack(blob: &[u8]) -> Option<Unpacked> {
             program: head.program,
             started: head.started,
             marked: head.marked,
+            copies: head.copies,
             prompted_at: head.prompted_at,
             command: head.command,
             shell,

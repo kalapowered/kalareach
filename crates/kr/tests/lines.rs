@@ -586,6 +586,104 @@ fn a_closed_window_keeps_what_the_shell_itself_runs(shell: &str) {
     let _ = main.wait();
 }
 
+/// The number of the shell in a window, and of what else runs in its terminal.
+fn in_terminal(home: &Home, window: &mut Window) -> (String, Vec<String>) {
+    let file = home.0.join("shell");
+    window.line("echo $$ > shell.new; mv shell.new shell");
+    let until = Instant::now() + SOON;
+    while !file.exists() {
+        assert!(Instant::now() < until, "the shell ran nothing");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let shell = fs::read_to_string(&file).unwrap().trim().to_owned();
+    fs::remove_file(&file).unwrap();
+    let others = session_of(&shell).into_iter().filter(|pid| *pid != shell).collect();
+    (shell, others)
+}
+
+/// The processes of the terminal session that this one leads.
+fn session_of(leader: &str) -> Vec<String> {
+    let all = fs::read_dir("/proc").unwrap().flatten();
+    let numbers = all.filter_map(|entry| entry.file_name().into_string().ok());
+    let is_one = |pid: &String| {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        let after = stat.rsplit(')').next().unwrap_or_default();
+        after.split_whitespace().nth(3) == Some(leader)
+    };
+    numbers.filter(|name| name.parse::<u32>().is_ok()).filter(is_one).collect()
+}
+
+/// Some prompts keep copies of the shell beside it, which work out what they show. A window that
+/// goes at such a prompt takes its session and them along, also if somebody typed before the prompt
+/// was there, and under another main process than the one that saw them come. A loop that somebody
+/// puts into the background is a copy too, and it keeps the session as any work does, also when it
+/// was typed ahead, and so does a program that the start file began.
+fn a_closed_window_ends_a_prompt_with_copies_of(shell: &str) {
+    let home = Home::new(shell);
+    let start = home.0.join(if shell.ends_with("zsh") { ".zshrc" } else { ".bashrc" });
+    let mut lines = fs::read_to_string(&start).unwrap();
+    lines.push_str("( (while :; do sleep 2; done) </dev/null >/dev/null 2>&1 & )\n");
+    lines.push_str("[ ! -e serve ] || ( sleep 600 </dev/null >/dev/null 2>&1 & )\n");
+    fs::write(&start, lines).unwrap();
+
+    let (untouched, rests) = joined(&home, shell);
+    let (mut used, ended) = joined(&home, shell);
+    let (leader, others) = in_terminal(&home, &mut used);
+    assert!(!others.is_empty(), "{shell}: no copies, so this shows nothing");
+    // Typed before the shell reads, as the next two are.
+    let ahead = |line: &str, shown: &str| {
+        let before = home.sessions();
+        let mut window = Window::open(&home, shell);
+        window.line(line);
+        window.line(&format!("echo {}''{}", &shown[..2], &shown[2..]));
+        window.expect(shown);
+        let new = home.sessions().into_iter().find(|id| !before.contains(id)).unwrap();
+        (window, new)
+    };
+    let (early, leaves) = ahead("true", "before");
+    let (looping, loops) = ahead("(while :; do sleep 2; done) &", "looping");
+    fs::write(home.0.join("serve"), "").unwrap();
+    let (serving, serves) = joined(&home, shell);
+    fs::remove_file(home.0.join("serve")).unwrap();
+
+    let mut main = replace_main(&home, shell);
+    let (later, goes) = joined(&home, shell);
+    std::thread::sleep(Duration::from_secs(2));
+    for window in [untouched, used, early, looping, serving, later] {
+        window.hang_up();
+    }
+    std::thread::sleep(Duration::from_secs(45));
+
+    let left: BTreeSet<String> = home.sessions().into_iter().collect();
+    let gone = [
+        ("where nobody typed", rests),
+        ("after a command", ended),
+        ("after a line that was typed ahead", leaves),
+        ("that the new main process saw start", goes),
+    ];
+    for (what, id) in gone {
+        assert!(!left.contains(&id), "{shell}: the session stayed, {what}");
+    }
+    assert_eq!(session_of(&leader), Vec::<String>::new(), "{shell}: some of it still runs");
+    for (what, id) in [("a loop in the background", loops), ("a start file's program", serves)] {
+        assert!(left.contains(&id), "{shell}: the session ended under {what}");
+    }
+    let _ = main.kill();
+    let _ = main.wait();
+}
+
+#[test]
+fn a_closed_window_ends_a_prompt_with_copies_of_bash() {
+    a_closed_window_ends_a_prompt_with_copies_of("/bin/bash");
+}
+
+#[test]
+fn a_closed_window_ends_a_prompt_with_copies_of_zsh() {
+    if Path::new("/usr/bin/zsh").exists() {
+        a_closed_window_ends_a_prompt_with_copies_of("/usr/bin/zsh");
+    }
+}
+
 /// Where `kr` can't write, as on a disk that has turned read-only, it says so at once instead of
 /// waiting for a main process that can't start.
 #[test]
