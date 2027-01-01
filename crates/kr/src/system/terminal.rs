@@ -57,7 +57,8 @@ pub fn remember_terminal() {
     if std::env::var_os("SSH_CONNECTION").is_some() || opening_a_window() {
         return;
     }
-    let Some(app) = started_by().or_else(told_by) else { return };
+    let env = |name: &str| std::env::var(name).unwrap_or_default();
+    let Some(app) = started_by().or_else(|| told_by(env)) else { return };
     if std::fs::read_to_string(paths::terminal()).unwrap_or_default() != app {
         let _ = std::fs::write(paths::terminal(), app);
     }
@@ -84,9 +85,9 @@ pub fn in_a_panel() -> bool {
     false
 }
 
-/// What the terminal put in the environment.
-fn told_by() -> Option<&'static str> {
-    let env = |name| std::env::var(name).unwrap_or_default();
+/// What the terminal put in the environment. Warp isn't named: the lines in the start files leave its
+/// windows alone, so none that is opened for a phone could show its session there.
+fn told_by(env: impl Fn(&str) -> String) -> Option<&'static str> {
     // On a Mac every app says which it is to what it starts, also through tmux.
     Some(match env("__CFBundleIdentifier").as_str() {
         "com.apple.Terminal" => "terminal",
@@ -95,7 +96,6 @@ fn told_by() -> Option<&'static str> {
         "com.github.wez.wezterm" => "wezterm",
         "org.alacritty" => "alacritty",
         "net.kovidgoyal.kitty" => "kitty",
-        "dev.warp.Warp-Stable" => "warp",
         _ if !env("KITTY_PID").is_empty() => "kitty",
         _ if !env("ALACRITTY_WINDOW_ID").is_empty() => "alacritty",
         _ if !env("PTYXIS_VERSION").is_empty() => "ptyxis",
@@ -219,14 +219,10 @@ fn open_mac(kr: &Path, args: &[&str], session: &str) -> anyhow::Result<()> {
             return Ok(());
         }
     }
-    // Terminal, iTerm2 and Warp open a folder with the person's own shell in it and ask nothing,
-    // where iTerm2 asks at the screen before it runs a file. The lines in the shell's start file see
-    // which folder they are in and show that session.
-    let name = match app.as_str() {
-        "iterm" => "iTerm",
-        "warp" => "Warp",
-        _ => "Terminal",
-    };
+    // Terminal and iTerm2 open a folder with the person's own shell in it and ask nothing, where
+    // iTerm2 asks at the screen before it runs a file. The lines in the shell's start file see which
+    // folder they are in and show that session.
+    let name = opens_a_folder(&app);
     let folder = window_folder(session);
     std::fs::create_dir_all(&folder)?;
     if !run(open().args(["-a", name]).arg(&folder)) {
@@ -234,6 +230,11 @@ fn open_mac(kr: &Path, args: &[&str], session: &str) -> anyhow::Result<()> {
         bail!("couldn't open a {name} window");
     }
     Ok(())
+}
+
+/// The app that gets a session's folder. An older version may have noted one that isn't here.
+fn opens_a_folder(noted: &str) -> &'static str {
+    if noted == "iterm" { "iTerm" } else { "Terminal" }
 }
 
 /// A file that runs `kr window <session>`, opened in Terminal, which runs it without asking. It is
@@ -362,4 +363,22 @@ fn open_linux(kr: &Path, args: &[&str]) -> anyhow::Result<bool> {
 fn run(command: &mut Command) -> bool {
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     command.status().is_ok_and(|status| status.success())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{opens_a_folder, told_by};
+
+    /// Its windows are left alone, so a phone's session could never be shown in one.
+    #[test]
+    fn no_window_for_a_phone_opens_in_warp() {
+        let bundle = |id: &'static str| {
+            move |name: &str| if name == "__CFBundleIdentifier" { id.into() } else { String::new() }
+        };
+        assert_eq!(told_by(bundle("dev.warp.Warp-Stable")), None);
+        assert_eq!(told_by(bundle("com.googlecode.iterm2")), Some("iterm"));
+        // As 0.1.3074 and older ones noted it.
+        assert_eq!(opens_a_folder("warp"), "Terminal");
+        assert_eq!(opens_a_folder("iterm"), "iTerm");
+    }
 }

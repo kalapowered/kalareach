@@ -29,7 +29,7 @@ A few lines are added to the user's shell's actual startup file for installation
 
 The window starts a session that someone at the computer starts in it, giving its processes on macOS the file access permissions of the terminal app. The main process starts a session a phone asks for, window or not. For a session with a window, the main process runs `kr` in a terminal app, and that `kr` reports back what it would have started the session with: its environment, shell, dimensions and terminal settings. Then it displays the session.
 
-Because iTerm2 checks with the user on screen before executing a file, Terminal, iTerm2, and Warp are not given an executable on macOS. Instead, they are told to open a directory named for the session, and statements in the shell's initialization script invoke `kr` for the session based on the current directory.
+Because iTerm2 checks with the user on screen before executing a file, Terminal and iTerm2 are not given an executable on macOS. Instead, they are told to open a directory named for the session, and statements in the shell's initialization script invoke `kr` for the session based on the current directory. Warp is left alone, so no window for a phone opens there.
 
 So that a phone soon gets its answer, on macOS the program waits three seconds for a report from a window, and ten seconds elsewhere. After this time, the program initiates the session anyway, and a window arriving later displays it. If it still has none eight seconds later, it attempts again on macOS, running an executable via Terminal. If it still hasn't received a report from a window, it reports this to the user in the conversation.
 
