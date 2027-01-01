@@ -294,7 +294,7 @@ async fn somebody_there(hub: &Hub) {
 }
 
 pub(super) fn agent_note(agent: &list::Agent) -> String {
-    format!("The computer restarted while {} was running here.", agent.name)
+    format!("The computer restarted or you signed out while {} was running here.", agent.name)
 }
 
 /// The sessions that were open start again in their folders.
@@ -320,7 +320,7 @@ pub async fn restore(hub: Arc<Hub>, due: Vec<list::Entry>) {
         }
         let note = match &entry.agent {
             Some(agent) => agent_note(agent),
-            None => format!("Started again after {name} restarted."),
+            None => format!("Started again after {name} restarted or you signed out."),
         };
         let note = Some(note);
         let pending = Pending {

@@ -935,7 +935,7 @@ def computer_restarts(r):
     assert button["name"] == "Continue in OpenCode", button
     stopped = "OpenCode stopped: Reply with exactly one word: LEMON"
     assert r.session()["detail"] == stopped, r.session()
-    said = "The computer restarted while OpenCode was running here."
+    said = "The computer restarted or you signed out while OpenCode was running here."
     assert r.find("note", lambda i: i["text"] == said), r.items()
     r.press("shell/continue")
     wait("OpenCode's buttons", lambda: r.button("opencode/command/review"), 60)

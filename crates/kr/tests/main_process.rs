@@ -2178,7 +2178,7 @@ fn a_conversation_goes_on_after_a_restart_of_the_computer() {
                                 "limit": 50 });
             call(home, older, None).to_string()
         };
-        let said = "The computer restarted while Claude Code was running here.";
+        let said = "The computer restarted or you signed out while Claude Code was running here.";
         assert!(items().contains(said), "{}", items());
         let run = json!({ "do": "run", "session": session["id"], "front": session["front"],
                           "command": "shell/continue" });

@@ -200,7 +200,7 @@ fn say_what_runs(own: &str) {
 }
 
 fn waiting_line(numbers: &[u32]) -> Option<String> {
-    named(numbers, "from before the restart is waiting", "from before the restart are waiting")
+    named(numbers, "from before is waiting", "from before are waiting")
 }
 
 /// One line that names sessions by their numbers, with what they do after "session" or "sessions".
@@ -455,15 +455,12 @@ mod tests {
     fn what_waits_after_a_restart_is_said_in_one_line() {
         let said = |numbers: &[u32]| waiting_line(numbers).unwrap_or_default();
         assert_eq!(said(&[]), "");
-        assert_eq!(said(&[3]), "1 session from before the restart is waiting: kr open 3");
-        assert_eq!(said(&[3, 4]), "2 sessions from before the restart are waiting: kr open 3 or 4");
-        assert_eq!(
-            said(&[3, 4, 5]),
-            "3 sessions from before the restart are waiting: kr open 3, 4 or 5"
-        );
+        assert_eq!(said(&[3]), "1 session from before is waiting: kr open 3");
+        assert_eq!(said(&[3, 4]), "2 sessions from before are waiting: kr open 3 or 4");
+        assert_eq!(said(&[3, 4, 5]), "3 sessions from before are waiting: kr open 3, 4 or 5");
         assert_eq!(
             said(&[2, 3, 4, 5, 6, 7, 8]),
-            "7 sessions from before the restart are waiting. Type kr to see them."
+            "7 sessions from before are waiting. Type kr to see them."
         );
     }
 }
