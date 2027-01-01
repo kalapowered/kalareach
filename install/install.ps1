@@ -15,6 +15,12 @@ function Start-Setup($program, $words, $forNow) {
     # Straight to this console: through PowerShell the code for the phone would not be drawn.
     $setup.UseShellExecute = $false
     if ($forNow) { $setup.EnvironmentVariables['KR_TEST_FOR_NOW'] = '1' }
+    # `powershell -c "irm ... | iex"`, typed in another shell: this PowerShell is gone after it, and
+    # what setup says at its end is for the shell that the person is in.
+    $line = [Environment]::CommandLine
+    if ($line -match '\biex\b|Invoke-Expression' -and $line -notmatch '\s[-/]noe') {
+        $setup.EnvironmentVariables['KR_FROM_COMMAND'] = '1'
+    }
     try {
         $ran = [Diagnostics.Process]::Start($setup)
         # Setup says itself why it didn't work.

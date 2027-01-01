@@ -31,6 +31,7 @@ pub fn say(fresh: bool, added: &[Start], files: &[PathBuf]) {
     let current = current();
     let start = current.shell.as_ref().and_then(|shell| added.iter().find(|one| one.is(shell)));
     let again = start.and_then(Start::read_again);
+    let joins = current.shell.as_ref().is_some_and(Shell::joins);
     // A session, or a window whose start file has put `kr` on the PATH: it needs nothing.
     let ours = paths::bin().parent().map(ToOwned::to_owned);
     let has_it = std::env::var_os("KR_SESSION").is_some()
@@ -42,15 +43,26 @@ pub fn say(fresh: bool, added: &[Start], files: &[PathBuf]) {
     }
     match (start, again) {
         _ if !fresh && has_it => {}
-        (Some(start), Some(again)) if start.shell.joins() => {
+        // In Command Prompt no line adds this window, but windows of the other shells join.
+        _ if cfg!(windows) && !joins && !added.is_empty() => {
+            if fresh {
+                from_now_on(added, true);
+            }
+            if has_it {
+                println!();
+            } else {
+                println!("This window was open before and doesn't know kr yet. To add it, type:");
+                type_this(&full_path(&current.name));
+            }
+            if fresh {
+                commands("kr");
+            }
+        }
+        (Some(_), Some(again)) if joins => {
             let alone = window::left_alone();
             if fresh {
-                let (windows, others) = windows(added);
-                println!("New {windows} windows show up on your phone by themselves.");
                 // Said below in full where this window is one of those.
-                if !alone {
-                    println!("{others} don't: type kr there.");
-                }
+                from_now_on(added, !alone);
             }
             if has_it {
                 println!();
@@ -80,6 +92,14 @@ pub fn say(fresh: bool, added: &[Start], files: &[PathBuf]) {
     }
     if !files.is_empty() {
         println!("\n{}", takes_out(files, &list(&names(added)), &kr));
+    }
+}
+
+fn from_now_on(added: &[Start], and_others: bool) {
+    let (windows, others) = windows(added);
+    println!("New {windows} windows show up on your phone by themselves.");
+    if and_others {
+        println!("{others} don't: type kr there.");
     }
 }
 
@@ -188,12 +208,30 @@ fn parent() -> Option<String> {
     kr_hold::program(said.unwrap_or_else(|| unsafe { libc::getppid() }))
 }
 
-/// `irm | iex` runs in the PowerShell that the person is in, and that one starts us.
+/// `irm | iex` runs in the PowerShell that the person is in, and that one starts us. In another
+/// shell people type `powershell -c "irm ... | iex"`, and the install script says so.
 #[cfg(windows)]
 fn parent() -> Option<String> {
     let all = kr_hold::windows::console::processes();
-    let (parent, _) = all.get(&std::process::id())?;
-    all.get(parent).map(|(_, name)| name.clone())
+    above(&all, std::process::id(), std::env::var_os("KR_FROM_COMMAND").is_some())
+}
+
+/// The shell above `process`, or the one that it was started from for this one `command`. That one
+/// may have been started by something that is no shell, such as the Run box.
+#[cfg(any(windows, test))]
+fn above(
+    all: &std::collections::HashMap<u32, (u32, String)>,
+    process: u32,
+    command: bool,
+) -> Option<String> {
+    let parent = |process| {
+        let (parent, _) = all.get(&process)?;
+        all.get(parent).map(|(_, name)| (*parent, name.clone()))
+    };
+    let (number, name) = parent(process)?;
+    let typed_in =
+        parent(number).filter(|(_, name)| command && Shell::called(&clean(name)).is_some());
+    Some(typed_in.map_or(name, |(_, name)| name))
 }
 
 /// `-zsh`, `zsh-5.9` and `pwsh.exe` as `zsh` and `pwsh`.
@@ -232,6 +270,23 @@ mod tests {
             assert_eq!(said.contains("know kr yet"), cfg!(unix), "{said}");
             assert!(said.ends_with(':') && said.lines().all(|line| line.len() <= 80), "{said}");
         }
+    }
+
+    #[test]
+    fn a_line_that_another_shell_gave_to_powershell_was_typed_in_that_one() {
+        let all = [
+            (1, 0, "explorer.exe"),
+            (2, 1, "bash.exe"),
+            (3, 2, "powershell.exe"),
+            (4, 3, "kr.exe"),
+        ]
+        .map(|(number, by, name)| (number, (by, name.to_owned())));
+        let mut all = std::collections::HashMap::from(all);
+        assert_eq!(above(&all, 4, true).as_deref(), Some("bash.exe"));
+        // Somebody who went into PowerShell first is there.
+        assert_eq!(above(&all, 4, false).as_deref(), Some("powershell.exe"));
+        all.insert(2, (1, "explorer.exe".to_owned()));
+        assert_eq!(above(&all, 4, true).as_deref(), Some("powershell.exe"));
     }
 
     #[test]
