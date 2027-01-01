@@ -128,16 +128,19 @@ fn check(shell: &Path) {
     let session = sessions(&machine).pop().expect("a session");
     window.until(&format!("in={session}."));
 
-    // The session's own profile would do this.
+    // The session's own profile would do this. One may be strict, and then it is an error to read
+    // what isn't set, such as the exit code before the first program.
     prompt(&mut window);
-    window.type_in(&load);
+    window.type_in(&format!("$Error.Clear(); Set-StrictMode -Version Latest; {load}"));
     prompt(&mut window);
     window.type_in("'mar' + 'ked'\r");
     window.until("marked");
     // `Get-Job | Wait-Job` would wait for one of ours forever.
-    window.type_in("\"jobs=$(@(Get-Job).Count).\"\r");
-    window.until("jobs=0.");
+    window.type_in("\"jobs=$(@(Get-Job).Count),errors=$($Error.Count).\"\r");
+    window.until("jobs=0,errors=0.");
     let mut phone = Watcher::of(&root, &session);
+    phone.type_in(b"'no program yet'\r");
+    phone.until(&format!("\x1b]133;B;aid={session};aside=1;wipe=1\x07"));
     phone.type_in(b"cmd /c exit 3\r");
     phone.until(&format!("\x1b]133;C;cmdline_url=cmd%20%2Fc%20exit%203;aid={session}\x07"));
     phone.until(&format!("\x1b]133;D;3;aid={session}\x07"));
@@ -355,7 +358,9 @@ fn a_git_bash_window_is_at_rest_from_its_first_prompt_on() {
     let root = machine.home.join(".kalareach");
     set_up(&root);
     let start = root.join(r"shell\start.bash").display().to_string().replace('\\', "/");
-    let profile = format!(". '{start}'\nPS1='$(sleep 1)in-$KR_SESSION\\$ '\n");
+    // The start file adds to it in the window and again in the session.
+    let libs = "export LIBS=\"/opt/libs${LIBS:+:$LIBS}\"";
+    let profile = format!("{libs}\n. '{start}'\nPS1='$(sleep 1)in-$KR_SESSION\\$ '\n");
     fs::write(machine.home.join(".bash_profile"), &profile).unwrap();
 
     let mut window = Terminal::open(&machine.home, &bash, &["--login", "-i"]);
@@ -377,6 +382,9 @@ fn a_git_bash_window_is_at_rest_from_its_first_prompt_on() {
     window.type_in("echo ty''ped:$PWD\r");
     // As in a window without kr, and not as `C:/`.
     window.until("typed:/");
+    window.until(&format!("in-{session}$"));
+    window.type_in("echo li''bs:$LIBS\r");
+    window.until("libs:/opt/libs:/opt/libs");
     window.until(&format!("in-{session}$"));
     drop(window);
     let start = Instant::now();
