@@ -3,6 +3,7 @@
 //! A program that is shown as what is on the screen: a full-screen program, or one that reads what
 //! the person types by itself, such as a shell over ssh or a REPL.
 
+pub mod now;
 pub mod text;
 mod way;
 
@@ -13,9 +14,10 @@ use crate::hub::{Cx, Done};
 use crate::plugins::{self, Module, Plugin, module};
 use crate::shells::{Button, Shell, plain};
 use crate::system::{self, Program};
-use crate::term::{Mark, Marked, View, key_bytes};
+use crate::term::{Mark, Marked, View, asks_yes_or_no, key_bytes};
 use kr_plugin_api::manifest::Manifest;
 use kr_wire::{Got, PaletteCommand, PickChoice, SessionKind, Spot, When, Why};
+use now::Now;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::sleep;
@@ -181,7 +183,28 @@ impl Screen {
         numbered(all)
     }
 
-    pub async fn say(&mut self, cx: &Cx, text: &str, files: &[String], _when: When) -> Got {
+    /// Why nothing can be said to an agent now: it asks for a permission, and a letter can answer
+    /// that as well as Enter.
+    pub fn waits_for_yes(&self, now: &mut Now<'_>) -> Option<String> {
+        let plugin = self.plugin().filter(|plugin| plugin.program.agent)?;
+        asks_yes_or_no(&now.rows(), "").then(|| {
+            format!(
+                "Nothing was sent: {} is asking something. Answer that first, with the arrows and \
+                 Enter.",
+                plugin.name
+            )
+        })
+    }
+
+    /// `now`: where an agent can begin to ask while this types.
+    pub async fn say(
+        &mut self,
+        cx: &Cx,
+        text: &str,
+        files: &[String],
+        _when: When,
+        now: Option<&mut Now<'_>>,
+    ) -> Got {
         if self.hides_agent {
             let text = "Nothing was sent. An agent that another program runs shows only in \
                         Terminal: type it there.";
@@ -199,12 +222,26 @@ impl Screen {
         // words were read.
         let each_key = !cx.line_mode().await;
         let got = type_in(cx, &typed(&words, self.paste)).await;
-        if got != Got::Done || plugin.is_some_and(|plugin| plugin.screen.text) {
+        if got != Got::Done || plugin.as_ref().is_some_and(|plugin| plugin.screen.text) {
             return got;
         }
         // Enter goes by itself a moment later, as from a person: some programs take one that
         // comes with the words for a line of a paste.
-        sleep(BEFORE_ENTER).await;
+        match (now, &plugin) {
+            (Some(now), Some(plugin)) if agent => {
+                now.wait(BEFORE_ENTER).await;
+                // It can have asked since, and Enter would say yes.
+                if asks_yes_or_no(&now.rows(), &words) {
+                    let text = format!(
+                        "Typed but not sent: {} began to ask something. Look in Terminal before \
+                         you try again.",
+                        plugin.name
+                    );
+                    return no(Why::NotNow, &text);
+                }
+            }
+            _ => sleep(BEFORE_ENTER).await,
+        }
         let got = type_in(cx, b"\r").await;
         // A word such as "q" can end the program by itself: it was read, and nobody is left to
         // take Enter.

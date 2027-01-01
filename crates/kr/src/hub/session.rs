@@ -11,6 +11,7 @@ use crate::change::Files;
 use crate::hold::{self, Client, Desk, News};
 use crate::hub::call::no;
 use crate::hub::front::{Front, for_program};
+use crate::hub::screen::now::{Now, keep_half, next};
 use crate::hub::screen::text;
 use crate::hub::shell::{Reader, SHELL_LINES, STUCK, Told, Unstarted, is_line};
 use crate::hub::terminal_card::Keys;
@@ -30,6 +31,7 @@ use kr_wire::{
     Ask, AskWhat, Got, InstalledApp, Item, PaletteCommand, ScreenText, Secret, Session,
     SessionKind, SessionState, Spot, TermSize, What, When, Why,
 };
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -904,6 +906,10 @@ pub(super) struct Start {
 pub(super) struct Task {
     cx: Cx,
     news: mpsc::Receiver<News>,
+    /// What a look ahead has taken from it.
+    unread: VecDeque<News>,
+    /// The end of the output, where a character or a sequence is only half there.
+    half: Vec<u8>,
     mail: mpsc::Receiver<Mail>,
     wake: Arc<Notify>,
     view: View,
@@ -1105,6 +1111,8 @@ impl Task {
         Task {
             cx,
             news,
+            unread: VecDeque::new(),
+            half: Vec::new(),
             mail,
             wake,
             view: start.view,
@@ -1228,7 +1236,7 @@ impl Task {
                 _ => None,
             };
             tokio::select! {
-                news = self.news.recv() => match news {
+                news = next(&mut self.unread, &mut self.news) => match news {
                     Some(News::Output { offset, bytes }) => {
                         // An earlier main process has answered the queries before `old`.
                         let seen = self.old.saturating_sub(offset).min(bytes.len() as u64);
@@ -1385,6 +1393,7 @@ impl Task {
         }
         self.view.dark(self.cx.hub.dark());
         let marks = self.view.output(bytes);
+        keep_half(&mut self.half, self.view.offset(), offset, bytes);
         self.left_full &= self.view.full_screen();
         self.question.printed(bytes);
         self.waits.printed(self.typed());
@@ -3158,6 +3167,23 @@ impl Task {
             let _ = done.send(no(Why::NotNow, STUCK));
             return;
         }
+        // The same for the question of an agent. Words for the prompt don't reach it.
+        if matches!(act, Act::Say { .. })
+            && !early
+            && let Some(Front::Screen(screen)) = &self.over
+        {
+            let mut now = Now {
+                view: &mut self.view,
+                half: &self.half,
+                news: &mut self.news,
+                unread: &mut self.unread,
+            };
+            if let Some(why) = screen.waits_for_yes(&mut now) {
+                self.cx.say_on_screen(&why);
+                let _ = done.send(no(Why::NotNow, &why));
+                return;
+            }
+        }
         // A line while a question is up may answer it.
         let asked = self.waits.up();
         if matches!(act, Act::Say { .. } | Act::Run { .. } | Act::Press { .. }) {
@@ -3263,7 +3289,13 @@ impl Task {
         let got = match act {
             // It answers itself, because the program may not be ready to take it yet.
             Act::Say { text, files, when } => {
-                return module.say(&cx, &text, &files, when, done).await;
+                let mut now = Now {
+                    view: &mut self.view,
+                    half: &self.half,
+                    news: &mut self.news,
+                    unread: &mut self.unread,
+                };
+                return module.say(&cx, &text, &files, when, &mut now, done).await;
             }
             // As with `Say`, it answers itself: a picker takes a moment.
             Act::Run { command, value } => {

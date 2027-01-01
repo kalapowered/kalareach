@@ -1882,6 +1882,83 @@ async fn late_words_for_a_database_are_not_run() {
     assert!(!work.join("ran").exists());
 }
 
+/// An agent that asks before it does something, with a list to move in. Enter takes the first answer.
+const ASKS_FIRST: &str = r#"
+import os, sys, time, tty
+tty.setraw(0)
+def say(*rows): sys.stdout.write("\r\n".join(rows)); sys.stdout.flush()
+def got(line):
+    with open("got.txt", "a") as file: file.write(line + "\n")
+def read(): return os.read(0, 1).decode()
+def asks(): say("\x1b[?25l", "◆  Delete the drafts?", "│  ● Allow once", "│  ○ Deny", "└", "")
+def answer(over):
+    got("denied" if read() == "\x1b" else "allowed")
+    say("\x1b[?25h  " + over, "──────", "> ")
+words = ""
+say("\x1b[?2004h──────", "> ")
+while True:
+    one = read()
+    words = (words + one).replace("\x1b[200~", "").replace("\x1b[201~", "")
+    if "\x1b" in words: continue
+    if one != "~": say(one.replace("\n", "\r\n  "))
+    if words == "and the":
+        # Before the last letter is read, and Enter comes only behind that.
+        asks(); time.sleep(1); read(); words = ""; answer("over again")
+    if words.endswith("\r"):
+        words = words.strip().replace("\n", " ")
+        got(words)
+        say("", "noted " + words, "")
+        if words == "clean up": asks(); answer("over")
+        else: say("──────", "> ")
+        words = ""
+"#;
+
+/// Enter and letters answer what an agent asks, so "no" from a phone would allow it.
+#[tokio::test(flavor = "multi_thread")]
+async fn words_answer_no_question_of_an_agent() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let plugins = machine.home.join(".kalareach/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    let plugin =
+        "version = 2\nname = 'Careful'\n[program]\ncommands = ['asksfirst']\nagent = true\n";
+    std::fs::write(plugins.join("asksfirst.toml"), plugin).unwrap();
+    let (shell, talk, _watch) = start(&mut machine).await;
+    shell.prompt().await;
+    let work = machine.home.join("work");
+    std::fs::write(work.join("asksfirst"), ASKS_FIRST).unwrap();
+    let got = || std::fs::read_to_string(work.join("got.txt")).unwrap_or_default();
+    shell.start_program("python3 ./asksfirst").await;
+    shell.shows(">").await;
+    shell.say("clean up", Vec::new());
+    let card = shell.carded("Delete the drafts?").await;
+    let front = shell.now().front;
+    let why = shell.refused(&talk, front, "no, wait", Vec::new()).await;
+    assert_eq!(
+        why,
+        "Nothing was sent: Careful is asking something. Answer that first, with the arrows and Enter."
+    );
+    assert_eq!(got(), "clean up\n");
+    // The words that weren't typed don't count as an answer.
+    shell.tap(&card, "esc").await;
+    // What it asked still stands above its box.
+    shell.shows("over").await;
+    shell.say("go on", Vec::new());
+    shell.shows("noted go on").await;
+    // Two answers under each other are no list of its own.
+    shell.say("1. yes\n2. no, leave that", Vec::new());
+    shell.shows("noted 1. yes 2. no, leave that").await;
+    // It asks when the words are there and their Enter isn't yet.
+    let why = shell.refused(&talk, front, "and then", Vec::new()).await;
+    assert_eq!(
+        why,
+        "Typed but not sent: Careful began to ask something. Look in Terminal before you try again."
+    );
+    shell.button("screen/escape", None).await;
+    shell.shows("over again").await;
+    assert_eq!(got(), "clean up\ndenied\ngo on\n1. yes 2. no, leave that\ndenied\n");
+}
+
 /// ssh keeps this terminal raw all the time, so that only the words say that a password is asked for.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_is_no_password_on_another_computer() {

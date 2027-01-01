@@ -3,6 +3,7 @@
 //! A terminal emulator that follows a session: snapshots as escape sequences, the marks in the
 //! output, the text of a command's output, and the text on a full screen.
 
+mod answers;
 mod asked;
 mod contain;
 mod draw;
@@ -16,6 +17,7 @@ mod snapshot;
 mod tests;
 mod view;
 
+pub use answers::asks_yes_or_no;
 pub use asked::{Asked, Seen, asked, read_as_line};
 pub use contain::{abort_unless_contained, is_contained, set_hook};
 pub use keys::key_bytes;

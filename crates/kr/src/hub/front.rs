@@ -5,6 +5,7 @@
 
 use crate::hub::call::not_now;
 use crate::hub::screen::Screen;
+use crate::hub::screen::now::Now;
 use crate::hub::shell::Shell;
 use crate::hub::{Cx, Done, InFront};
 use crate::plugins::apps;
@@ -145,11 +146,19 @@ impl Front {
 
     /// The person wrote something in Conversation. `files` are paths on this machine. A module that
     /// has to wait until the program can take it answers `done` later.
-    pub async fn say(&mut self, cx: &Cx, text: &str, files: &[String], when: When, done: Done) {
+    pub async fn say(
+        &mut self,
+        cx: &Cx,
+        text: &str,
+        files: &[String],
+        when: When,
+        now: &mut Now<'_>,
+        done: Done,
+    ) {
         let got = match self {
             Front::Plugin(plugin) => return plugin.say(cx, text, files, when, done),
             Front::Shell(shell) => return shell.say(cx, text, files, done).await,
-            Front::Screen(screen) => screen.say(cx, text, files, when).await,
+            Front::Screen(screen) => screen.say(cx, text, files, when, Some(now)).await,
         };
         // An app that says nothing about a refused message still shows the screen.
         if let Got::No { failure } = &got {

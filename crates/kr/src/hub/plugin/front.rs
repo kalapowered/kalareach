@@ -348,7 +348,7 @@ impl InFront {
             Wish::Say { text, files, now } => {
                 let files: Vec<String> = files.into_iter().map(|file| file.path).collect();
                 let when = if now { When::Now } else { When::Queue };
-                self.plain.say(cx, &text, &files, when).await
+                self.plain.say(cx, &text, &files, when, None).await
             }
             // Another key, or a click, could allow what its screen asks.
             Wish::Keys { keys } if self.unfollowed() && !self.leaves(&keys) => self.not_followed(),
