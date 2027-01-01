@@ -17,6 +17,9 @@ extension Screens {
             open("stream", extra: extra)
             _ = try corner()
             XCTAssertTrue(exists(session, timeout: 60))
+            // With the largest text in the smaller window of iPadOS 26 the row begins under New session.
+            let (row, new) = (app.descendants(matching: .any)[session].firstMatch, app.buttons["new-session"].firstMatch)
+            if row.frame.midY > new.frame.minY { app.swipeUp() }
             tap(session)
             for way in [UIDeviceOrientation.portrait, .landscapeLeft] {
                 XCUIDevice.shared.orientation = way
@@ -72,10 +75,12 @@ extension Screens {
         XCTAssertTrue(app.buttons["scan"].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 60), "the page is still there")
     }
 
-    /// Where the window's buttons are. They are the system's, and a test can't ask for them.
+    /// Where the window's buttons are. They are the system's, and a test can't ask for them. iPadOS 26 has
+    /// them beside the clock, above all that the app shows, and tells the app nothing about them.
     private func corner() throws -> CGRect {
         let window = app.windows.firstMatch.frame
         try XCTSkipIf(window.minX == 0, "only on an iPad")
-        return CGRect(x: window.minX + 20, y: window.minY + 43, width: 43, height: 23)
+        let top: CGFloat = if #available(iOS 27, *) { 43 } else { 6 }
+        return CGRect(x: window.minX + 20, y: window.minY + top, width: 43, height: 23)
     }
 }
