@@ -33,10 +33,10 @@ case_of() {
     case $1 in debian) pipe_to=bash ;; zsh) pipe_to=zsh ;; esac
     case $1 in
         ubuntu | snap) image=docker.io/library/ubuntu:26.04 need='apt-get update -qq && apt-get install -qq -y curl ca-certificates >/dev/null' login=/bin/bash ;;
-        debian) image=docker.io/library/debian:trixie need='apt-get update -qq && apt-get install -qq -y wget ca-certificates >/dev/null' login=/bin/bash ;;
+        debian) image=docker.io/library/debian:trixie need='apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -qq -y wget ca-certificates sudo >/dev/null' login=/bin/bash ;;
         fedora) image=registry.fedoraproject.org/fedora:43 need='dnf install -q -y util-linux-script >/dev/null' login=/bin/bash ;;
         arch) image=docker.io/library/archlinux:latest need='command -v curl >/dev/null' login=/bin/bash ;;
-        alpine) image=docker.io/library/alpine:3.22 need='true' login=/bin/ash ;;
+        alpine) image=docker.io/library/alpine:3.22 need='apk add -q doas' login=/bin/ash ;;
         zsh) image=docker.io/library/debian:trixie need='apt-get update -qq && apt-get install -qq -y curl ca-certificates zsh >/dev/null' login=/usr/bin/zsh ;;
         fish) image=docker.io/library/ubuntu:26.04 need='apt-get update -qq && apt-get install -qq -y curl ca-certificates fish >/dev/null' login=/usr/bin/fish ;;
         arm64) image=docker.io/library/alpine:3.22 need='true' login=/bin/ash platform=linux/arm64 ;;
@@ -87,6 +87,22 @@ CURL
     PATH=/tmp/snap:$PATH
 fi
 if command -v curl >/dev/null; then get='curl -fsSL'; else get='wget -qO-'; fi
+$get "$KR_INSTALL" >/tmp/install.sh
+# With sudo or doas it would be root's, and this person's windows would be missing. A shell of root's
+# own is another matter: there it goes on, here until it finds no download.
+for by in sudo doas; do
+    command -v $by >/dev/null || continue
+    for way in "cat /tmp/install.sh | timeout 20 $by $PIPE_TO" "timeout 20 $by sh -c \"\$(cat /tmp/install.sh)\"" \
+        "timeout 20 $by sh /tmp/install.sh"; do
+        said=$(eval "$way" 2>&1 | tail -1)
+        [ "$said" = "KalaReach was not installed. Run this without $by." ] || { echo "$way: $said"; exit 1; }
+    done
+    said=$(echo 'KR_DOWNLOADS=http://127.0.0.1:1 sh /tmp/install.sh' | timeout 20 $by -s 2>&1) || :
+    case $said in
+        *"KalaReach for root, not for $(id -un)."*"Couldn't reach"*) echo "$by alone doesn't install, a shell of root's does" ;;
+        *) echo "in a shell of root's: $said"; exit 1 ;;
+    esac
+done
 started=$(date +%s)
 # The line as a person types it, in a real terminal.
 mkfifo /tmp/typed
@@ -115,7 +131,6 @@ kill $terminal
 exec 3>&-
 sleep 1
 [ -z "$(find . -maxdepth 1 -name '*kalareach-install*')" ] || { echo "the download stayed behind"; exit 1; }
-$get "$KR_INSTALL" >/tmp/install.sh
 # Before the first new window, which would have it look too. One that was built from source never looks.
 waited=0
 until grep -q '"tried": *[1-9]' .kalareach/update.json; do
@@ -186,6 +201,7 @@ run() {
     local build="FROM $image
 RUN $need
 RUN if command -v useradd >/dev/null; then useradd -m -s $login tester; else adduser -D -s $login tester && apk add -q util-linux-misc; fi
+RUN mkdir -p /etc/sudoers.d && echo 'tester ALL=(ALL) NOPASSWD: ALL' >/etc/sudoers.d/tester && echo 'permit nopass tester' >/etc/doas.conf
 USER tester
 ENV HOME=/home/tester SHELL=$login
 WORKDIR /home/tester"

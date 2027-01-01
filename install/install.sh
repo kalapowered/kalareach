@@ -21,6 +21,19 @@ install_kalareach() {
             [ ! -e "$folder" ] || [ -O "$folder" ] ||
                 stop "$folder belongs to somebody else. Run this without sudo."
         done
+        # KalaReach shows the windows of whoever runs this. With `curl ... | sudo sh` that would be
+        # root, and the person would miss their own. A shell of root's, as `sudo -i` opens, is right.
+        by=sudo person=${SUDO_USER:-}
+        [ -n "$person" ] || by=doas person=${DOAS_USER:-root}
+        if [ "$person" != root ]; then
+            # Either one waits for what it runs, or becomes it: then our parent isn't root's.
+            case $(cat "/proc/$PPID/comm" 2>/dev/null || :) in
+                sudo* | doas) stop "Run this without $by." ;;
+            esac
+            # shellcheck disable=SC3067
+            [ ! -e "/proc/$PPID" ] || [ -O "/proc/$PPID" ] || stop "Run this without $by."
+            echo "Installing KalaReach for root, not for $person."
+        fi
     fi
 
     # Installed already: from here on only what the release keys signed gets in, so kr looks for
