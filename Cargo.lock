@@ -2024,7 +2024,7 @@ dependencies = [
 [[package]]
 name = "kr-bash"
 version = "0.1.0"
-source = "git+https://github.com/kalapowered/kalareach-plugins?rev=235f97a29a6f2b049440a6653892040572b05704#235f97a29a6f2b049440a6653892040572b05704"
+source = "git+https://github.com/kalapowered/kalareach-plugins?rev=97d82e0da1df498555499a5729c779891982bb1f#97d82e0da1df498555499a5729c779891982bb1f"
 dependencies = [
  "kr-plugin",
  "kr-shell",
@@ -2044,7 +2044,7 @@ version = "0.1.0"
 [[package]]
 name = "kr-claude"
 version = "0.1.0"
-source = "git+https://github.com/kalapowered/kalareach-plugins?rev=235f97a29a6f2b049440a6653892040572b05704#235f97a29a6f2b049440a6653892040572b05704"
+source = "git+https://github.com/kalapowered/kalareach-plugins?rev=97d82e0da1df498555499a5729c779891982bb1f#97d82e0da1df498555499a5729c779891982bb1f"
 dependencies = [
  "kr-plugin",
  "serde",
@@ -2054,7 +2054,7 @@ dependencies = [
 [[package]]
 name = "kr-cmd"
 version = "0.1.0"
-source = "git+https://github.com/kalapowered/kalareach-plugins?rev=235f97a29a6f2b049440a6653892040572b05704#235f97a29a6f2b049440a6653892040572b05704"
+source = "git+https://github.com/kalapowered/kalareach-plugins?rev=97d82e0da1df498555499a5729c779891982bb1f#97d82e0da1df498555499a5729c779891982bb1f"
 dependencies = [
  "kr-plugin",
  "kr-shell",
@@ -2063,7 +2063,7 @@ dependencies = [
 [[package]]
 name = "kr-codex"
 version = "0.1.0"
-source = "git+https://github.com/kalapowered/kalareach-plugins?rev=235f97a29a6f2b049440a6653892040572b05704#235f97a29a6f2b049440a6653892040572b05704"
+source = "git+https://github.com/kalapowered/kalareach-plugins?rev=97d82e0da1df498555499a5729c779891982bb1f#97d82e0da1df498555499a5729c779891982bb1f"
 dependencies = [
  "kr-plugin",
  "serde",
@@ -2112,7 +2112,7 @@ dependencies = [
 [[package]]
 name = "kr-fish"
 version = "0.1.0"
-source = "git+https://github.com/kalapowered/kalareach-plugins?rev=235f97a29a6f2b049440a6653892040572b05704#235f97a29a6f2b049440a6653892040572b05704"
+source = "git+https://github.com/kalapowered/kalareach-plugins?rev=97d82e0da1df498555499a5729c779891982bb1f#97d82e0da1df498555499a5729c779891982bb1f"
 dependencies = [
  "kr-plugin",
  "kr-shell",
@@ -2132,7 +2132,7 @@ dependencies = [
 [[package]]
 name = "kr-nano"
 version = "0.1.0"
-source = "git+https://github.com/kalapowered/kalareach-plugins?rev=235f97a29a6f2b049440a6653892040572b05704#235f97a29a6f2b049440a6653892040572b05704"
+source = "git+https://github.com/kalapowered/kalareach-plugins?rev=97d82e0da1df498555499a5729c779891982bb1f#97d82e0da1df498555499a5729c779891982bb1f"
 dependencies = [
  "kr-plugin",
  "serde",
@@ -2163,7 +2163,7 @@ dependencies = [
 [[package]]
 name = "kr-opencode"
 version = "0.1.0"
-source = "git+https://github.com/kalapowered/kalareach-plugins?rev=235f97a29a6f2b049440a6653892040572b05704#235f97a29a6f2b049440a6653892040572b05704"
+source = "git+https://github.com/kalapowered/kalareach-plugins?rev=97d82e0da1df498555499a5729c779891982bb1f#97d82e0da1df498555499a5729c779891982bb1f"
 dependencies = [
  "kr-plugin",
  "serde",
@@ -2173,7 +2173,7 @@ dependencies = [
 [[package]]
 name = "kr-plugin"
 version = "0.1.0"
-source = "git+https://github.com/kalapowered/kalareach-plugins?rev=235f97a29a6f2b049440a6653892040572b05704#235f97a29a6f2b049440a6653892040572b05704"
+source = "git+https://github.com/kalapowered/kalareach-plugins?rev=97d82e0da1df498555499a5729c779891982bb1f#97d82e0da1df498555499a5729c779891982bb1f"
 dependencies = [
  "kr-plugin-api",
  "serde",
@@ -2187,7 +2187,7 @@ dependencies = [
 [[package]]
 name = "kr-plugin-api"
 version = "0.1.0"
-source = "git+https://github.com/kalapowered/kalareach-plugins?rev=235f97a29a6f2b049440a6653892040572b05704#235f97a29a6f2b049440a6653892040572b05704"
+source = "git+https://github.com/kalapowered/kalareach-plugins?rev=97d82e0da1df498555499a5729c779891982bb1f#97d82e0da1df498555499a5729c779891982bb1f"
 dependencies = [
  "serde",
  "serde_json",
@@ -2196,7 +2196,7 @@ dependencies = [
 [[package]]
 name = "kr-plugins"
 version = "0.1.0"
-source = "git+https://github.com/kalapowered/kalareach-plugins?rev=235f97a29a6f2b049440a6653892040572b05704#235f97a29a6f2b049440a6653892040572b05704"
+source = "git+https://github.com/kalapowered/kalareach-plugins?rev=97d82e0da1df498555499a5729c779891982bb1f#97d82e0da1df498555499a5729c779891982bb1f"
 dependencies = [
  "flate2",
  "kr-bash",
@@ -2215,7 +2215,7 @@ dependencies = [
 [[package]]
 name = "kr-powershell"
 version = "0.1.0"
-source = "git+https://github.com/kalapowered/kalareach-plugins?rev=235f97a29a6f2b049440a6653892040572b05704#235f97a29a6f2b049440a6653892040572b05704"
+source = "git+https://github.com/kalapowered/kalareach-plugins?rev=97d82e0da1df498555499a5729c779891982bb1f#97d82e0da1df498555499a5729c779891982bb1f"
 dependencies = [
  "kr-plugin",
  "kr-shell",
@@ -2224,7 +2224,7 @@ dependencies = [
 [[package]]
 name = "kr-sh"
 version = "0.1.0"
-source = "git+https://github.com/kalapowered/kalareach-plugins?rev=235f97a29a6f2b049440a6653892040572b05704#235f97a29a6f2b049440a6653892040572b05704"
+source = "git+https://github.com/kalapowered/kalareach-plugins?rev=97d82e0da1df498555499a5729c779891982bb1f#97d82e0da1df498555499a5729c779891982bb1f"
 dependencies = [
  "kr-plugin",
  "kr-shell",
@@ -2233,7 +2233,7 @@ dependencies = [
 [[package]]
 name = "kr-shell"
 version = "0.1.0"
-source = "git+https://github.com/kalapowered/kalareach-plugins?rev=235f97a29a6f2b049440a6653892040572b05704#235f97a29a6f2b049440a6653892040572b05704"
+source = "git+https://github.com/kalapowered/kalareach-plugins?rev=97d82e0da1df498555499a5729c779891982bb1f#97d82e0da1df498555499a5729c779891982bb1f"
 dependencies = [
  "kr-plugin-api",
 ]
@@ -2254,7 +2254,7 @@ dependencies = [
 [[package]]
 name = "kr-zsh"
 version = "0.1.0"
-source = "git+https://github.com/kalapowered/kalareach-plugins?rev=235f97a29a6f2b049440a6653892040572b05704#235f97a29a6f2b049440a6653892040572b05704"
+source = "git+https://github.com/kalapowered/kalareach-plugins?rev=97d82e0da1df498555499a5729c779891982bb1f#97d82e0da1df498555499a5729c779891982bb1f"
 dependencies = [
  "kr-plugin",
  "kr-shell",
