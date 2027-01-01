@@ -5,8 +5,10 @@
 
 use crate::plugins::apps;
 use crate::shells::{Marks, Shell};
-use crate::start_files::{Start, typed};
+use crate::start_files::{Start, kr_in, typed};
 use crate::{paths, plugins, window};
+use std::path::PathBuf;
+use unicode_width::UnicodeWidthStr;
 
 /// The shell that the person is in.
 pub struct Current {
@@ -23,8 +25,9 @@ pub fn current() -> Current {
     Current { shell: Shell::called(&name), name }
 }
 
-/// `fresh` is a first install. One over another only says what this window needs.
-pub fn say(fresh: bool, added: &[Start]) {
+/// `fresh` is a first install. One over another only says what this window needs. `files` are the
+/// start files that got our line just now.
+pub fn say(fresh: bool, added: &[Start], files: &[PathBuf]) {
     let current = current();
     let start = current.shell.as_ref().and_then(|shell| added.iter().find(|one| one.is(shell)));
     let again = start.and_then(Start::read_again);
@@ -33,33 +36,27 @@ pub fn say(fresh: bool, added: &[Start]) {
     let has_it = std::env::var_os("KR_SESSION").is_some()
         || std::env::var_os("PATH")
             .is_some_and(|path| std::env::split_paths(&path).any(|folder| Some(folder) == ours));
-    if !fresh && has_it {
-        return;
+    let mut kr = "kr".to_owned();
+    if fresh || !has_it {
+        println!();
     }
-    println!();
     match (start, again) {
+        _ if !fresh && has_it => {}
         (Some(start), Some(again)) if start.shell.joins() => {
+            let alone = window::left_alone();
             if fresh {
                 let (windows, others) = windows(added);
                 println!("New {windows} windows show up on your phone by themselves.");
                 // Said below in full where this window is one of those.
-                if !window::left_alone() {
+                if !alone {
                     println!("{others} don't: type kr there.");
                 }
             }
             if has_it {
                 println!();
-            } else if window::left_alone() {
-                println!("KalaReach leaves windows like this one alone. To add it, type:");
-                type_this(&full_path(&current.name));
-            } else if fresh {
-                println!(
-                    "Windows that are open already, like this one, don't yet. To add one, type in it:"
-                );
-                type_this(&again);
             } else {
-                println!("To add this window to your phone, type:");
-                type_this(&again);
+                println!("{}", from_before(fresh, alone));
+                type_this(&if alone { full_path(&current.name) } else { again });
             }
             if fresh {
                 commands("kr");
@@ -78,8 +75,48 @@ pub fn say(fresh: bool, added: &[Start]) {
             println!("With {name}, windows don't show up by themselves. To add this one, type:");
             type_this(&full_path(&current.name));
             println!("It takes status, pair, remove and help too.");
+            kr = kr_in(&Shell::reading(&current.name));
         }
     }
+    if !files.is_empty() {
+        println!("\n{}", takes_out(files, &list(&names(added)), &kr));
+    }
+}
+
+/// What a window from before the install is told, in front of the line to type. Its shell has never
+/// heard of `kr`, so that is said before the commands. On Windows the install script has told it.
+fn from_before(fresh: bool, alone: bool) -> &'static str {
+    match (cfg!(windows), alone, fresh) {
+        (true, true, _) => "KalaReach leaves windows like this one alone. To add it, type:",
+        (true, _, true) => {
+            "Windows that are open already, like this one, don't yet. To add one, type in it:"
+        }
+        (true, ..) => "To add this window to your phone, type:",
+        (_, true, _) => {
+            "KalaReach leaves windows like this one alone, and they don't know kr yet.\n\
+             To add one, type this first:"
+        }
+        (_, _, true) => {
+            "Windows that are open already, like this one, don't, and they don't know kr yet.\n\
+             Type this in them first:"
+        }
+        _ => "This window doesn't know kr yet. To add it to your phone, type:",
+    }
+}
+
+/// What the install put into the person's own files, and how that goes away. Windows has long names
+/// for some of them, and there the shells say which ones they are.
+fn takes_out(files: &[PathBuf], shells: &str, kr: &str) -> String {
+    let fits = |line: &str| line.width() <= 80;
+    let shown: Vec<String> = files.iter().map(|file| paths::shown(file)).collect();
+    let mut added = format!("It added a line to {}.", list(&shown));
+    if !fits(&added) && !shells.is_empty() {
+        let which = if files.len() == 1 { "file" } else { "files" };
+        added = format!("It added a line to the start {which} of {shells}.");
+    }
+    let undo = format!("{kr} uninstall takes it out again.");
+    let line = format!("{added} {undo}");
+    if fits(&line) { line } else { format!("{added}\n{undo}") }
 }
 
 /// Which windows join by themselves, and which don't. On Windows each shell has its own.
@@ -94,16 +131,22 @@ fn windows(added: &[Start]) -> (String, String) {
         others.push("editors");
         return ("terminal".to_owned(), format!("Those in {}", list(&others)));
     }
-    let names: Vec<&str> = added.iter().map(|start| start.shell.name()).collect();
-    // A name that ends in another one goes without saying.
-    let covered = |name: &str| names.iter().any(|one| *one != name && name.ends_with(one));
-    let join: Vec<&str> = names.iter().copied().filter(|name| !covered(name)).collect();
     // Without a start file that is safe to change.
     let mut others = Shell::one_of_each();
     others.retain(|shell| shell.marks() != Marks::None && !shell.joins());
     let mut others: Vec<&str> = others.iter().map(Shell::name).collect();
     others.push("terminals in editors");
-    (list(&join), list(&others))
+    (list(&names(added)), list(&others))
+}
+
+fn names(added: &[Start]) -> Vec<&str> {
+    short(added.iter().map(|start| start.shell.name()).collect())
+}
+
+/// Without those that end in the words of another one, which go without saying.
+fn short(names: Vec<&str>) -> Vec<&str> {
+    let ends = |name: &str, one: &&str| name.strip_suffix(one).is_some_and(|it| it.ends_with(' '));
+    names.iter().copied().filter(|name| !names.iter().any(|one| ends(name, one))).collect()
 }
 
 /// `a, b and c`.
@@ -169,4 +212,82 @@ fn login_shell() -> Option<String> {
 #[cfg(windows)]
 fn login_shell() -> Option<String> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(files: &[&str], shells: &str) -> String {
+        let files: Vec<PathBuf> = files.iter().map(|file| paths::home().join(file)).collect();
+        let said = takes_out(&files, shells, "kr");
+        assert!(said.lines().all(|line| line.width() <= 80), "{said}");
+        said.replace('\\', "/")
+    }
+
+    #[test]
+    fn a_window_from_before_is_told_that_it_does_not_know_kr_yet() {
+        for (fresh, alone) in [(true, false), (true, true), (false, false), (false, true)] {
+            let said = from_before(fresh, alone);
+            assert_eq!(said.contains("know kr yet"), cfg!(unix), "{said}");
+            assert!(said.ends_with(':') && said.lines().all(|line| line.len() <= 80), "{said}");
+        }
+    }
+
+    #[test]
+    fn it_names_the_files_with_our_line_and_what_takes_it_out() {
+        assert_eq!(
+            said(&[".bashrc"], "bash"),
+            "It added a line to ~/.bashrc. kr uninstall takes it out again."
+        );
+        assert_eq!(
+            said(&[".bashrc", ".bash_profile", ".zshrc"], "bash and zsh"),
+            "It added a line to ~/.bashrc, ~/.bash_profile and ~/.zshrc.\n\
+             kr uninstall takes it out again."
+        );
+        assert_eq!(
+            said(
+                &[".bashrc", ".config/fish/conf.d/kalareach.fish", ".zshrc"],
+                "bash, fish and zsh"
+            ),
+            "It added a line to ~/.bashrc, ~/.config/fish/conf.d/kalareach.fish and ~/.zshrc.\n\
+             kr uninstall takes it out again."
+        );
+    }
+
+    #[test]
+    fn a_shell_without_our_lines_gets_a_kr_that_it_finds() {
+        let files = [paths::home().join(".bashrc")];
+        let said = takes_out(&files, "bash", "~/.kalareach/bin/kr").replace('\\', "/");
+        let undo = "~/.kalareach/bin/kr uninstall takes it out again.";
+        assert_eq!(said, format!("It added a line to ~/.bashrc. {undo}"));
+    }
+
+    #[test]
+    fn only_a_longer_name_of_the_same_words_goes_without_saying() {
+        let windows = vec!["Git Bash", "PowerShell", "Windows PowerShell"];
+        assert_eq!(short(windows), ["Git Bash", "PowerShell"]);
+        assert_eq!(short(vec!["bash", "fish", "sh", "zsh"]), ["bash", "fish", "sh", "zsh"]);
+    }
+
+    #[test]
+    fn where_the_files_have_long_names_it_names_the_shells() {
+        let five = "Documents/WindowsPowerShell/Microsoft.PowerShell_profile.ps1";
+        let seven = "Documents/PowerShell/Microsoft.PowerShell_profile.ps1";
+        assert_eq!(
+            said(&[five], "Windows PowerShell"),
+            "It added a line to the start file of Windows PowerShell.\n\
+             kr uninstall takes it out again."
+        );
+        // A letter can be two columns wide.
+        assert_eq!(
+            said(&[&format!("{}/.zshrc", "設".repeat(30))], "zsh"),
+            "It added a line to the start file of zsh. kr uninstall takes it out again."
+        );
+        assert_eq!(
+            said(&[".bashrc", ".bash_profile", seven, five], "Git Bash and PowerShell"),
+            "It added a line to the start files of Git Bash and PowerShell.\n\
+             kr uninstall takes it out again."
+        );
+    }
 }

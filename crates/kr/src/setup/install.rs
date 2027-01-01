@@ -82,7 +82,10 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     };
     let missing = traces::missing();
+    let had = traces::with_lines();
     let lines = add_lines();
+    let mut added = traces::with_lines();
+    added.retain(|file| !had.contains(file));
     traces::note_made(&missing);
     #[cfg(windows)]
     if std::env::var_os("KR_HOME").is_none()
@@ -121,7 +124,7 @@ pub fn run(args: &[String]) -> ExitCode {
         pair();
     }
     // The last thing on the screen, also when nobody paired.
-    next::say(fresh, &lines);
+    next::say(fresh, &lines, &added);
     ExitCode::SUCCESS
 }
 
