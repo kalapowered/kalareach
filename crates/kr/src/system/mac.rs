@@ -4,10 +4,11 @@
 
 use std::ffi::{CStr, CString, c_void};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The processes of a process group.
@@ -283,17 +284,36 @@ pub fn just_logged_in() -> bool {
     logged_in().is_some_and(|at| at.elapsed().map_or(true, |since| since.as_secs() < 180))
 }
 
-/// When somebody logged in at the screen: what `who` says for "console". After a restart that can
-/// be long after the computer started.
+/// A logout ends the sessions that windows started, and the next login has another time. It is the
+/// same one wherever `kr` was started, also over SSH, and nothing while nobody is logged in.
+pub fn sign_in() -> String {
+    // The logout takes the record away, and a list may be written in that moment.
+    static KNOWN: OnceLock<String> = OnceLock::new();
+    if let Some(known) = KNOWN.get() {
+        return known.clone();
+    }
+    let since = logged_in().and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+    let Some(since) = since else { return String::new() };
+    KNOWN.get_or_init(|| since.as_secs().to_string()).clone()
+}
+
+/// When this person logged in at the screen: what `who` says for "console". After a restart that
+/// can be long after the computer started.
 fn logged_in() -> Option<SystemTime> {
+    static READING: Mutex<()> = Mutex::new(());
+    let _one = READING.lock().unwrap_or_else(PoisonError::into_inner);
+    let me = kr_hold::user()?.name;
+    let said = |field: &[libc::c_char], is: &[u8]| {
+        field.iter().map(|byte| *byte as u8).take_while(|byte| *byte != 0).eq(is.iter().copied())
+    };
     let mut at = None;
     // SAFETY: the library gives one record after another, each good until the next is asked for,
-    // and nothing else here reads them.
+    // and only one of us reads them at a time.
     unsafe {
         libc::setutxent();
         while let Some(record) = libc::getutxent().as_ref() {
-            let line = record.ut_line.iter().map(|byte| *byte as u8).take_while(|byte| *byte != 0);
-            if record.ut_type == libc::USER_PROCESS && line.eq(*b"console") {
+            let there = said(&record.ut_line, b"console") && said(&record.ut_user, me.as_bytes());
+            if record.ut_type == libc::USER_PROCESS && there {
                 let since = u64::try_from(record.ut_tv.tv_sec).ok().map(Duration::from_secs);
                 at = since.map(|since| UNIX_EPOCH + since);
             }

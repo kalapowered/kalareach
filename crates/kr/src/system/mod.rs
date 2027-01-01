@@ -307,7 +307,7 @@ pub fn sign_in() -> String {
     #[cfg(target_os = "linux")]
     return linux::sign_in();
     #[cfg(target_os = "macos")]
-    String::new()
+    return mac::sign_in();
 }
 
 /// Whether an earlier one than ours lasts beside it, which only Windows has.
