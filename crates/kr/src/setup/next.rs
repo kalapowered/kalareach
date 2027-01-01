@@ -37,11 +37,24 @@ pub fn say(fresh: bool, added: &[Start], files: &[PathBuf]) {
     let has_it = std::env::var_os("KR_SESSION").is_some()
         || std::env::var_os("PATH")
             .is_some_and(|path| std::env::split_paths(&path).any(|folder| Some(folder) == ours));
+    let as_administrator = window::more_rights_than_usual();
     let mut kr = "kr".to_owned();
-    if fresh || !has_it {
+    if fresh || !has_it || as_administrator {
         println!();
     }
     match (start, again) {
+        // No line adds a window like this one.
+        _ if as_administrator => {
+            if fresh && !added.is_empty() {
+                from_now_on(added, true);
+                println!();
+            }
+            println!("{}", window::AS_ADMINISTRATOR);
+            if fresh {
+                println!();
+                commands("kr");
+            }
+        }
         _ if !fresh && has_it => {}
         // In Command Prompt no line adds this window, but windows of the other shells join.
         _ if cfg!(windows) && !joins && !added.is_empty() => {

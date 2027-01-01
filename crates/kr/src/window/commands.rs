@@ -50,6 +50,10 @@ impl Back {
     }
 }
 
+/// What a person is told in a window of [`more_rights_than_usual`].
+pub const AS_ADMINISTRATOR: &str = "This window runs as administrator, and KalaReach keeps those \
+                                    off your phone. Use a normal window.";
+
 /// `kr` typed by a person: a session in this terminal, like `screen`. It ends when the session ends
 /// and gives back the prompt that was there.
 pub fn here() -> ExitCode {
@@ -60,10 +64,7 @@ pub fn here() -> ExitCode {
         return complain(crate::system::OFF);
     }
     if more_rights_than_usual() {
-        return complain(
-            "This window runs as administrator, and KalaReach keeps those off your phone. Use a \
-             normal window.",
-        );
+        return complain(AS_ADMINISTRATOR);
     }
     // Terminal windows on a Mac start login shells, and elsewhere they don't.
     let wanted = Wanted {
@@ -313,7 +314,7 @@ fn console_to_show_it() -> bool {
 
 /// Somebody chose to run this window as administrator. A session would let a phone, and every
 /// program of this person, do what they can do.
-fn more_rights_than_usual() -> bool {
+pub fn more_rights_than_usual() -> bool {
     #[cfg(windows)]
     return kr_hold::windows::sys::elevated_by_choice();
     #[cfg(not(windows))]
