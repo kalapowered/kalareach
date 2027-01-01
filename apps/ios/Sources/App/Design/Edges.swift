@@ -1,10 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-// Where something goes on past an edge, it fades out there instead of being cut.
+// Where something goes on past an edge, it fades out there instead of being cut. And the corner that an
+// iPad's window takes for itself.
 
 import SwiftUI
 
+/// An iPad shows the app in a window, and that window's own buttons stand in its top left corner, over
+/// whatever the app has there. An iPhone has none, and nothing may move for them there. The idiom says
+/// "phone" on both.
+@MainActor enum WindowButtons {
+    static let there = UIDevice.current.model == "iPad"
+}
+
 extension View {
+    /// For a row at the top of a page: it begins beside the window's buttons.
+    @ViewBuilder func besideWindowButtons() -> some View {
+        if WindowButtons.there { containerCornerOffset(.leading, sizeToFit: true) } else { self }
+    }
+
     /// What stands at the bottom of a page gets a band of its own, down to the screen's edge: a row
     /// fades out above it and never shows through or beside it, and the end of the list scrolls clear.
     func bottomBand(_ ground: Color = .ground) -> some View {

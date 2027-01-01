@@ -25,6 +25,8 @@ struct SessionView: View {
     @State private var linkedDone = 0.0
     /// This one, among the screens that show a session.
     @State private var screen = UUID()
+    /// The width of the window's own buttons, which an iPad has over the header's corner.
+    @State private var corner: CGFloat = 0
 
     init(ref: SessionRef) { _ref = State(initialValue: ref) }
 
@@ -36,7 +38,7 @@ struct SessionView: View {
 
         VStack(spacing: 0) {
             SessionHeader(
-                ref: ref, session: session, screenTitle: store.screen?.title,
+                ref: ref, session: session, screenTitle: store.screen?.title, corner: corner,
                 pane: Binding { pane } set: { show($0) }, move: move,
                 end: {
                     // One that isn't known is asked about too.
@@ -74,6 +76,13 @@ struct SessionView: View {
             .animation(Motion.fade, value: pane)
         }
         .background(Color.ground.ignoresSafeArea())
+        .background {
+            // Read from the whole page, which the header can't change. Read from the header, each new
+            // layout of it gave another width, and the app stood still.
+            if WindowButtons.there {
+                Color.clear.onGeometryChange(for: CGFloat.self) { $0.containerCornerInsets.topLeading.width } action: { corner = $0 }
+            }
+        }
         .opensLinks(of: ref.machine, web: $web) { url in
             // Here a file that a reply names opens as its card would. Any other address opens nothing.
             if url.opensOutside { return .systemAction }
@@ -190,6 +199,8 @@ private struct SessionHeader: View {
     let session: Session?
     /// The file that a full-screen program has open.
     let screenTitle: String?
+    /// How much of the row's start the window's own buttons take.
+    let corner: CGFloat
     @Binding var pane: Pane
     let move: (SessionRef, Bool) -> Void
     let end: () -> Void
@@ -197,8 +208,6 @@ private struct SessionHeader: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduce
     @State private var drag: CGFloat = 0
-    /// The width of the window's own buttons, which an iPad has in this corner, over whatever is there.
-    @State private var corner: CGFloat = 0
 
     private var card: MachineCard? { model.card(ref.machine) }
 
@@ -221,7 +230,6 @@ private struct SessionHeader: View {
         .padding(.leading, 6)
         .padding(.trailing, Space.s)
         .frame(minHeight: 52)
-        .onGeometryChange(for: CGFloat.self) { $0.containerCornerInsets.topLeading.width } action: { corner = $0 }
         .barSize()
         .background(Color.ground)
         .hairline(.bottom)

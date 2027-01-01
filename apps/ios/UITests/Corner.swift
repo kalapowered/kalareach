@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 // An iPad shows the app in a window as wide as an iPhone, and the window's own buttons stand in the top
-// left corner, over whatever the app has there. On an iPhone these tests are skipped.
+// left corner, over whatever the app has there. What the app does about it must change nothing on an iPhone.
 
 import XCTest
 
@@ -29,6 +29,27 @@ extension Screens {
                 tap("pane-terminal")
                 XCTAssertTrue(exists("terminal", timeout: 60), "the terminal didn't open: \(look)")
                 tap("pane-conversation")
+            }
+        }
+    }
+
+    /// A session that is turned on its side and back still answers, in Conversation and in Terminal. Its
+    /// header once began a new layout with every layout there, and the app stood still.
+    func testSessionTurnsOnItsSideAndBack() {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        for (scenario, session) in [("stream", "session-shell"), ("stream", "session-claude"), ("nano", "session-nano")] {
+            open(scenario)
+            XCTAssertTrue(exists(session, timeout: 60))
+            tap(session)
+            for pane in ["pane-conversation", "pane-terminal"] {
+                tap(pane)
+                for way in [UIDeviceOrientation.landscapeLeft, .portrait] {
+                    XCUIDevice.shared.orientation = way
+                    let back = app.buttons["back"].firstMatch
+                    guard back.waitForExistence(timeout: 20), back.isHittable else {
+                        return XCTFail("the app stands still: \(session), \(pane)")
+                    }
+                }
             }
         }
     }
