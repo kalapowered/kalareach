@@ -88,6 +88,7 @@ struct MachineView: View {
                         .foregroundStyle(.inkSecond)
                         .accessibilityIdentifier("asleep")
                 }
+                .cardRows()
             }
 
             if !card.sessions.isEmpty, !card.gone {
@@ -104,6 +105,7 @@ struct MachineView: View {
                 } header: {
                     SectionTitle(card.asleep ? "What it last had" : "Running")
                 }
+                .cardRows()
             }
 
             if card.link.isConnected {
@@ -122,6 +124,7 @@ struct MachineView: View {
                 } header: {
                     SectionTitle("Phones that can get in")
                 }
+                .cardRows()
 
                 Section {
                     Toggle(isOn: awake(card)) {
@@ -138,6 +141,7 @@ struct MachineView: View {
                         renaming = true
                     }
                 }
+                .cardRows()
             }
 
             Section {
@@ -149,6 +153,7 @@ struct MachineView: View {
                     .foregroundStyle(.danger)
                     .accessibilityIdentifier("remove-machine")
             }
+            .cardRows()
         }
         // The name stands where the other pages' titles do.
         .contentMargins(.horizontal, Space.m, for: .scrollContent)

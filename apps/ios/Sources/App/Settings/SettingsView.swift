@@ -29,6 +29,7 @@ struct SettingsView: View {
             } header: {
                 SectionTitle("Account")
             }
+            .cardRows()
 
             Section {
                 Button("Add a machine", systemImage: "plus.viewfinder") {
@@ -37,6 +38,7 @@ struct SettingsView: View {
             } header: {
                 SectionTitle("Machines")
             }
+            .cardRows()
 
             Section {
                 switch notifications {
@@ -78,6 +80,7 @@ struct SettingsView: View {
             } header: {
                 SectionTitle("Notifications")
             }
+            .cardRows()
 
             Section {
                 Stepper(value: $textSize, in: TerminalText.range, step: 1) {
@@ -86,6 +89,7 @@ struct SettingsView: View {
             } header: {
                 SectionTitle("Terminal")
             }
+            .cardRows()
 
             Section {
                 Link("Privacy", destination: Brand.privacy)
@@ -100,6 +104,7 @@ struct SettingsView: View {
                     .foregroundStyle(.inkThird)
                     .padding(.top, Space.xs)
             }
+            .cardRows()
         }
         .listStyle(.insetGrouped)
         // The title stands where the other page's title does.

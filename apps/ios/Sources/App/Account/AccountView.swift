@@ -6,6 +6,7 @@ import SwiftUI
 
 struct AccountView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.colorScheme) private var look
     @State private var email = ""
     @State private var code = ""
     /// The address that a code went to.
@@ -20,22 +21,25 @@ struct AccountView: View {
 
     var body: some View {
         List {
-            if let warning = model.account.warning {
-                Section {
-                    Label(warning, systemImage: "exclamationmark.triangle")
-                    Button("Hide this") {
-                        model.core.dismissWarning()
-                        model.warned = false
+            Group {
+                if let warning = model.account.warning {
+                    Section {
+                        Label(warning, systemImage: "exclamationmark.triangle")
+                        Button("Hide this") {
+                            model.core.dismissWarning()
+                            model.warned = false
+                        }
+                        .accessibilityIdentifier("hide-warning")
                     }
-                    .accessibilityIdentifier("hide-warning")
+                }
+                if let address = model.account.email {
+                    signedIn(address)
+                } else {
+                    signedOut
+                    stillToHear
                 }
             }
-            if let address = model.account.email {
-                signedIn(address)
-            } else {
-                signedOut
-                stillToHear
-            }
+            .cardRows()
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
@@ -233,7 +237,8 @@ struct AccountView: View {
                 Text("Wait a few minutes").font(Type.note).foregroundStyle(.inkThird)
             } else if !device.here, device.computer || device.newer {
                 Button("Add") { join = JoinRequest(kind: device.computer ? .computer(device) : .phone(device)) }
-                    .buttonStyle(CapsuleStyle(kind: .quiet, height: 44, wide: false))
+                    // In the dark the quiet one has nearly the colour of the row.
+                    .buttonStyle(CapsuleStyle(kind: look == .dark ? .strong : .quiet, height: 44, wide: false))
                     .accessibilityLabel("Add \(device.name)")
                     .accessibilityIdentifier("add-\(device.name)")
             }
