@@ -197,27 +197,31 @@ private struct SessionHeader: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduce
     @State private var drag: CGFloat = 0
+    /// The width of the window's own buttons, which an iPad has in this corner, over whatever is there.
+    @State private var corner: CGFloat = 0
 
     private var card: MachineCard? { model.card(ref.machine) }
 
     var body: some View {
-        // Beside the title while the name stays whole; else below it.
+        // Beside the title while the name stays whole; else below it. The corner's width counts before
+        // that is chosen: `containerCornerOffset` measures without it, and where the switch then goes
+        // below after all, it has no height there and lies under the conversation.
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 2) {
                 back
                 title
                 switcher.fixedSize()
             }
+            .padding(.leading, corner)
             VStack(spacing: Space.xxs) {
-                HStack(spacing: 2) { back; title }
+                HStack(spacing: 2) { back; title }.padding(.leading, corner)
                 switcher.padding(.horizontal, Space.s).padding(.leading, 6)
             }
         }
         .padding(.leading, 6)
         .padding(.trailing, Space.s)
-        // On an iPad the window's own buttons stand in this corner, where they would cover Back.
-        .containerCornerOffset(.leading, sizeToFit: true)
         .frame(minHeight: 52)
+        .onGeometryChange(for: CGFloat.self) { $0.containerCornerInsets.topLeading.width } action: { corner = $0 }
         .barSize()
         .background(Color.ground)
         .hairline(.bottom)

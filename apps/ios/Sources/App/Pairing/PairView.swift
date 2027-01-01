@@ -77,6 +77,8 @@ struct PairView: View {
                 Spacer()
             }
             .padding(.horizontal, Space.s)
+            // On an iPad the window's own buttons stand in this corner, where they would cover Close.
+            .containerCornerOffset(.leading, sizeToFit: true)
 
             ScrollView {
                 VStack(spacing: Space.l) {

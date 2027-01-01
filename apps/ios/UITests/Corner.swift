@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// An iPad shows the app in a window as wide as an iPhone, and the window's own buttons stand in the top
+// left corner, over whatever the app has there. On an iPhone these tests are skipped.
+
+import XCTest
+
+extension Screens {
+    /// The way to the terminal is free, whatever the name of the session leaves of the row: upright, on
+    /// its side and with the largest text.
+    func testPadReachesTheTerminal() throws {
+        let large = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        defer { XCUIDevice.shared.orientation = .portrait }
+        for (look, extra, session) in [("agent", [], "session-claude"), ("shell", [], "session-shell"), ("largest", large, "session-claude")] {
+            XCUIDevice.shared.orientation = .portrait
+            // No question rises in this one.
+            open("stream", extra: extra)
+            _ = try corner()
+            XCTAssertTrue(exists(session, timeout: 60))
+            tap(session)
+            for way in [UIDeviceOrientation.portrait, .landscapeLeft] {
+                XCUIDevice.shared.orientation = way
+                XCTAssertTrue(exists("pane-terminal", timeout: 60))
+                shot("96-\(look)-\(way == .portrait ? "upright" : "side")")
+                XCTAssertGreaterThanOrEqual(
+                    app.scrollViews.firstMatch.frame.minY, app.buttons["pane-terminal"].firstMatch.frame.maxY,
+                    "the conversation is over the switch: \(look)")
+                XCTAssertFalse(app.buttons["back"].firstMatch.frame.intersects(try corner()), "Back is under the window's buttons: \(look)")
+                tap("pane-terminal")
+                XCTAssertTrue(exists("terminal", timeout: 60), "the terminal didn't open: \(look)")
+                tap("pane-conversation")
+            }
+        }
+    }
+
+    /// The page for the code is closed with a button that is there to see.
+    func testPadShowsClose() throws {
+        open("empty")
+        let corner = try corner()
+        XCTAssertTrue(exists("scan", timeout: 60))
+        tap("scan")
+        XCTAssertTrue(exists("close-pairing", timeout: 60))
+        shot("97-pair")
+        XCTAssertFalse(app.buttons["close-pairing"].firstMatch.frame.intersects(corner), "Close is under the window's buttons")
+        tap("close-pairing")
+        XCTAssertTrue(app.buttons["scan"].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 60), "the page is still there")
+    }
+
+    /// Where the window's buttons are. They are the system's, and a test can't ask for them.
+    private func corner() throws -> CGRect {
+        let window = app.windows.firstMatch.frame
+        try XCTSkipIf(window.minX == 0, "only on an iPad")
+        return CGRect(x: window.minX + 20, y: window.minY + 43, width: 43, height: 23)
+    }
+}
