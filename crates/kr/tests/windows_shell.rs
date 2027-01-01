@@ -371,8 +371,9 @@ fn a_git_bash_window_is_at_rest_from_its_first_prompt_on() {
         assert!(start.elapsed() < Duration::from_secs(5), "{} at the first prompt", state());
         std::thread::sleep(Duration::from_millis(100));
     }
-    window.type_in("echo ty''ped\r");
-    window.until("typed");
+    window.type_in("echo ty''ped:$PWD\r");
+    // As in a window without kr, and not as `C:/`.
+    window.until("typed:/");
     window.until(&format!("in-{session}$"));
     drop(window);
     let start = Instant::now();
