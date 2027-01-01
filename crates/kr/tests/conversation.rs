@@ -3902,7 +3902,7 @@ async fn a_line_after_a_stop_runs_behind_a_slow_prompt() {
             "slow() { sleep 1 }; precmd_functions=(slow $precmd_functions); setopt promptsubst; \
              PROMPT='$(sleep 2; echo >>~/drawn)$ '"
         }
-        "fish" => "function __kr_their_prompt; sleep 3; echo >>~/drawn; echo -n '$ '; end",
+        "fish" => "function fish_prompt; sleep 3; echo >>~/drawn; echo -n '$ '; end",
         _ => "PS1='$(sleep 3; echo >>~/drawn)$ '",
     };
     let drawn = || std::fs::read(machine.home.join("drawn")).map_or(0, |lines| lines.len());
