@@ -7,6 +7,7 @@ use std::ffi::CString;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 /// The processes of a process group.
@@ -239,6 +240,15 @@ pub fn boot_id() -> String {
     // The 22nd field, and the name before it may hold anything.
     let started = first.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(19));
     format!("{} {}", kernel.trim(), started.unwrap_or_default())
+}
+
+/// Where the person's programs don't linger, they end soon after the last log-out, with the person's
+/// own systemd. The next login starts another one, whose control group has another number.
+pub fn sign_in() -> String {
+    // SAFETY: getuid has no conditions.
+    let me = unsafe { libc::getuid() };
+    let theirs = format!("/sys/fs/cgroup/user.slice/user-{me}.slice/user@{me}.service");
+    fs::metadata(theirs).map(|group| group.ino().to_string()).unwrap_or_default()
 }
 
 pub fn system_version() -> String {

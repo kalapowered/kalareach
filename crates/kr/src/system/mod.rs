@@ -295,6 +295,29 @@ pub fn boot_id() -> String {
     return windows::boot_id();
 }
 
+/// Which sign-in of the person this process belongs to, where their programs end with it. Empty
+/// where they don't, and where that isn't known. A test names those that last, its own first.
+pub fn sign_in() -> String {
+    #[cfg(windows)]
+    return windows::sign_in();
+    #[cfg(not(windows))]
+    if let Ok(named) = std::env::var("KR_TEST_SIGN_INS") {
+        return named.split(' ').next().unwrap_or_default().to_owned();
+    }
+    #[cfg(target_os = "linux")]
+    return linux::sign_in();
+    #[cfg(target_os = "macos")]
+    String::new()
+}
+
+/// Whether an earlier one than ours lasts beside it, which only Windows has.
+pub fn signed_in(sign_in: &str) -> bool {
+    #[cfg(windows)]
+    return windows::signed_in(sign_in);
+    #[cfg(not(windows))]
+    std::env::var("KR_TEST_SIGN_INS").is_ok_and(|named| named.split(' ').any(|one| one == sign_in))
+}
+
 #[cfg(test)]
 mod tests {
     use std::net::TcpListener;

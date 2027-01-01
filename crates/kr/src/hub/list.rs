@@ -20,6 +20,8 @@ const SETTLE_AT_MOST: Duration = Duration::from_secs(10);
 pub struct Saved {
     /// Which start of the computer this was written in.
     pub boot: String,
+    /// And which sign-in of the person, where the sessions end with it. Empty if that isn't known.
+    pub sign_in: String,
     pub sessions: Vec<Entry>,
     /// Folders that sessions were in, the newest first.
     pub recent: Vec<String>,
@@ -27,6 +29,18 @@ pub struct Saved {
     pub stood_for: Vec<String>,
     /// A window has said since this start of the computer which sessions wait for one.
     pub told: bool,
+}
+
+impl Saved {
+    /// The person has signed out since, which ended their programs, and signed in again. Somebody
+    /// may be signed in twice: while the one of the list lasts, what is gone has ended by itself.
+    pub fn signed_out(&self) -> bool {
+        let here = system::sign_in();
+        !self.sign_in.is_empty()
+            && !here.is_empty()
+            && self.sign_in != here
+            && !system::signed_in(&self.sign_in)
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]

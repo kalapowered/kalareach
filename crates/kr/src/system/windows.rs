@@ -14,6 +14,7 @@ use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
+use std::sync::OnceLock;
 use tokio::sync::mpsc;
 use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
 use windows_sys::Win32::Foundation::{
@@ -42,6 +43,10 @@ use windows_sys::Win32::System::JobObjects::{
     SetInformationJobObject,
 };
 use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_ANY, RegGetValueW};
+use windows_sys::Win32::System::RemoteDesktop::{
+    ProcessIdToSessionId, WTS_CURRENT_SERVER_HANDLE, WTSFreeMemory, WTSINFOW,
+    WTSQuerySessionInformationW, WTSSessionInfo,
+};
 use windows_sys::Win32::System::SystemInformation::{
     ComputerNamePhysicalDnsHostname, GetComputerNameExW,
 };
@@ -515,6 +520,47 @@ pub fn boot_id() -> String {
         r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters";
     let count = registry(KEY, "BootId").and_then(|bytes| bytes.try_into().ok());
     count.map(|bytes| u32::from_le_bytes(bytes).to_string()).unwrap_or_default()
+}
+
+/// The number of our Windows session, and when the person signed in to it. Windows may give the number
+/// to a later one again. Nothing for services and for who comes over SSH: session 0 lasts.
+pub fn sign_in() -> String {
+    // Asked once: it stays the same, and Windows may not answer as the person signs out.
+    static KNOWN: OnceLock<String> = OnceLock::new();
+    if let Some(known) = KNOWN.get() {
+        return known.clone();
+    }
+    let mut session = 0;
+    // SAFETY: a pointer to the number that the call fills in.
+    let got = unsafe { ProcessIdToSessionId(std::process::id(), &mut session) };
+    if got == 0 || session == 0 {
+        return String::new();
+    }
+    let Some(at) = signed_in_at(session) else { return String::new() };
+    KNOWN.get_or_init(|| format!("{session} {at}")).clone()
+}
+
+/// A Windows session that isn't there any more, or is somebody else's by now, can't be asked about.
+pub fn signed_in(sign_in: &str) -> bool {
+    let Some((session, at)) = sign_in.split_once(' ') else { return false };
+    session.parse().ok().and_then(signed_in_at).is_some_and(|now| now.to_string() == at)
+}
+
+fn signed_in_at(session: u32) -> Option<i64> {
+    let (mut about, mut length) = (null_mut(), 0);
+    // SAFETY: what the call gives back is ours to free, and it is read only where it is as long as
+    // it should be.
+    unsafe {
+        let here = WTS_CURRENT_SERVER_HANDLE;
+        if WTSQuerySessionInformationW(here, session, WTSSessionInfo, &mut about, &mut length) == 0
+        {
+            return None;
+        }
+        let whole = length as usize >= size_of::<WTSINFOW>();
+        let at = whole.then(|| about.cast::<WTSINFOW>().read_unaligned().LogonTime);
+        WTSFreeMemory(about.cast());
+        at.filter(|&at| at != 0)
+    }
 }
 
 pub fn machine_name() -> String {

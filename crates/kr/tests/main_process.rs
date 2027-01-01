@@ -724,6 +724,108 @@ fn sessions_come_back_after_a_restart_of_the_computer() {
     drop(main);
 }
 
+/// Where signing out ends the sessions, as on Windows, a new sign-in brings them back as a restart
+/// does. What still runs, in another sign-in, goes on: it doesn't start a second time, and its
+/// window takes the place of none that comes back. What ended without a new sign-in stays ended,
+/// and so does all where nobody knows about sign-ins.
+#[test]
+fn sessions_come_back_after_a_new_sign_in() {
+    let home = Home::new("signin");
+    // The sign-ins that last, the one of the main process first.
+    let main_in = |sign_ins: &str| {
+        let mut main = home.kr(&["main"]);
+        main.env("KR_TEST_SIGN_INS", sign_ins);
+        Main::run(&home, main)
+    };
+    let ids = || -> Vec<String> {
+        let all = status(&home);
+        all.iter().map(|one| one["session"]["id"].as_str().unwrap().to_owned()).collect()
+    };
+    // Its programs end with the sign-in, and some may run in another one.
+    let end = |ended: &[String]| {
+        for id in ended {
+            home.holder(id).close().unwrap();
+            until("the holder is gone", || !home.socket(id).exists());
+        }
+    };
+    let listed_in = |sign_in: &str, count: usize| {
+        let list = home.list();
+        let there = list["sessions"]
+            .as_array()
+            .is_some_and(|all| all.len() == count && all.iter().all(|one| one["start"] == false));
+        there && list["sign_in"] == sign_in && status(&home).len() == count
+    };
+
+    let main = main_in("1");
+    let phones = start(&home, "one");
+    for (id, there) in [("desk01", 2), ("desk02", 3)] {
+        home.window_session(id);
+        Socket::open(&home).ask(json!({ "to": "announce", "session": id }));
+        until("it is there", || status(&home).len() == there);
+    }
+    let _window = home.holder_as_window("desk02");
+    let first = [phones.as_str(), "desk01", "desk02"].map(String::from);
+    first.iter().for_each(|id| use_it(&home, id));
+    until("all are listed", || all_used(&home, 3) && listed_in("1", 3));
+    let shell = home.holder(&first[2]).info().unwrap().shell;
+    drop(main);
+    end(&first[..2]);
+
+    let main = main_in("2");
+    until("all are there", || listed_in("2", 3));
+    std::thread::sleep(Duration::from_secs(1));
+    let second = ids();
+    for (number, listed) in status(&home).iter().enumerate() {
+        assert_eq!(listed["number"], number + 1);
+        assert_eq!(listed["session"]["folder"], home.work());
+    }
+    assert!(second.iter().all(|id| !first[..2].contains(id)), "the two have new ids");
+    assert_eq!(second[2], first[2], "the one that runs is the same");
+    assert_eq!(home.holder(&second[2]).info().unwrap().shell, shell);
+    let older = json!({ "do": "older", "session": second[0], "before": u64::MAX, "limit": 10 });
+    let items = call(&home, older, None);
+    let note = items["items"][0]["what"]["text"].as_str().unwrap_or_default();
+    assert!(note.starts_with("Started again after"), "{items}");
+    drop(main);
+
+    // In the same sign-in, in one beside it, and where nobody knows, as over SSH, each time the
+    // last one ends while no main process runs.
+    let (mut left, mut written) = (second, "2");
+    for (sign_ins, now) in [("2", "2"), ("3 2", "3"), ("", "")] {
+        assert_eq!(home.list()["sign_in"], written);
+        end(&left.split_off(left.len() - 1));
+        let main = main_in(sign_ins);
+        until("what runs is there", || listed_in(now, left.len()));
+        assert_eq!(ids(), left);
+        drop(main);
+        written = now;
+    }
+    assert!(left.is_empty());
+}
+
+/// A list that an earlier version wrote says nothing about sign-ins.
+#[test]
+fn a_list_without_a_sign_in_brings_nothing_back() {
+    let home = Home::new("nosignin");
+    let main = Main::start(&home);
+    let id = start(&home, "one");
+    use_it(&home, &id);
+    until("it is listed", || all_used(&home, 1));
+    drop(main);
+    let mut list = home.list();
+    list.as_object_mut().unwrap().remove("sign_in");
+    std::fs::write(home.0.join("sessions.json"), list.to_string()).unwrap();
+    home.holder(&id).close().unwrap();
+    until("the holder is gone", || !home.socket(&id).exists());
+
+    let mut main = home.kr(&["main"]);
+    main.env("KR_TEST_SIGN_INS", "2");
+    let _main = Main::run(&home, main);
+    until("the list is from this sign-in", || home.list()["sign_in"] == "2");
+    assert_eq!(home.list()["sessions"], json!([]));
+    assert!(status(&home).is_empty());
+}
+
 /// A session comes back after a restart of the computer once somebody has typed into it, at the
 /// desk or on a phone, also after more restarts and with a window in its place. One that nobody
 /// used is gone, whether a phone looked at it or not. Another main process changes nothing of that.

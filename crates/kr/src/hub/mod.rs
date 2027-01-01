@@ -885,7 +885,7 @@ impl Hub {
         if saved.boot == system::boot_id() {
             state.before.clone_from(&saved.sessions);
             state.stood_for = saved.stood_for.iter().cloned().collect();
-            state.told = saved.told;
+            state.told = saved.told && !saved.signed_out();
         }
     }
 
@@ -902,6 +902,7 @@ impl Hub {
 
     /// The list of sessions as it is to be written.
     fn listed(&self) -> list::Saved {
+        let (boot, sign_in) = (system::boot_id(), system::sign_in());
         let mut state = self.state();
         let State { sessions, recent, lost, stood_for, told, .. } = &mut *state;
         let mut open: Vec<list::Entry> = sessions
@@ -926,8 +927,8 @@ impl Hub {
         recent.truncate(30);
         open.extend(lost.iter().cloned());
         let stood_for = stood_for.iter().cloned().collect();
-        let (boot, recent, told) = (system::boot_id(), recent.clone(), *told);
-        list::Saved { boot, sessions: open, recent, stood_for, told }
+        let (recent, told) = (recent.clone(), *told);
+        list::Saved { boot, sign_in, sessions: open, recent, stood_for, told }
     }
 
     fn pending(&self, session: &str, pending: attach::Pending) {
@@ -1120,8 +1121,9 @@ impl Hub {
     /// stays on the list that a main process leaves behind, because the computer may be shutting
     /// down. If it isn't, the next main process sees that these are gone.
     fn keep_listed(&self, saved: list::Saved) {
-        // Not taken over from an earlier start of the computer: those have other ids by now.
-        if saved.boot != system::boot_id() {
+        // Not taken over from an earlier start of the computer, or an earlier sign-in: those have
+        // other ids by now.
+        if saved.boot != system::boot_id() || saved.signed_out() {
             return;
         }
         let mut state = self.state();

@@ -233,14 +233,19 @@ pub fn expand(folder: &str) -> PathBuf {
 /// How many restarts a session comes back through while nobody looks at it.
 const CHANCES: u32 = 3;
 
-/// After a new start of the computer: the sessions that were open get new ids and wait in the list
-/// until `restore` starts them.
+/// After a new start of the computer, or a new sign-in where the sessions end with that: those that
+/// were open get new ids and wait in the list until `restore` starts them.
 ///
 /// The list with their new ids is written before the first one starts, so that a main process that
 /// ends half way goes on with the rest, and none is started twice.
 pub fn due(hub: &Hub, mut saved: list::Saved) -> Vec<list::Entry> {
-    if saved.boot != system::boot_id() {
+    let restarted = saved.boot != system::boot_id();
+    if restarted || saved.signed_out() {
+        // From another sign-in, such as one over SSH. It goes on as it is.
+        let goes_on = |entry: &mut list::Entry| !restarted && attach::holder_runs(&entry.id);
+        let running: Vec<_> = saved.sessions.extract_if(.., goes_on).collect();
         saved.boot = system::boot_id();
+        saved.sign_in = system::sign_in();
         saved.told = false;
         // What nobody has looked at since it came back gets two more chances: updates that
         // restart the computer come in rounds. What nobody ever typed into is just gone.
@@ -265,6 +270,10 @@ pub fn due(hub: &Hub, mut saved: list::Saved) -> Vec<list::Entry> {
                 agent.stopped = true;
             }
         }
+        // Nor does it take the place of one that comes back, as a window does that opens now.
+        saved.stood_for.extend(running.iter().map(|entry| entry.id.clone()));
+        hub.state().stood_for.extend(running.iter().map(|entry| entry.id.clone()));
+        saved.sessions.extend(running);
         if let Err(error) = list::write(&saved) {
             tracing::warn!("couldn't write the list of sessions: {error}");
         }

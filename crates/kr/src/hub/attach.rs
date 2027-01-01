@@ -358,6 +358,20 @@ fn forget_dead(id: &str) {
     }
 }
 
+/// Whether the holder of this session is there, also one that hangs.
+pub fn holder_runs(id: &str) -> bool {
+    #[cfg(windows)]
+    use kr_hold::windows::pipe::Stream;
+    #[cfg(unix)]
+    use std::os::unix::net::UnixStream as Stream;
+    let socket = paths::session_socket(id);
+    match Stream::connect(socket.as_path()) {
+        Ok(_) => true,
+        // Any other error leaves it open, and then nothing may start in its place.
+        Err(error) => !matches!(error.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused),
+    }
+}
+
 /// A name for a conversation whose revisions start from the beginning.
 fn epoch() -> String {
     system::random::<8>().iter().map(|byte| format!("{byte:02x}")).collect()
