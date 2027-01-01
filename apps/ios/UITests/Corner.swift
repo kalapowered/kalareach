@@ -42,7 +42,8 @@ extension Screens {
             open(scenario)
             notNow()
             XCTAssertTrue(exists(session, timeout: 60))
-            pull(session)
+            // An iPad shows every row, and its window lies where `pull` doesn't look.
+            if app.windows.firstMatch.frame.minX == 0 { pull(session) }
             tap(session)
             for pane in ["pane-conversation", "pane-terminal"] {
                 if pane == "pane-terminal" { tap(pane) }
