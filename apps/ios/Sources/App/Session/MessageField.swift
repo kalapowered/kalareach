@@ -26,6 +26,9 @@ struct MessageField: UIViewRepresentable {
         view.textContainerInset = UIEdgeInsets(top: 11, left: 0, bottom: 11, right: 0)
         view.textContainer.lineFragmentPadding = 0
         view.adjustsFontForContentSizeCategory = true
+        // An agent gets options and code to run too, and "—no-cache" is neither.
+        view.smartQuotesType = .no
+        view.smartDashesType = .no
         view.accessibilityIdentifier = "message-field"
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         // A draft that comes back is typed on at its end.
@@ -49,8 +52,6 @@ struct MessageField: UIViewRepresentable {
         if view.autocapitalizationType != capitals {
             view.autocorrectionType = mono ? .no : .default
             view.autocapitalizationType = capitals
-            view.smartQuotesType = mono ? .no : .default
-            view.smartDashesType = mono ? .no : .default
             // An open keyboard keeps its old ways until it is told.
             if view.isFirstResponder { view.reloadInputViews() }
         }
