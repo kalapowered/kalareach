@@ -25,12 +25,16 @@ pub fn install() -> anyhow::Result<()> {
     let kr = text(&paths::this_kr().to_string_lossy());
     let folder = text(&paths::root().to_string_lossy());
     let (company, product) = (text(kr_brand::COMPANY), kr_brand::NAME);
+    // Who may change the task: administrators, Windows and the person. Without the last, one that was
+    // added from a window run as administrator would stay when they update or uninstall.
+    let rights = format!("D:(A;;FA;;;BA)(A;;FA;;;SY)(A;;FA;;;{user})");
     let xml = format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
     <Author>{company}</Author>
     <Description>Starts {product} when you sign in, so that your phone can reach this computer. To remove it: kr uninstall</Description>
+    <SecurityDescriptor>{rights}</SecurityDescriptor>
   </RegistrationInfo>
   <Triggers><LogonTrigger><UserId>{user}</UserId></LogonTrigger></Triggers>
   <Principals><Principal id="Author">
