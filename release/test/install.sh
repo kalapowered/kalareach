@@ -6,7 +6,7 @@
 # broken `kr` still leaves a prompt, and that `kr uninstall` leaves the home folder byte for byte as
 # it was.
 #
-#   release/test/install.sh [<case>...]        cases: ubuntu debian fedora arch alpine zsh fish arm64
+#   release/test/install.sh [<case>...]        cases: ubuntu snap debian fedora arch alpine zsh fish arm64
 #
 # $KR_INSTALL is the address of the install script and $KR_DOWNLOADS of the downloads, by default
 # the published ones. It runs on $BUILD_HOST over ssh, or here if that is empty, with podman or
@@ -25,14 +25,14 @@ if [ -z "${BUILD_HOST+set}" ] && [ -r "${KR_RELEASE_CONFIG:-$HOME/.config/kalare
     . "${KR_RELEASE_CONFIG:-$HOME/.config/kalareach-release.env}"
 fi
 host=${BUILD_HOST:-}
-[ $# -gt 0 ] || set -- ubuntu debian fedora arch alpine zsh fish arm64
+[ $# -gt 0 ] || set -- ubuntu snap debian fedora arch alpine zsh fish arm64
 
 # What each case starts from: image, what a person there has, their shell.
 case_of() {
     platform=linux/amd64 pipe_to=sh
     case $1 in debian) pipe_to=bash ;; zsh) pipe_to=zsh ;; esac
     case $1 in
-        ubuntu) image=docker.io/library/ubuntu:26.04 need='apt-get update -qq && apt-get install -qq -y curl ca-certificates >/dev/null' login=/bin/bash ;;
+        ubuntu | snap) image=docker.io/library/ubuntu:26.04 need='apt-get update -qq && apt-get install -qq -y curl ca-certificates >/dev/null' login=/bin/bash ;;
         debian) image=docker.io/library/debian:trixie need='apt-get update -qq && apt-get install -qq -y wget ca-certificates >/dev/null' login=/bin/bash ;;
         fedora) image=registry.fedoraproject.org/fedora:43 need='dnf install -q -y util-linux-script >/dev/null' login=/bin/bash ;;
         arch) image=docker.io/library/archlinux:latest need='command -v curl >/dev/null' login=/bin/bash ;;
@@ -74,6 +74,18 @@ same() { # one other what
 # A shell makes folders of its own on its first run in a terminal. That is not ours to put back.
 (sleep 2; printf 'exit\r') | timeout 20 script -qec "$SHELL -i" /dev/null >/dev/null 2>&1 || :
 snapshot >/tmp/before
+# No container runs the curl from Ubuntu's snap store. A snap may not write into what is hidden in the
+# home, and neither may this one.
+if [ "$CASE" = snap ]; then
+    mkdir /tmp/snap
+    cat >/tmp/snap/curl <<'CURL'
+#!/bin/sh
+case "$*" in *"-o $HOME/."*) echo "curl: (23) client returned ERROR on write" >&2; exit 23 ;; esac
+exec /usr/bin/curl "$@"
+CURL
+    chmod 755 /tmp/snap/curl
+    PATH=/tmp/snap:$PATH
+fi
 if command -v curl >/dev/null; then get='curl -fsSL'; else get='wget -qO-'; fi
 started=$(date +%s)
 # The line as a person types it, in a real terminal.
@@ -102,7 +114,7 @@ sed -n 's/\r$//; /^Downloading/,/^It runs now/p' /tmp/install.log | sed 's/^/  |
 kill $terminal
 exec 3>&-
 sleep 1
-[ -z "$(find . -maxdepth 1 -name '.kalareach-install.*')" ] || { echo "the download stayed behind"; exit 1; }
+[ -z "$(find . -maxdepth 1 -name '*kalareach-install*')" ] || { echo "the download stayed behind"; exit 1; }
 $get "$KR_INSTALL" >/tmp/install.sh
 # Before the first new window, which would have it look too. One that was built from source never looks.
 waited=0
@@ -183,7 +195,7 @@ WORKDIR /home/tester"
     local options="--platform $platform"
     printf '%s\n' "$build" | on_host "$engine; \$engine build -q $options -t $tag - >/dev/null"
     # shellcheck disable=SC2016
-    printf '%s' "$inside" | on_host "$engine; \$engine run --rm -i $options --network host -e TERM=xterm -e KR_INSTALL='$install' -e PIPE_TO=$pipe_to -e KR_OFFLINE='${KR_OFFLINE:-}' ${downloads:+-e KR_DOWNLOADS='$downloads'} $tag sh"
+    printf '%s' "$inside" | on_host "$engine; \$engine run --rm -i $options --network host -e TERM=xterm -e KR_INSTALL='$install' -e CASE=$name -e PIPE_TO=$pipe_to -e KR_OFFLINE='${KR_OFFLINE:-}' ${downloads:+-e KR_DOWNLOADS='$downloads'} $tag sh"
 }
 
 # shellcheck disable=SC2029

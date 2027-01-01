@@ -26,7 +26,7 @@ rm "$served.port"
 
 # KR_OFFLINE, because no code comes without our server.
 BUILD_HOST='' KR_OFFLINE=1 KR_INSTALL="$address/install.sh" KR_DOWNLOADS="$address" \
-    release/test/install.sh debian alpine
+    release/test/install.sh debian alpine snap
 
 # In a container for a user given by number the process has none of the groups that the image names
 # for that user. Nobody was added to them, and `kr status` doesn't say so.

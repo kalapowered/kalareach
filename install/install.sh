@@ -76,8 +76,9 @@ install_kalareach() {
     fi
     command -v gzip >/dev/null 2>&1 || stop "Install gzip and run this again."
 
-    # Beside where it ends up: /tmp may not let programs run.
-    work=$(mktemp -d "$HOME/.kalareach-install.XXXXXX" 2>/dev/null) || failed "Couldn't write to $HOME."
+    # Beside where it ends up: /tmp may not let programs run. The name has no dot, because curl from
+    # Ubuntu's snap store can't write into a hidden folder of the home.
+    work=$(mktemp -d "$HOME/kalareach-install.XXXXXX" 2>/dev/null) || failed "Couldn't write to $HOME."
     trap 'rm -rf "$work"' EXIT
     trap 'exit 130' HUP INT TERM
 
