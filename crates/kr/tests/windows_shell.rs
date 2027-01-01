@@ -134,6 +134,9 @@ fn check(shell: &Path) {
     prompt(&mut window);
     window.type_in("'mar' + 'ked'\r");
     window.until("marked");
+    // `Get-Job | Wait-Job` would wait for one of ours forever.
+    window.type_in("\"jobs=$(@(Get-Job).Count).\"\r");
+    window.until("jobs=0.");
     let mut phone = Watcher::of(&root, &session);
     phone.type_in(b"cmd /c exit 3\r");
     phone.until(&format!("\x1b]133;C;cmdline_url=cmd%20%2Fc%20exit%203;aid={session}\x07"));
