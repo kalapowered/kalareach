@@ -176,7 +176,7 @@ targets:
   KalaReachUITests:
     type: bundle.ui-testing
     platform: iOS
-    sources: [UITests]
+    sources: [UITests, Sources/App/Session/StillPicture.swift]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: to.kala.reach.uitests

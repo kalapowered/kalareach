@@ -32,19 +32,14 @@ enum Attach {
     /// A photo goes as a JPEG with nothing in it about where or when it was taken. A screenshot or a
     /// GIF goes as it is.
     static func picture(_ data: Data, type: UTType?, name: String) -> URL? {
-        var data = data
-        var ext = type?.preferredFilenameExtension ?? "jpg"
-        if type == nil || isPhoto(type) {
-            guard let jpeg = bare(data) else { return nil }
-            data = jpeg
-            ext = "jpg"
-        }
-        let url = place("\(name).\(ext)")
-        do { try data.write(to: url) } catch { return nil }
+        let kept = goesAsItIs(type)
+        guard let picture = kept ? data : bare(data) else { return nil }
+        let url = place("\(name).\(kept ? type?.preferredFilenameExtension ?? "png" : "jpg")")
+        do { try picture.write(to: url) } catch { return nil }
         return url
     }
 
-    /// The kinds that a camera makes.
+    /// The kinds that a camera makes. Only what is pasted is asked for them.
     private static func isPhoto(_ type: UTType?) -> Bool {
         [UTType.jpeg, .heic, .heif, .webP, .tiff, .rawImage].contains { type?.conforms(to: $0) == true }
     }
@@ -131,7 +126,7 @@ enum Attach {
             let id = UUID()
             store.coming.append(id)
             Task {
-                let type = item.supportedContentTypes.first
+                let type = stillPicture(in: item.supportedContentTypes)
                 let data = try? await item.loadTransferable(type: Data.self)
                 // Taken out of the bar while it came.
                 guard store.coming.contains(id) else { return }
