@@ -935,6 +935,8 @@ pub(super) struct Task {
     /// The copies of itself that it had beside it at its first prompt. They belong to the prompt and
     /// are no work of the person's.
     copies: Vec<hold::Program>,
+    /// Its shell was ended here, because nobody needs it any more.
+    closing: bool,
     /// When its prompt was last there, in milliseconds since 1970.
     prompted_at: u64,
     /// A command left the full screen on, and the prompt is drawn on that.
@@ -1120,6 +1122,7 @@ impl Task {
             command,
             marked,
             copies,
+            closing: false,
             prompted_at,
             left_full,
             old: start.old,
@@ -1242,7 +1245,7 @@ impl Task {
                     // What a phone typed by its keyboard.
                     Some(News::Typed(_)) => self.waits.overtaken(),
                     Some(News::Ended { meant }) => {
-                        break self.cx.hub.ended(&self.cx.session, meant);
+                        break self.cx.hub.ended(&self.cx.session, meant || self.closing);
                     }
                     // The holder is gone without a word, for example because the computer stops.
                     None => break self.cx.hub.lost(&self.cx.session),
@@ -2118,10 +2121,11 @@ impl Task {
         });
         let info = self.cx.hold.info().await;
         let shell = info.as_ref().ok().and_then(|info| system::program(info.shell));
-        let alone = info.as_ref().is_ok_and(|info| {
-            // With anything else in it, or a program that took the shell's place, it stays.
-            (info.alone || system::only_copies(info.shell, &self.copies))
-                && shell.as_ref().is_some_and(|shell| plugins::is_shell(&shell.name))
+        let empty = info.as_ref().is_ok_and(|info| info.alone);
+        // With anything else in it, or a program that took the shell's place, it stays.
+        let alone = shell.as_ref().filter(|shell| {
+            plugins::is_shell(&shell.name)
+                && (empty || system::only_copies(shell.pid, &self.copies))
         });
         // As the holder has it now: a window may have come, typed and gone since the task heard.
         let desk_typed = info.as_ref().map_or(self.desk.typed, |info| info.desk.typed);
@@ -2169,7 +2173,18 @@ impl Task {
             None => typed > self.prompted_at,
         };
         let busy = self.command.is_some() || (!says && at_work);
-        if !alone || unseen || busy || self.cx.hold.close().await.is_err() {
+        let gone = match alone.filter(|_| !unseen && !busy) {
+            None => false,
+            Some(_) if empty => self.cx.hold.close().await.is_ok(),
+            // A loop of the person's can look like a copy that belongs to the prompt, so none is
+            // ended here. The prompt's own end by themselves once their shell has gone.
+            Some(shell) => {
+                system::end_shell(shell);
+                self.closing = true;
+                true
+            }
+        };
+        if !gone {
             self.leave = Some(Instant::now() + LEAVE_AGAIN);
             self.stays();
         }

@@ -13,6 +13,7 @@ use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// A service may start with room for 256 open files, which is not enough for every session and
 /// phone at once. This asks for more.
@@ -102,25 +103,50 @@ pub fn picking(shell: u32) -> Option<Program> {
 /// that began them has ended. Some prompts keep a few for as long as the shell runs, which work out
 /// what they show. A loop that somebody puts into the background is a copy too, and the shell's own.
 pub fn copies(shell: u32) -> Vec<kr_hold::Program> {
-    let what = |pid| (os::exe(pid), os::args(pid));
-    let own = what(shell);
-    let is_one = |pid: &u32| {
-        *pid != shell
-            && kr_hold::parent(*pid) != Some(shell)
-            && own.0.is_some()
-            && what(*pid) == own
-    };
-    let copies = kr_hold::members(shell).into_iter().filter(is_one);
-    copies.map(|pid| kr_hold::Program { pid, started: started(pid) }).collect()
+    let what = |pid| Some((os::exe(pid)?, os::args(pid)));
+    let Some(own) = what(shell) else { return Vec::new() };
+    let mut members = kr_hold::members(shell).unwrap_or_default();
+    members.retain(|one| {
+        one.pid != shell && one.parent != shell && what(one.pid).as_ref() == Some(&own)
+    });
+    members.iter().map(|one| kr_hold::Program { pid: one.pid, started: one.started }).collect()
 }
 
-/// Whether nothing runs beside a shell but these copies of it and what they have started.
+/// Whether nothing runs beside a shell but these copies of it and what they have started. Not where
+/// that can't be told.
 pub fn only_copies(shell: u32, copies: &[kr_hold::Program]) -> bool {
-    let is_one = |pid| copies.contains(&kr_hold::Program { pid, started: started(pid) });
-    // Up to the shell or to the first process of all, which takes over what was left behind.
-    let above = |pid: &u32| kr_hold::parent(*pid).filter(|&pid| pid > 1 && pid != shell);
-    let others = kr_hold::members(shell).into_iter().filter(|&pid| pid != shell);
-    others.into_iter().all(|pid| std::iter::successors(Some(pid), above).any(is_one))
+    if copies.is_empty() {
+        return false;
+    }
+    let Some(members) = kr_hold::members(shell) else { return false };
+    let find = |pid| members.iter().find(|one| one.pid == pid);
+    let is_copy = |one: &kr_hold::Member| {
+        copies.contains(&kr_hold::Program { pid: one.pid, started: one.started })
+    };
+    // Up to the shell, or to one outside that took over what was left behind.
+    let above = |one: &&kr_hold::Member| find(one.parent).filter(|one| one.pid != shell);
+    let belongs = |one| std::iter::successors(Some(one), above).take(members.len()).any(is_copy);
+    find(shell).is_some() && members.iter().filter(|one| one.pid != shell).all(belongs)
+}
+
+/// Ends a shell as a terminal does whose window closes, and makes sure of it, but touches nothing
+/// else that runs in its session.
+pub fn end_shell(shell: &Program) {
+    let (pid, was) = (shell.pid, shell.started);
+    // Its number may be another's by now.
+    let send = move |signal| {
+        if started(pid) == was {
+            // SAFETY: no pointers.
+            unsafe { libc::kill(pid as libc::pid_t, signal) };
+        }
+    };
+    send(libc::SIGHUP);
+    // A stopped one has to run to hear it.
+    send(libc::SIGCONT);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        send(libc::SIGKILL);
+    });
 }
 
 /// Whether a program with shells of its own inside runs in this group, which in the start file of

@@ -3,15 +3,77 @@
 //! Who runs in a terminal session: every process of the session that the shell leads, whether in
 //! front, in the background or disowned. A process that detached with `setsid` has left it.
 
+#[cfg(target_os = "linux")]
+use std::io;
+
 pub struct Process {
     pub pid: i32,
     pub group: i32,
 }
 
-/// The numbers of those, the shell's own too.
-pub fn members(shell: u32) -> Vec<u32> {
-    let Ok(leader) = i32::try_from(shell) else { return Vec::new() };
-    session(leader).iter().filter_map(|process| u32::try_from(process.pid).ok()).collect()
+/// One of them, as it was at one moment.
+pub struct Member {
+    pub pid: u32,
+    /// The process that started it, or that took it over when that one ended.
+    pub parent: u32,
+    /// As [`started`] gives it.
+    pub started: u64,
+}
+
+/// Every process of the session that this shell leads, the shell too. None if one of them couldn't
+/// be read, which isn't said of one that has just ended or that is somebody else's.
+#[cfg(target_os = "linux")]
+pub fn members(shell: u32) -> Option<Vec<Member>> {
+    let mut members = Vec::new();
+    for entry in std::fs::read_dir("/proc").ok()? {
+        let name = entry.ok()?.file_name();
+        let Some(pid) = name.to_str().and_then(|name| name.parse().ok()) else { continue };
+        let stat = match std::fs::read(format!("/proc/{pid}/stat")) {
+            Ok(stat) => stat,
+            Err(e) if is_gone(&e) || e.kind() == io::ErrorKind::PermissionDenied => continue,
+            Err(_) => return None,
+        };
+        let after = stat.iter().rposition(|&byte| byte == b')')? + 1;
+        let fields: Vec<&str> =
+            std::str::from_utf8(&stat[after..]).ok()?.split_ascii_whitespace().collect();
+        let &[state, parent, _, session, ..] = &fields[..] else { return None };
+        if session.parse() == Ok(shell) && state != "Z" && state != "X" {
+            let (parent, started) = (parent.parse().ok()?, fields.get(19)?.parse().ok()?);
+            members.push(Member { pid, parent, started });
+        }
+    }
+    Some(members)
+}
+
+#[cfg(target_os = "linux")]
+fn is_gone(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH)
+}
+
+#[cfg(target_os = "macos")]
+pub fn members(shell: u32) -> Option<Vec<Member>> {
+    let leader = i32::try_from(shell).ok()?;
+    // SAFETY: takes no pointer.
+    let is_one = |pid: i32| unsafe { libc::getsid(pid) } == leader;
+    let mut members = Vec::new();
+    for pid in everybody()?.into_iter().filter(|&pid| pid > 0 && is_one(pid)) {
+        let number = u32::try_from(pid).ok()?;
+        match (short_info(pid), started(number)) {
+            (Some(info), _) if info.status == libc::SZOMB => {}
+            (Some(info), Some(started)) => {
+                members.push(Member { pid: number, parent: info.parent, started });
+            }
+            _ if is_one(pid) => return None,
+            // It has just ended.
+            _ => {}
+        }
+    }
+    Some(members)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn members(_shell: u32) -> Option<Vec<Member>> {
+    None
 }
 
 /// The processes of the session that `leader` leads, without the dead ones.
@@ -168,16 +230,24 @@ pub fn ignores_hangup(pid: i32) -> bool {
     mask & (1 << (libc::SIGHUP - 1)) != 0
 }
 
+/// The number of every process that there is.
 #[cfg(target_os = "macos")]
-pub fn session(leader: i32) -> Vec<Process> {
+fn everybody() -> Option<Vec<i32>> {
     // SAFETY: a null buffer only asks how many there are.
     let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
     let mut pids = vec![0i32; count.max(0) as usize + 64];
     let bytes = (pids.len() * size_of::<i32>()) as i32;
     // SAFETY: the buffer is `bytes` long.
     let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
-    pids.truncate(count.max(0) as usize);
-    pids.into_iter()
+    pids.truncate(usize::try_from(count).ok().filter(|&count| count > 0)?);
+    Some(pids)
+}
+
+#[cfg(target_os = "macos")]
+pub fn session(leader: i32) -> Vec<Process> {
+    everybody()
+        .unwrap_or_default()
+        .into_iter()
         // SAFETY: takes no pointer.
         .filter(|&pid| pid > 0 && unsafe { libc::getsid(pid) } == leader)
         .filter_map(|pid| {

@@ -155,7 +155,7 @@ pub struct Resumed {
     /// Zero from a version that didn't keep this.
     pub started: u64,
     pub marked: bool,
-    /// None from a version that didn't keep these, and then they count as work.
+    /// Empty from a version that didn't keep these, and then they count as work.
     pub copies: Vec<hold::Program>,
     pub prompted_at: u64,
     pub command: Option<(String, u64)>,
