@@ -2354,7 +2354,7 @@ class Screens: XCTestCase {
     }
 
     /// Scrolls until it can be tapped.
-    private func pull(_ id: String, down: Bool = false, file: StaticString = #filePath, line: UInt = #line) {
+    func pull(_ id: String, down: Bool = false, file: StaticString = #filePath, line: UInt = #line) {
         pull(app.descendants(matching: .any).matching(identifier: id).firstMatch, id, down: down, file: file, line: line)
     }
 

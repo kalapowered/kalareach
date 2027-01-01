@@ -37,12 +37,16 @@ extension Screens {
     /// header once began a new layout with every layout there, and the app stood still.
     func testSessionTurnsOnItsSideAndBack() {
         defer { XCUIDevice.shared.orientation = .portrait }
-        for (scenario, session) in [("stream", "session-shell"), ("stream", "session-claude"), ("nano", "session-nano")] {
+        // It stood still in the demo, with the terminal's session turned first and after a moment of rest.
+        for (scenario, session) in [("demo", "session-shell"), ("demo", "session-claude"), ("nano", "session-nano")] {
             open(scenario)
+            notNow()
             XCTAssertTrue(exists(session, timeout: 60))
+            pull(session)
             tap(session)
             for pane in ["pane-conversation", "pane-terminal"] {
-                tap(pane)
+                if pane == "pane-terminal" { tap(pane) }
+                Thread.sleep(forTimeInterval: 1.4)
                 for way in [UIDeviceOrientation.landscapeLeft, .portrait] {
                     XCUIDevice.shared.orientation = way
                     let back = app.buttons["back"].firstMatch
